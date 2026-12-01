@@ -49,7 +49,7 @@ const DOC_EXTENSIONS: &[&str] = &[".md", ".markdown", ".mdx", ".txt", ".yaml", "
 const CODE_EXTENSIONS: &[&str] = &[
     ".rs", ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".go",
     ".java", ".cs", ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx", ".php", ".kt",
-    ".kts", ".swift", ".rb", ".lua", ".dart", ".gradle",
+    ".kts", ".swift", ".rb", ".lua", ".dart", ".gradle", ".vue",
 ];
 const DEFAULT_EXTENSIONS: &[&str] = &[
     ".md",
@@ -95,6 +95,7 @@ const DEFAULT_EXTENSIONS: &[&str] = &[
     ".lua",
     ".dart",
     ".gradle",
+    ".vue",
 ];
 const DEFAULT_EXCLUDED_DIR_NAMES: &[&str] = &[
     // Core VCS / tooling
@@ -2975,6 +2976,8 @@ mod file_decision_tests {
             ("go.mod", "module example.com/app\n", ".mod"),
             ("go.sum", "example.com/mod v1.0.0 h1:abc\n", ".sum"),
             ("build.gradle", "plugins { id 'java' }\n", ".gradle"),
+            ("docs/App.vue", "<template>hello</template>\n", ".vue"),
+            ("docs/Upper.VUE", "<template>hello</template>\n", ".vue"),
         ] {
             let path = repo_root.join(rel_path);
             if let Some(parent) = path.parent() {
