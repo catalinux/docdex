@@ -1610,7 +1610,7 @@ fn unique_legacy_path(base: &Path) -> PathBuf {
 fn current_parser_versions() -> serde_json::Value {
     serde_json::json!({
         "tree_sitter": TREE_SITTER_VERSION,
-        "tree_sitter_vue_updated": "0.1.0",
+        "tree_sitter_html": "0.23.2",
         "vue_script_extractor": vue::VERSION,
         "tree_sitter_rust": TREE_SITTER_RUST_VERSION,
         "tree_sitter_python": TREE_SITTER_PYTHON_VERSION,

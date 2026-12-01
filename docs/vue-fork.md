@@ -8,7 +8,9 @@ lines. Text search includes template, script and style contents.
 ## Script symbols and AST
 
 Inline top-level script and script setup blocks are parsed with the existing
-JavaScript/TypeScript grammars. The default language is JavaScript; lang values js,
+JavaScript/TypeScript grammars. Template interpolation text is masked only for
+block delimiting, preserving byte offsets; scripts are parsed from original source.
+The default language is JavaScript; lang values js,
 javascript, ts and typescript are supported.
 
 Symbols include functions, classes and TypeScript types, plus Vue script variable
@@ -54,7 +56,7 @@ the existing daemon before activating another build on the same address.
 Codex can continue using http://127.0.0.1:28491/v1/mcp.
 
 Reindex existing repositories after activation. Parser metadata includes the Vue
-grammar and Vue script-extractor versions, invalidating earlier skipped results.
+HTML grammar and Vue script-extractor versions, invalidating earlier skipped results.
 Check that indexing has finished and requires_reindex is false before relying on
 structural results.
 
