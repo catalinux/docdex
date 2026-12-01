@@ -252,3 +252,45 @@ async fn indexer_persists_vue_symbols_ast_and_incremental_updates() -> Result<()
         .any(|node| node.name.as_deref() == Some("updated")));
     Ok(())
 }
+
+#[test]
+fn interpolation_markup_does_not_hide_scripts_or_modify_script_strings() -> Result<()> {
+    let source = r#"<template><p>{{ "<script>" }}</p></template>
+<script setup>const real = 1; function run() { return "{{"; }</script>"#;
+    let symbols =
+        extract_symbols_best_effort("repo", "Interpolation.vue", source, SourceLanguage::Vue)?;
+    assert_eq!(symbol(&symbols, "real").kind, "variable");
+    assert_eq!(symbol(&symbols, "run").kind, "function");
+    let ast = extract_ast_nodes_best_effort("Interpolation.vue", source, SourceLanguage::Vue)?;
+    assert!(ast
+        .nodes
+        .iter()
+        .any(|node| node.name.as_deref() == Some("run")));
+    Ok(())
+}
+
+#[test]
+fn language_aliases_and_attribute_spacing_are_supported() -> Result<()> {
+    for (attribute, typed) in [
+        ("lang='js'", false),
+        ("lang='javascript'", false),
+        ("lang=ts", true),
+        ("lang = \"ts\"", true),
+        ("lang='typescript'", true),
+    ] {
+        let body = if typed {
+            "interface Props {}"
+        } else {
+            "function run() {}"
+        };
+        let source = format!("<script {attribute}>{body}</script>");
+        let symbols =
+            extract_symbols_best_effort("repo", "Language.vue", &source, SourceLanguage::Vue)?;
+        assert_eq!(
+            symbol(&symbols, if typed { "Props" } else { "run" }).kind,
+            if typed { "interface" } else { "function" },
+            "{attribute}"
+        );
+    }
+    Ok(())
+}

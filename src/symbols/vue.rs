@@ -1,6 +1,6 @@
 use super::{AstExtractionResult, SourceLanguage, SymbolItem, SymbolRange};
 use anyhow::{anyhow, Context, Result};
-use tree_sitter::{Language, Node, Parser, Point, Tree};
+use tree_sitter::{Node, Parser, Point, Tree};
 
 pub(super) const VERSION: &str = "1";
 
@@ -11,11 +11,11 @@ struct ScriptBlock<'a> {
 }
 
 fn script_blocks(content: &str) -> Result<Vec<ScriptBlock<'_>>> {
-    // The pinned HTML grammar exports a static TSLanguage with runtime ABI 14.
-    let html = unsafe { Language::from_raw(tree_sitter_html::LANGUAGE.into_raw()().cast()) };
+    // The pinned Vue grammar understands interpolations and uses runtime ABI 14.
+    let vue = tree_sitter_vue::language();
     let mut parser = Parser::new();
     parser
-        .set_language(&html)
+        .set_language(&vue)
         .context("initialize Vue block parser")?;
     let tree = parser.parse(content, None).context("parse Vue blocks")?;
     let root = tree.root_node();
@@ -45,6 +45,17 @@ fn script_blocks(content: &str) -> Result<Vec<ScriptBlock<'_>>> {
         let mut script_type = String::new();
         let mut attributes = start.walk();
         for attribute in start.named_children(&mut attributes) {
+            if attribute.kind() == "script_lang" {
+                let text = super::node_text(content, attribute).context("read Vue script lang")?;
+                lang = text
+                    .split_once('=')
+                    .context("Vue script lang value missing")?
+                    .1
+                    .trim()
+                    .trim_matches(&['\'', '"'][..])
+                    .to_ascii_lowercase();
+                continue;
+            }
             if attribute.kind() != "attribute" {
                 continue;
             }

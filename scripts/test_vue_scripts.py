@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix="docdex-vue-mcp-") as directory:
     repo = root / "repo"
     repo.mkdir()
     state = root / "state"
-    source = "<!-- <script>function commentFake() {}</script> -->\r\n<template>😀 vuemcpneedle</template>\r\n<script lang=\"ts\" data-label=\"é > x\">export function normal(): number { return 1; }</script>\r\n<script setup lang=\"ts\">\r\ninterface Props { name: string }\r\nconst count = 0;\r\nconst reset = () => { count; };\r\n</script>\r\n<style>.fake { content: \"function styleFake() {}\"; }</style>\r\n"
+    source = "<!-- <script>function commentFake() {}</script> -->\r\n<template>😀 vuemcpneedle {{ \"<script>\" }}</template>\r\n<script lang=\"ts\" data-label=\"é > x\">export function normal(): number { return 1; }</script>\r\n<script setup lang=\"ts\">\r\ninterface Props { name: string }\r\nconst count = 0;\r\nconst reset = () => { count; };\r\n</script>\r\n<style>.fake { content: \"function styleFake() {}\"; }</style>\r\n"
     (repo / "App.vue").write_text(source, encoding="utf-8", newline="")
     (repo / "TemplateOnly.vue").write_text("<template>hello</template>", encoding="utf-8")
     (repo / "Unsupported.vue").write_text("<script lang='coffee'>x = 1</script>", encoding="utf-8")
