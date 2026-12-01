@@ -29,6 +29,7 @@ pub(crate) fn extract_import_edges(
     };
     match language {
         SourceLanguage::Markdown
+        | SourceLanguage::Vue
         | SourceLanguage::Java
         | SourceLanguage::CSharp
         | SourceLanguage::C

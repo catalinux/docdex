@@ -284,6 +284,9 @@ Docdex currently uses these `outcome.reason` values:
 
 ### Supported languages (current implementation)
 
+Vue single-file components (.vue) support inline JavaScript/TypeScript in top-level script and script setup blocks, with original source coordinates. Templates and styles are excluded from structural analysis. External script src, other script languages and non-JavaScript script types produce an explicit failed outcome; text search remains available.
+
+
 Symbol extraction is attempted only for:
 
 - Markdown (`.md`, `.markdown`, `.mdx`)

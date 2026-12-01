@@ -1,3 +1,5 @@
+mod vue;
+
 use anyhow::{anyhow, Context, Result};
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -248,6 +250,7 @@ pub enum SourceLanguage {
     Python,
     JavaScript,
     TypeScript,
+    Vue,
     Go,
     Java,
     CSharp,
@@ -269,6 +272,7 @@ impl SourceLanguage {
             SourceLanguage::Python => "python",
             SourceLanguage::JavaScript => "javascript",
             SourceLanguage::TypeScript => "typescript",
+            SourceLanguage::Vue => "vue",
             SourceLanguage::Go => "go",
             SourceLanguage::Java => "java",
             SourceLanguage::CSharp => "csharp",
@@ -288,6 +292,9 @@ pub fn language_for_path(rel_path: &str) -> Option<SourceLanguage> {
     let lower = rel_path.to_lowercase();
     if lower.ends_with(".md") || lower.ends_with(".markdown") || lower.ends_with(".mdx") {
         return Some(SourceLanguage::Markdown);
+    }
+    if lower.ends_with(".vue") {
+        return Some(SourceLanguage::Vue);
     }
     if lower.ends_with(".rs") {
         return Some(SourceLanguage::Rust);
@@ -1603,6 +1610,8 @@ fn unique_legacy_path(base: &Path) -> PathBuf {
 fn current_parser_versions() -> serde_json::Value {
     serde_json::json!({
         "tree_sitter": TREE_SITTER_VERSION,
+        "tree_sitter_html": "0.23.2",
+        "vue_script_extractor": vue::VERSION,
         "tree_sitter_rust": TREE_SITTER_RUST_VERSION,
         "tree_sitter_python": TREE_SITTER_PYTHON_VERSION,
         "tree_sitter_javascript": TREE_SITTER_JAVASCRIPT_VERSION,
@@ -1829,6 +1838,7 @@ pub fn extract_symbols_best_effort(
 ) -> Result<Vec<SymbolItem>> {
     let mut symbols = match language {
         SourceLanguage::Markdown => extract_markdown_symbols(repo_id, rel_path, content),
+        SourceLanguage::Vue => vue::extract_symbols(repo_id, rel_path, content),
         SourceLanguage::Rust => extract_rust_symbols(repo_id, rel_path, content),
         SourceLanguage::Python => extract_python_symbols(repo_id, rel_path, content),
         SourceLanguage::JavaScript | SourceLanguage::TypeScript => {
@@ -1861,6 +1871,9 @@ pub fn extract_ast_nodes_best_effort(
     content: &str,
     language: SourceLanguage,
 ) -> Result<AstExtractionResult> {
+    if language == SourceLanguage::Vue {
+        return vue::extract_ast(content);
+    }
     let Some(ts_language) = tree_sitter_language(language, rel_path) else {
         return Err(anyhow!(
             "tree-sitter language unavailable for {}",
@@ -2048,7 +2061,7 @@ pub(crate) fn tree_sitter_language(language: SourceLanguage, rel_path: &str) -> 
         SourceLanguage::Ruby => Some(ts_ruby::language()),
         SourceLanguage::Lua => Some(ts_lua::language()),
         SourceLanguage::Dart => Some(ts_dart::language()),
-        SourceLanguage::Markdown => None,
+        SourceLanguage::Markdown | SourceLanguage::Vue => None,
     }
 }
 
@@ -2454,7 +2467,7 @@ fn symbol_from_node(
             ),
             _ => None,
         },
-        SourceLanguage::Markdown => None,
+        SourceLanguage::Markdown | SourceLanguage::Vue => None,
     }
 }
 

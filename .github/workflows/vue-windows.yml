@@ -38,11 +38,20 @@ jobs:
       - name: Indexer tests
         run: 'cargo test --locked --lib index::'
 
+      - name: Symbols and parser unit tests
+        run: 'cargo test --locked --lib symbols::'
+
       - name: Search, source preview and ignore regression tests
         run: cargo test --locked --test http_search_doc_type --test http_snippet_open_by_path --test http_ignore_default_patterns
 
       - name: Vue CLI regression test
         run: python3 scripts/test_vue_search.py target/debug/docdexd
+
+      - name: Vue script, symbol and AST regression tests
+        run: cargo test --locked --test vue_script_symbols --test symbols_tree_sitter --test symbols_parser_versions --test ast_query_endpoint
+
+      - name: Vue script MCP regression test
+        run: python3 scripts/test_vue_scripts.py target/debug/docdexd
 
   windows:
     runs-on: windows-latest
@@ -67,6 +76,9 @@ jobs:
       - name: Vue CLI regression test
         run: python scripts/test_vue_search.py target/release/docdexd.exe
 
+      - name: Vue script MCP regression test
+        run: python scripts/test_vue_scripts.py target/release/docdexd.exe
+
       - name: Record build and checksum
         shell: pwsh
         run: |
@@ -74,7 +86,7 @@ jobs:
             repository = $env:GITHUB_REPOSITORY
             commit = $env:GITHUB_SHA
             version = (& .\target\release\docdexd.exe --version)
-            scope = "Vue text indexing; Vue symbols and AST remain unsupported"
+            scope = "Vue text indexing plus inline JS/TS script symbols and AST"
           }
           $build | ConvertTo-Json | Set-Content -Encoding utf8 target/release/build-info.json
           $hash = (Get-FileHash target/release/docdexd.exe -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -1,50 +1,63 @@
-# Vue text indexing in this fork
+# Vue support in this fork
 
 Branch: codex/vue-indexing-windows, based on upstream Docdex 0.2.103
 
-This patch indexes .vue single-file components as code. Search includes the original
-template, script and style contents, preserving source paths and line numbers.
-The existing ignore rules, full indexing and incremental ingestion also apply.
+Vue single-file components are indexed as code with their original paths and source
+lines. Text search includes template, script and style contents.
 
-Vue symbols, AST and outgoing dependency extraction remain unsupported.
-An empty Vue impact graph must not be interpreted as proof that no dependencies exist.
+## Script symbols and AST
+
+Inline top-level script and script setup blocks are parsed with the existing
+JavaScript/TypeScript grammars. The default language is JavaScript; lang values js,
+javascript, ts and typescript are supported.
+
+Symbols include functions, classes and TypeScript types, plus Vue script variable
+bindings and functions assigned to variables. Destructuring bindings are included.
+Source coordinates retain the existing contract: one-based lines and UTF-8 byte
+columns in the original .vue file. Symbol IDs use the original file and coordinates.
+
+An AST contains a program root for each script block, unique node IDs and valid
+parent references across the resulting forest. The existing 50,000-node storage
+limit applies to the whole file, including both blocks.
+
+Template and style structural analysis, JSX/TSX script languages and outgoing Vue
+import/dependency extraction are outside this change. External script src, other
+script languages and non-JavaScript script types produce explicit failed outcomes;
+their contents remain searchable. A template-only component has successful empty
+script results. JS/TS parsing remains best effort, matching other Docdex languages.
 
 ## Build and verification
 
-The **Vue indexing and Windows build** workflow runs on branch pushes or manually
-through GitHub Actions. It uses GitHub-hosted runners and does not publish to npm,
-deploy a server or require the upstream author's private runners.
+The **Vue indexing and Windows build** workflow runs on branch pushes. It uses
+GitHub-hosted runners and does not publish to npm or deploy a server.
 
-The Linux job runs indexer and relevant HTTP regression tests. Both jobs run the Vue
-CLI regression test against their built binary. The Windows job uploads:
+Linux runs indexer, symbol, parser-version, AST and relevant HTTP regressions.
+Both Linux and Windows run native CLI text-search and MCP script-analysis checks.
+The Windows artifact contains docdexd.exe, its SHA-256 checksum and build-info.json
+recording the exact source commit.
 
-- docdexd.exe
-- docdexd.exe.sha256
-- build-info.json, recording the exact source commit
-
-Download the docdexd-vue-win32-x64-<commit> artifact from a successful workflow run.
-Keep the build metadata with the executable: the package version remains 0.2.103,
-so --version alone does not distinguish this fork from the official release.
-
-For local verification with an already built binary:
+The package version remains 0.2.103. Keep the build metadata with the executable:
+--version alone does not distinguish this fork from the official release.
 
 ~~~powershell
 python scripts/test_vue_search.py C:\path\to\docdexd.exe
+python scripts/test_vue_scripts.py C:\path\to\docdexd.exe
 ~~~
 
-The test uses disposable repositories and isolated state; it does not replace or
-restart the installed daemon.
+Both scripts use disposable repositories and isolated state without replacing or
+restarting the installed daemon.
 
-## Local use
+## Local use and updates
 
-Keep the official executable and its install metadata as a rollback option.
-Stop the existing daemon before starting the fork on the same address.
+Keep the previous binary, install metadata and startup runner for rollback. Stop
+the existing daemon before activating another build on the same address.
 Codex can continue using http://127.0.0.1:28491/v1/mcp.
 
-Existing repositories need a full reindex after switching to this build, so previously
-excluded Vue files enter the index. The official npm installer and its startup
-registration still manage the official installation; updating npm does not rebuild
-this branch or reliably select the fork executable.
+Reindex existing repositories after activation. Parser metadata includes the HTML
+grammar and Vue script-extractor versions, invalidating earlier skipped results.
+Check that indexing has finished and requires_reindex is false before relying on
+structural results.
 
-Keep startup explicitly pointed at the fork when adopting it. To update the fork,
-merge upstream changes into this branch and let the workflow rebuild and reverify it.
+The official npm installer can replace the selected binary and startup runner.
+To update this fork, merge upstream changes into the branch, rebuild, verify the
+artifact and explicitly activate its recorded commit.
