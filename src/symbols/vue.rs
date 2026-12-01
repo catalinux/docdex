@@ -72,8 +72,8 @@ fn mask_template_interpolations(content: &str) -> Vec<u8> {
                 }
                 index = end;
             } else {
-                // Leave malformed input visible to the block parser.
-                index += 2;
+                // Leave malformed input visible without rescanning the remaining text.
+                break;
             }
         } else {
             index += 1;

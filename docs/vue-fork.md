@@ -55,8 +55,8 @@ Keep the previous binary, install metadata and startup runner for rollback. Stop
 the existing daemon before activating another build on the same address.
 Codex can continue using http://127.0.0.1:28491/v1/mcp.
 
-Reindex existing repositories after activation. Parser metadata includes the Vue
-HTML grammar and Vue script-extractor versions, invalidating earlier skipped results.
+Reindex existing repositories after activation. Parser metadata includes the HTML
+grammar and Vue script-extractor versions, invalidating earlier skipped results.
 Check that indexing has finished and requires_reindex is false before relying on
 structural results.
 
