@@ -36,7 +36,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Indexer tests
-        run: cargo test --locked --lib index::
+        run: 'cargo test --locked --lib index::'
 
       - name: Search, source preview and ignore regression tests
         run: cargo test --locked --test http_search_doc_type --test http_snippet_open_by_path --test http_ignore_default_patterns
