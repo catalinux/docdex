@@ -120,9 +120,9 @@ fn conversation_import_routes_durable_memories_into_repo_and_profile_http(
             "agent_id": "codex",
             "transcript_text": "\
         developer: repo fact: The wake-up endpoint lives in src/api/v1/wakeup.rs\n\
-        user: Use Zod for validation\n\
-        user: Do not use Moment.js here\n\
-        user: When a production fix is done, commit and deploy it"
+        user: Use Zod for validation across projects\n\
+        user: Do not use Moment.js across projects\n\
+        user: Before writes across projects, confirm the applicable authorization"
         }))
         .send()?
         .json()?;
@@ -147,13 +147,13 @@ fn conversation_import_routes_durable_memories_into_repo_and_profile_http(
     assert!(preferences.iter().any(|item| {
         item.get("content")
             .and_then(|value| value.as_str())
-            .map(|value| value.contains("Use Zod for validation"))
+            .map(|value| value.contains("Use Zod for validation across projects"))
             .unwrap_or(false)
     }));
     assert!(preferences.iter().any(|item| {
         item.get("content")
             .and_then(|value| value.as_str())
-            .map(|value| value.contains("Do not use Moment.js here"))
+            .map(|value| value.contains("Do not use Moment.js across projects"))
             .unwrap_or(false)
     }));
 

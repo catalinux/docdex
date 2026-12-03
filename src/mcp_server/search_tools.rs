@@ -40,6 +40,7 @@ impl McpServer {
         args: SearchArgs,
     ) -> Result<serde_json::Value> {
         let SearchArgs {
+            compact,
             query,
             limit,
             force_web: force_web_arg,
@@ -198,6 +199,13 @@ impl McpServer {
         }
         if let Some(context) = memory_context {
             payload["memoryContext"] = json!(context);
+        }
+        if compact {
+            if let Some(fields) = payload.as_object_mut() {
+                for key in ["results", "topScore", "repo_root", "state_dir"] {
+                    fields.remove(key);
+                }
+            }
         }
         Ok(payload)
     }

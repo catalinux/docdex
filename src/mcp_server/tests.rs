@@ -212,6 +212,101 @@ fn initialize_params_accept_agent_model_aliases() {
 }
 
 #[tokio::test]
+async fn compact_search_preserves_evidence_and_default_compatibility(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let temp = TempDir::new()?;
+    let repo_root = temp.path().join("repo");
+    let state_root = temp.path().join("state");
+    fs::create_dir_all(&repo_root)?;
+    fs::create_dir_all(&state_root)?;
+    fs::write(repo_root.join("README.md"), "# Needle\nneedle evidence\n")?;
+    let config_path = temp.path().join("config.toml");
+    let escaped_state_root = state_root.to_string_lossy().replace('\\', "\\\\");
+    fs::write(
+        &config_path,
+        format!("[core]\nglobal_state_dir = \"{escaped_state_root}\"\n[memory]\nenabled = false\n"),
+    )?;
+    let _config_guard = EnvGuard::set("DOCDEX_CONFIG_PATH", &config_path);
+    let _web_guard = EnvGuard::set("DOCDEX_WEB_ENABLED", Path::new("0"));
+    let index_config = IndexConfig::with_overrides(
+        &repo_root,
+        Some(state_root.join("repo-state")),
+        Vec::new(),
+        Vec::new(),
+        true,
+    )?;
+    let index_repo = repo_root.clone();
+    let config = index_config.clone();
+    tokio::task::spawn_blocking(move || {
+        Indexer::with_config(index_repo, config)?.reindex_all_blocking()
+    })
+    .await??;
+    let service = McpService::new(
+        repo_root,
+        index_config,
+        8,
+        0,
+        0,
+        McpRuntimeOptions {
+            memory_enabled: false,
+            embedding_base_url: None,
+            embedding_model: None,
+            embedding_timeout_ms: Some(5_000),
+            docdex_http_base_url: None,
+            global_state_dir: None,
+            personal_preferences_config: Some(crate::config::MemoryPersonalPreferencesConfig {
+                enabled: false,
+                ..Default::default()
+            }),
+        },
+        None,
+        Arc::new(DelegationMetrics::default()),
+    )?;
+    service
+        .handle_json_for_session(
+            "compact",
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        )
+        .await?;
+    let mut baseline_hits = None;
+    for (id, compact) in [(2, None), (3, Some(false)), (4, Some(true))] {
+        let mut arguments = json!({"query":"needle","limit":2});
+        if let Some(compact) = compact {
+            arguments["compact"] = json!(compact);
+        }
+        let response = service.handle_json_for_session("compact", json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"docdex_search","arguments":arguments}})).await?.expect("search response");
+        assert!(response.get("error").is_none(), "{response}");
+        let text = response
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .expect("JSON tool content");
+        assert!(
+            !text.contains('\n'),
+            "JSON output should be compact, with escaped snippet newlines"
+        );
+        let payload: Value = serde_json::from_str(text)?;
+        assert!(!payload["hits"].as_array().expect("hits").is_empty());
+        assert!(payload.get("meta").is_some());
+        assert!(payload.get("project_root").is_some());
+        if let Some(hits) = &baseline_hits {
+            assert_eq!(hits, &payload["hits"]);
+        } else {
+            baseline_hits = Some(payload["hits"].clone());
+        }
+        if compact == Some(true) {
+            for key in ["results", "topScore", "repo_root", "state_dir"] {
+                assert!(payload.get(key).is_none());
+            }
+        } else {
+            assert_eq!(payload["hits"], payload["results"]);
+            assert_eq!(payload["top_score"], payload["topScore"]);
+            assert!(payload.get("state_dir").is_some());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn same_repo_sessions_isolate_auth_and_agent_context(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;

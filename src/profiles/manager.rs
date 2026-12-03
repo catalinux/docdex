@@ -430,6 +430,53 @@ impl ProfileManager {
         embedding_provider: Option<&str>,
         embedding_model: Option<&str>,
     ) -> Result<Preference> {
+        Ok(self
+            .insert_preference_with_embedding_metadata(
+                agent_id,
+                content,
+                embedding,
+                category,
+                last_updated,
+                embedding_provider,
+                embedding_model,
+                false,
+            )?
+            .0)
+    }
+
+    pub fn persist_preference_with_embedding_metadata(
+        &self,
+        agent_id: &str,
+        content: &str,
+        embedding: &[f32],
+        category: PreferenceCategory,
+        last_updated: i64,
+        embedding_provider: Option<&str>,
+        embedding_model: Option<&str>,
+    ) -> Result<(Preference, bool)> {
+        self.insert_preference_with_embedding_metadata(
+            agent_id,
+            content,
+            embedding,
+            category,
+            last_updated,
+            embedding_provider,
+            embedding_model,
+            true,
+        )
+    }
+
+    fn insert_preference_with_embedding_metadata(
+        &self,
+        agent_id: &str,
+        content: &str,
+        embedding: &[f32],
+        category: PreferenceCategory,
+        last_updated: i64,
+        embedding_provider: Option<&str>,
+        embedding_model: Option<&str>,
+        deduplicate: bool,
+    ) -> Result<(Preference, bool)> {
         if embedding.len() != self.embedding_dim {
             anyhow::bail!(
                 "embedding dimension mismatch: expected {}, got {}",
@@ -438,7 +485,34 @@ impl ProfileManager {
             );
         }
         let _file_lock = self.lock_exclusive()?;
-        let conn = self.conn.lock();
+        let mut connection = self.conn.lock();
+        let conn = connection.transaction()?;
+        let existing = if deduplicate {
+            conn.query_row(
+                "SELECT id, last_updated, embedding_provider, embedding_model, embedding_dim
+             FROM preferences WHERE agent_id = ?1 AND category = ?2 AND content = ?3
+             ORDER BY last_updated DESC, id ASC LIMIT 1",
+                params![agent_id, category.to_string(), content],
+                |row| {
+                    Ok(preference_from_parts(
+                        row.get(0)?,
+                        agent_id.to_string(),
+                        content.to_string(),
+                        category.clone(),
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()?
+        } else {
+            None
+        };
+        if let Some(existing) = existing {
+            return Ok((existing, false));
+        }
         let id = Uuid::new_v4().to_string();
         let embedding_blob = encode_embedding(embedding);
         let embedding_provider = normalize_metadata_text(embedding_provider);
@@ -469,17 +543,123 @@ impl ProfileManager {
             params![rowid, embedding_json],
         )
         .context("insert preference vector")?;
-        Ok(Preference {
-            id,
-            agent_id: agent_id.to_string(),
-            content: content.to_string(),
-            embedding: None,
-            embedding_provider,
-            embedding_model,
-            embedding_dim: Some(embedding.len()),
-            category,
-            last_updated,
-        })
+        conn.commit()?;
+        Ok((
+            Preference {
+                id,
+                agent_id: agent_id.to_string(),
+                content: content.to_string(),
+                embedding: None,
+                embedding_provider,
+                embedding_model,
+                embedding_dim: Some(embedding.len()),
+                category,
+                last_updated,
+            },
+            true,
+        ))
+    }
+
+    pub fn reconcile_preference_seed(
+        &self,
+        seed: &Preference,
+        target: Option<&PreferenceRecall>,
+        replacement: Option<&Preference>,
+        expected_neighbors: &[PreferenceRecall],
+    ) -> Result<()> {
+        let _file_lock = self.lock_exclusive()?;
+        let mut connection = self.conn.lock();
+        let tx = connection.transaction()?;
+        // An IGNORE based on a concurrently removed/changed seed must not
+        // discard the remaining copy of a preference.
+        for expected in expected_neighbors {
+            let unchanged = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM preferences
+                 WHERE id = ?1 AND agent_id = ?2 AND content = ?3 AND last_updated = ?4)",
+                params![
+                    expected.id,
+                    seed.agent_id,
+                    expected.content,
+                    expected.last_updated
+                ],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if !unchanged {
+                anyhow::bail!("profile recall changed; retain the submitted record");
+            }
+        }
+        let seed_rowid = tx.query_row(
+            "SELECT rowid FROM preferences
+             WHERE id = ?1 AND agent_id = ?2 AND content = ?3 AND last_updated = ?4 AND category = ?5",
+            params![seed.id, seed.agent_id, seed.content, seed.last_updated, seed.category.to_string()],
+            |row| row.get::<_, i64>(0),
+        ).optional()?.context("profile seed changed; retain the current record")?;
+        let replacement_rowid = if let Some(target) = target {
+            if target.id == seed.id || replacement.is_none() {
+                anyhow::bail!("invalid profile reconciliation target");
+            }
+            tx.query_row(
+                "SELECT rowid FROM preferences
+                 WHERE id = ?1 AND agent_id = ?2 AND content = ?3 AND last_updated = ?4",
+                params![
+                    target.id,
+                    seed.agent_id,
+                    target.content,
+                    target.last_updated
+                ],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .context("profile target changed; retain the submitted record")?
+        } else {
+            seed_rowid
+        };
+        if let Some(replacement) = replacement {
+            let expected_id = target.map(|value| &value.id).unwrap_or(&seed.id);
+            if replacement.id != *expected_id || replacement.agent_id != seed.agent_id {
+                anyhow::bail!("profile reconciliation crosses identity or scope");
+            }
+            let embedding = replacement
+                .embedding
+                .as_deref()
+                .context("missing replacement embedding")?;
+            if embedding.len() != self.embedding_dim {
+                anyhow::bail!("replacement embedding dimension mismatch");
+            }
+            tx.execute(
+                "UPDATE preferences SET content = ?1, embedding = ?2, last_updated = ?3,
+                 embedding_provider = ?4, embedding_model = ?5, embedding_dim = ?6 WHERE id = ?7",
+                params![
+                    replacement.content,
+                    encode_embedding(embedding),
+                    replacement.last_updated,
+                    replacement.embedding_provider,
+                    replacement.embedding_model,
+                    embedding.len() as i64,
+                    replacement.id
+                ],
+            )?;
+            let embedding_json = embedding_to_json(embedding)?;
+            let updated = tx.execute(
+                "UPDATE preferences_vec SET embedding = ?1 WHERE rowid = ?2",
+                params![embedding_json, replacement_rowid],
+            )?;
+            if updated == 0 {
+                tx.execute(
+                    "INSERT INTO preferences_vec (rowid, embedding) VALUES (?1, ?2)",
+                    params![replacement_rowid, embedding_json],
+                )?;
+            }
+        }
+        if replacement.is_none() || target.is_some() {
+            tx.execute(
+                "DELETE FROM preferences_vec WHERE rowid = ?1",
+                params![seed_rowid],
+            )?;
+            tx.execute("DELETE FROM preferences WHERE id = ?1", params![seed.id])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn search_preferences(
@@ -1209,6 +1389,206 @@ mod tests {
         let results = manager.search_preferences("agent-add", &[0.0, 0.0], 5)?;
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].preference.id, added.id);
+        Ok(())
+    }
+
+    #[test]
+    fn profile_seed_concurrent_exact_saves_are_idempotent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manager = ProfileManager::new(dir.path(), 2)?;
+        manager.create_agent("concurrent-seeds", "test", 1)?;
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let manager = manager.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    manager
+                        .persist_preference_with_embedding_metadata(
+                            "concurrent-seeds",
+                            "Prefer clear prose",
+                            &[0.0, 0.0],
+                            PreferenceCategory::Style,
+                            10,
+                            Some("fallback"),
+                            Some("hash-embed-v1"),
+                        )
+                        .unwrap()
+                })
+            })
+            .collect();
+        let results: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect();
+        assert_eq!(results.iter().filter(|(_, created)| *created).count(), 1);
+        assert!(results
+            .iter()
+            .all(|(preference, _)| preference.id == results[0].0.id));
+        assert_eq!(manager.list_preferences(Some("concurrent-seeds"))?.len(), 1);
+        // Category and agent boundaries are meaningful, even for identical text.
+        assert!(
+            manager
+                .persist_preference_with_embedding_metadata(
+                    "concurrent-seeds",
+                    "Prefer clear prose",
+                    &[0.0, 0.0],
+                    PreferenceCategory::Constraint,
+                    11,
+                    None,
+                    None
+                )?
+                .1
+        );
+        manager.create_agent("other-agent", "test", 1)?;
+        assert!(
+            manager
+                .persist_preference_with_embedding_metadata(
+                    "other-agent",
+                    "Prefer clear prose",
+                    &[0.0, 0.0],
+                    PreferenceCategory::Style,
+                    11,
+                    None,
+                    None
+                )?
+                .1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn profile_seed_reconciliation_does_not_overwrite_concurrent_updates() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manager = ProfileManager::new(dir.path(), 2)?;
+        manager.create_agent("optimistic-seeds", "test", 1)?;
+        let target = manager.add_preference(
+            "optimistic-seeds",
+            "Prefer Jest",
+            &[0.0, 0.0],
+            PreferenceCategory::Tooling,
+            10,
+        )?;
+        let first = manager.add_preference(
+            "optimistic-seeds",
+            "Prefer Vitest",
+            &[0.0, 0.0],
+            PreferenceCategory::Tooling,
+            20,
+        )?;
+        let second = manager.add_preference(
+            "optimistic-seeds",
+            "Prefer browser tests",
+            &[0.0, 0.0],
+            PreferenceCategory::Tooling,
+            30,
+        )?;
+        let expected = PreferenceRecall {
+            id: target.id.clone(),
+            content: target.content.clone(),
+            last_updated: target.last_updated,
+        };
+        let mut replacement = target.clone();
+        replacement.content = first.content.clone();
+        replacement.embedding = Some(vec![0.0, 0.0]);
+        replacement.last_updated = 40;
+        manager.reconcile_preference_seed(&first, Some(&expected), Some(&replacement), &[])?;
+        replacement.content = second.content.clone();
+        assert!(manager
+            .reconcile_preference_seed(&second, Some(&expected), Some(&replacement), &[])
+            .is_err());
+        let remaining = manager.list_preferences(Some("optimistic-seeds"))?;
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining
+            .iter()
+            .any(|p| p.id == target.id && p.content == first.content));
+        assert!(remaining
+            .iter()
+            .any(|p| p.id == second.id && p.content == second.content));
+        manager.update_preference(
+            &second.id,
+            "User changed this while dedup ran",
+            &[0.0, 0.0],
+            50,
+        )?;
+        assert!(manager
+            .reconcile_preference_seed(&second, None, None, &[])
+            .is_err());
+        assert!(manager
+            .list_preferences(Some("optimistic-seeds"))?
+            .iter()
+            .any(|p| p.id == second.id));
+        Ok(())
+    }
+
+    #[test]
+    fn profile_seed_mutual_ignore_keeps_one_record() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manager = ProfileManager::new(dir.path(), 2)?;
+        manager.create_agent("mutual-ignore", "test", 1)?;
+        let first = manager.add_preference(
+            "mutual-ignore",
+            "Prefer concise replies",
+            &[0.0, 0.0],
+            PreferenceCategory::Style,
+            10,
+        )?;
+        let second = manager.add_preference(
+            "mutual-ignore",
+            "Keep replies brief",
+            &[0.0, 0.0],
+            PreferenceCategory::Style,
+            20,
+        )?;
+        // Both workers recalled the other seed before either applied IGNORE.
+        let expected_first = PreferenceRecall {
+            id: first.id.clone(),
+            content: first.content.clone(),
+            last_updated: first.last_updated,
+        };
+        let expected_second = PreferenceRecall {
+            id: second.id.clone(),
+            content: second.content.clone(),
+            last_updated: second.last_updated,
+        };
+        manager.reconcile_preference_seed(&first, None, None, &[expected_second])?;
+        let second_result =
+            manager.reconcile_preference_seed(&second, None, None, &[expected_first]);
+        assert!(second_result.is_err());
+        let remaining = manager.list_preferences(Some("mutual-ignore"))?;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, second.id);
+        Ok(())
+    }
+
+    #[test]
+    fn profile_seed_invalid_replacement_rolls_back_without_deletion() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manager = ProfileManager::new(dir.path(), 2)?;
+        manager.create_agent("rollback-seed", "test", 1)?;
+        let seed = manager.add_preference(
+            "rollback-seed",
+            "Prefer clear prose",
+            &[0.0, 0.0],
+            PreferenceCategory::Style,
+            10,
+        )?;
+        let mut replacement = seed.clone();
+        replacement.embedding = Some(vec![0.0]);
+        replacement.content = "Must not be applied".to_string();
+        assert!(manager
+            .reconcile_preference_seed(&seed, None, Some(&replacement), &[])
+            .is_err());
+        let remaining = manager.list_preferences(Some("rollback-seed"))?;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].content, seed.content);
+        assert_eq!(
+            manager.search_preferences("rollback-seed", &[0.0, 0.0], 5)?[0]
+                .preference
+                .id,
+            seed.id
+        );
         Ok(())
     }
 

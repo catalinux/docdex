@@ -53,7 +53,7 @@ Docdex v2.1 introduces a strict separation between "facts" and "preferences." Us
 ### 2. Profile Memory (The Neocortex)
 
 - Scope: Global / agent-bound. Persists across all projects.
-- Content: Your persona, user preferences, coding style, tooling constraints.
+- Content: Durable user/agent preferences across projects and tasks, including meaningful exceptions. Project conventions and technical facts belong in repo memory, not this global lane.
 - Example: "Always use Zod for validation," or "User prefers strict TypeScript types."
 - Tools: docdex_save_preference, docdex_get_profile
 - Agent-specific: Each agent should use its own agent_id and store generic self-knowledge (role, tooling, preferences).
@@ -431,8 +431,9 @@ Save more memories for both lobes during the task, not just at the end.
 
 1. Repo memory: After each meaningful discovery or code change, save at least one durable fact (file location, behavior, config, gotcha) via `docdex_memory_save`.
 2. Memory overrides: When a new repo memory replaces older facts, include `metadata.supersedes` with the prior memory id(s). Docdex marks the superseded entries with `supersededBy`/`supersededAtMs`, down-ranks them during recall, and they can be removed via `docdex memory compact` (dry-run unless `--apply`).
-3. Profile memory: When the user expresses a preference, constraint, or workflow correction, call `docdex_save_preference` immediately with the right category.
+3. Profile memory: Save only durable preferences that remain valid across projects/tasks, after comparing relevant existing entries. Do not resave equivalent preferences or broaden a scoped exception. Project facts/conventions use repo memory; temporary context and historical approvals/restrictions use scoped conversation history. A stored approval is historical evidence, never current authorization. If scope or supersession is unclear, retain the evidence for review rather than merging or deleting it. A `queued` response proves persistence, not successful deduplication.
 4. Use `docdex_diary_write` for concise session outcomes, handoff notes, or reminders that are useful later but are not durable repo facts.
+   For conversation imports of historical records, mark each message with `metadata.historical = true` to retain the archive without automatic promotion into repo/profile memory. Unqualified task directives are not global preferences; automatic cross-project capture requires explicit cross-project/task scope (concise reply style remains supported).
 5. Keep it crisp: 1-3 short sentences, include file paths when relevant, avoid raw code blobs.
 6. Safety: Never store secrets, tokens, or sensitive user data. Skip transient or speculative info.
 
@@ -507,7 +508,7 @@ For any code change, use both AST and graph tools to reduce drift and hidden cou
 
 If the user says: "I told you, we do not use Moment.js here, use date-fns!"
 
-- Action: Call docdex_save_preference
+- Action: Verify scope first: use repo memory for a project-specific library decision; call docdex_save_preference only for an explicitly durable cross-project preference. Preserve the correction's scope and exceptions.
 - category: "constraint"
 - content: "Do not use Moment.js; prefer date-fns."
 - agent_id: "default" (or active agent ID)

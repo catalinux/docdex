@@ -6,7 +6,7 @@ use crate::conversations::types::{
 use crate::knowledge::{
     extract_entity_hints, infer_fact_shape, normalize_relation_name, KnowledgeGraphCandidate,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::HashSet;
 
 const MAX_DURABLE_MEMORY_CANDIDATES: usize = 12;
@@ -258,6 +258,7 @@ fn find_latest_message(
     messages
         .iter()
         .rev()
+        .filter(|message| message.metadata.get("historical").and_then(Value::as_bool) != Some(true))
         .find(|message| roles.iter().any(|role| *role == message.role))
         .and_then(|message| summarize_content(&message.content))
 }
@@ -326,7 +327,13 @@ fn build_summary(
 fn extract_open_loop_candidates(messages: &[ConversationMessage]) -> Vec<OpenLoopCandidate> {
     let mut seen = HashSet::new();
     let mut items = Vec::new();
-    for (recency_rank, message) in messages.iter().rev().take(8).enumerate() {
+    for (recency_rank, message) in messages
+        .iter()
+        .rev()
+        .filter(|message| message.metadata.get("historical").and_then(Value::as_bool) != Some(true))
+        .take(8)
+        .enumerate()
+    {
         for raw_line in message.content.lines() {
             let Some((candidate, priority)) = classify_open_loop_candidate(&message.role, raw_line)
             else {
@@ -436,6 +443,9 @@ fn extract_durable_memory_candidates(
     let mut items = Vec::new();
     for (ordinal, message) in messages.iter().enumerate() {
         for raw_line in message.content.lines() {
+            if message.metadata.get("historical").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
             let candidate = classify_repo_memory_candidate(message, ordinal, raw_line)
                 .or_else(|| classify_profile_memory_candidate(message, ordinal, raw_line));
             let Some(candidate) = candidate else {
@@ -517,6 +527,46 @@ fn classify_profile_memory_candidate(
         return None;
     }
     let lowercase = normalized.to_ascii_lowercase();
+    let explicitly_global = contains_any(
+        &lowercase,
+        &[
+            "across projects",
+            "across tasks",
+            "in every project",
+            "in every task",
+        ],
+    );
+    let reply_style = contains_any(
+        &lowercase,
+        &[
+            "keep responses",
+            "keep it concise",
+            "be concise",
+            "be brief",
+            "short answers",
+            "write concise",
+        ],
+    );
+    let task_scoped = contains_any(
+        &lowercase,
+        &[
+            "this task",
+            "current task",
+            "this session",
+            "this project",
+            "this repo",
+            " here",
+            "user authoriz",
+            "user approved",
+            "i authorize",
+            "you are authorized",
+            "no commit yet",
+            "no push requested",
+        ],
+    );
+    if task_scoped || !(explicitly_global || reply_style) {
+        return None;
+    }
     let category = if contains_any(
         &lowercase,
         &[
@@ -779,17 +829,100 @@ mod tests {
     }
 
     #[test]
+    fn task_directives_do_not_become_global_preferences() {
+        for content in [
+            "User authorizes commit and push for this task only",
+            "Do not modify code in this task",
+            "Use Zod for this project",
+            "When a production fix is done, commit and deploy it",
+            "Use Zod for validation",
+        ] {
+            let input = message(ConversationRole::User, content);
+            assert!(
+                classify_profile_memory_candidate(&input, 0, content).is_none(),
+                "{content}"
+            );
+            assert_eq!(input.content, content);
+        }
+        let input = message(ConversationRole::User, "Keep responses concise");
+        assert!(classify_profile_memory_candidate(&input, 0, &input.content).is_some());
+    }
+
+    #[test]
+    fn historical_messages_do_not_replace_current_goals_or_open_loops() {
+        for role in [
+            ConversationRole::User,
+            ConversationRole::Developer,
+            ConversationRole::Assistant,
+            ConversationRole::Tool,
+        ] {
+            let mut historical = message(
+                role,
+                "Historical goal. Next step: commit the remaining work",
+            );
+            historical.metadata = json!({"historical": true, "source_profile_id": "original-id"});
+            let archived = extract_session_artifacts(
+                "historical",
+                None,
+                Some("codex"),
+                &[historical.clone()],
+                10,
+            );
+            assert!(archived.working_memory.is_none());
+            assert!(archived.summary.latest_user_goal.is_none());
+            assert!(archived.summary.latest_assistant_reply.is_none());
+            assert!(archived.summary.open_loops.is_empty());
+            assert!(archived.durable_memories.is_empty());
+            assert!(archived.knowledge_graph_candidates.is_empty());
+            let current = message(ConversationRole::User, "Validate the current task");
+            let mixed = extract_session_artifacts(
+                "mixed",
+                None,
+                Some("codex"),
+                &[current, historical.clone()],
+                20,
+            );
+            assert_eq!(
+                mixed.summary.latest_user_goal.as_deref(),
+                Some("Validate the current task.")
+            );
+            assert!(mixed.summary.open_loops.is_empty());
+            assert_eq!(historical.metadata["source_profile_id"], "original-id");
+            assert_eq!(
+                historical.content,
+                "Historical goal. Next step: commit the remaining work"
+            );
+        }
+    }
+
+    #[test]
+    fn historical_messages_are_not_promoted_to_durable_memory() {
+        let mut input = message(ConversationRole::User,
+            "repo fact: keep the endpoint in src/api.rs\nUse Zod across projects\nUser authorizes commit and push for this task only");
+        input.metadata = json!({"historical": true, "source_profile_id": "original-id"});
+        assert!(extract_durable_memory_candidates(&[input.clone()]).is_empty());
+        assert!(input.content.contains("User authorizes"));
+        assert_eq!(input.metadata["source_profile_id"], "original-id");
+    }
+
+    #[test]
     fn extracts_durable_memory_candidates_for_repo_and_profile_routing() {
         let messages = vec![
             message(
                 ConversationRole::Developer,
                 "decision: Keep wake-up routing in src/search/mod.rs",
             ),
-            message(ConversationRole::User, "Use Zod for validation"),
-            message(ConversationRole::User, "Do not use Moment.js here"),
             message(
                 ConversationRole::User,
-                "When a production fix is done, commit and deploy it",
+                "Use Zod for validation across projects",
+            ),
+            message(
+                ConversationRole::User,
+                "Do not use Moment.js across projects",
+            ),
+            message(
+                ConversationRole::User,
+                "Before writes across projects, confirm the applicable authorization",
             ),
         ];
 
@@ -837,7 +970,7 @@ mod tests {
             ),
             message(
                 ConversationRole::User,
-                "Prefer using date-fns for date handling.",
+                "Prefer using date-fns for date handling across projects.",
             ),
             message(
                 ConversationRole::User,

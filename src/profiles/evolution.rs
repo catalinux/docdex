@@ -7,7 +7,7 @@ use crate::llm::adapter::{LlmClient, LlmCompletion, LlmFuture};
 use crate::metrics;
 use crate::ollama::OllamaClient;
 use crate::profiles::manager::PreferenceRecall;
-use crate::profiles::{PreferenceCategory, ProfileEmbedder, ProfileManager};
+use crate::profiles::{Preference, PreferenceCategory, ProfileEmbedder, ProfileManager};
 use std::collections::BTreeSet;
 use tracing::{info, warn};
 
@@ -97,20 +97,12 @@ impl EvolutionEngine {
         }
         if let Some(err) = last_err {
             metrics::global().inc_profile_evolution_invalid();
-            return Ok(EvolutionDecision {
-                action: EvolutionAction::Ignore,
-                target_preference_id: None,
-                new_content: None,
-                reasoning: Some(format!("invalid_decision: {err}")),
-            });
+            return Err(
+                err.context("invalid profile evolution decision; retain submitted preference")
+            );
         }
         metrics::global().inc_profile_evolution_invalid();
-        Ok(EvolutionDecision {
-            action: EvolutionAction::Ignore,
-            target_preference_id: None,
-            new_content: None,
-            reasoning: Some("invalid_decision".to_string()),
-        })
+        anyhow::bail!("invalid profile evolution decision; retain submitted preference")
     }
 
     pub async fn evolve(
@@ -119,13 +111,35 @@ impl EvolutionEngine {
         category: PreferenceCategory,
         new_fact: &str,
     ) -> Result<EvolutionOutcome> {
+        self.evolve_inner(agent_id, category, new_fact, None).await
+    }
+
+    pub async fn evolve_seeded(&self, seed: &Preference) -> Result<EvolutionOutcome> {
+        self.evolve_inner(
+            &seed.agent_id,
+            seed.category.clone(),
+            &seed.content,
+            Some(seed),
+        )
+        .await
+    }
+
+    async fn evolve_inner(
+        &self,
+        agent_id: &str,
+        category: PreferenceCategory,
+        new_fact: &str,
+        seed: Option<&Preference>,
+    ) -> Result<EvolutionOutcome> {
         let started = std::time::Instant::now();
         let query_embedding = self.embedder.embed(new_fact).await?;
-        let recalled = self.manager.search_preferences_for_evolution(
+        let mut recalled = self.manager.search_preferences_for_evolution(
             agent_id,
             &query_embedding,
-            self.recall_k,
+            self.recall_k + usize::from(seed.is_some()),
         )?;
+        recalled.retain(|item| seed.map(|value| value.id != item.id).unwrap_or(true));
+        recalled.truncate(self.recall_k);
         let strong_match = find_strong_match_id(&recalled, new_fact);
         let prompt = build_evolution_prompt(&recalled, new_fact);
         let mut decision = self.decide_with_retry(&prompt).await?;
@@ -156,15 +170,27 @@ impl EvolutionEngine {
             EvolutionAction::Add => {
                 let content = decision.new_content.as_deref().unwrap_or(new_fact).trim();
                 let embedding = self.embedder.embed_with_metadata(content).await?;
-                let preference = self.manager.add_preference_with_embedding_metadata(
-                    agent_id,
-                    content,
-                    &embedding.embedding,
-                    category,
-                    now_epoch_ms(),
-                    Some(&embedding.provider),
-                    Some(&embedding.model),
-                )?;
+                let preference = if let Some(seed) = seed {
+                    let mut replacement = seed.clone();
+                    replacement.content = content.to_string();
+                    replacement.embedding = Some(embedding.embedding.clone());
+                    replacement.embedding_provider = Some(embedding.provider.clone());
+                    replacement.embedding_model = Some(embedding.model.clone());
+                    replacement.last_updated = now_epoch_ms();
+                    self.manager
+                        .reconcile_preference_seed(seed, None, Some(&replacement), &[])?;
+                    replacement
+                } else {
+                    self.manager.add_preference_with_embedding_metadata(
+                        agent_id,
+                        content,
+                        &embedding.embedding,
+                        category,
+                        now_epoch_ms(),
+                        Some(&embedding.provider),
+                        Some(&embedding.model),
+                    )?
+                };
                 let outcome = EvolutionOutcome {
                     action: EvolutionAction::Add,
                     preference_id: Some(preference.id),
@@ -191,33 +217,41 @@ impl EvolutionEngine {
                             &format!("heuristic_target(score={score:.2})"),
                         );
                     } else {
-                        let outcome = EvolutionOutcome {
-                            action: EvolutionAction::Ignore,
-                            preference_id: None,
-                            reasoning: format!("{reasoning}; target_not_found"),
-                        };
-                        metrics::global().inc_profile_evolution_decision();
-                        metrics::global()
-                            .record_profile_evolution_latency(started.elapsed().as_millis());
-                        info!(
-                            agent_id,
-                            action = "ignore",
-                            latency_ms = started.elapsed().as_millis(),
-                            "profile evolution applied"
+                        anyhow::bail!(
+                            "profile evolution target not found; retain submitted preference"
                         );
-                        return Ok(outcome);
                     }
                 }
                 let content = decision.new_content.as_deref().unwrap_or(new_fact).trim();
                 let embedding = self.embedder.embed_with_metadata(content).await?;
-                self.manager.update_preference_with_embedding_metadata(
-                    &target,
-                    content,
-                    &embedding.embedding,
-                    now_epoch_ms(),
-                    Some(&embedding.provider),
-                    Some(&embedding.model),
-                )?;
+                if let Some(seed) = seed {
+                    let expected = recalled
+                        .iter()
+                        .find(|item| item.id == target)
+                        .context("profile target not recalled")?;
+                    let mut replacement = seed.clone();
+                    replacement.id = target.clone();
+                    replacement.content = content.to_string();
+                    replacement.embedding = Some(embedding.embedding.clone());
+                    replacement.embedding_provider = Some(embedding.provider.clone());
+                    replacement.embedding_model = Some(embedding.model.clone());
+                    replacement.last_updated = now_epoch_ms();
+                    self.manager.reconcile_preference_seed(
+                        seed,
+                        Some(expected),
+                        Some(&replacement),
+                        &[],
+                    )?;
+                } else {
+                    self.manager.update_preference_with_embedding_metadata(
+                        &target,
+                        content,
+                        &embedding.embedding,
+                        now_epoch_ms(),
+                        Some(&embedding.provider),
+                        Some(&embedding.model),
+                    )?;
+                }
                 let outcome = EvolutionOutcome {
                     action: EvolutionAction::Update,
                     preference_id: Some(target),
@@ -234,6 +268,10 @@ impl EvolutionEngine {
                 Ok(outcome)
             }
             EvolutionAction::Ignore => {
+                if let Some(seed) = seed {
+                    self.manager
+                        .reconcile_preference_seed(seed, None, None, &recalled)?;
+                }
                 let outcome = EvolutionOutcome {
                     action: EvolutionAction::Ignore,
                     preference_id: None,
@@ -403,6 +441,7 @@ fn build_evolution_prompt(recalled: &[PreferenceRecall], new_fact: &str) -> Stri
     lines.push(format!("New User Input: \"{}\"", new_fact.trim()));
     lines.push(String::new());
     lines.push("Determine the correct memory operation.".to_string());
+    lines.push("Profile memory is only for durable preferences across projects/tasks. Repo-specific facts and conventions belong in repo memory; temporary task context and historical approvals/restrictions belong in scoped conversation history. A stored approval is never current authorization. IGNORE clearly transient or historical-authorization input, but preserve nuanced preferences and exceptions. Never merge incompatible scopes; if uncertain, retain the input for review.".to_string());
     lines.push("1. ADD: The input is a new fact.".to_string());
     lines.push(
         "2. UPDATE: The input contradicts or refines an existing fact (provide target_id)."
@@ -642,7 +681,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invalid_json_defaults_to_ignore() -> Result<()> {
+    async fn invalid_json_fails_without_mutating_preferences() -> Result<()> {
         let dir = tempdir()?;
         let manager = ProfileManager::new(dir.path(), 2)?;
         manager.create_agent("agent-invalid", "test", 1)?;
@@ -655,8 +694,124 @@ mod tests {
 
         let outcome = engine
             .evolve("agent-invalid", PreferenceCategory::Style, "Use Vitest")
-            .await?;
+            .await;
+        assert!(outcome.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn seeded_ignore_removes_only_submitted_duplicate() -> Result<()> {
+        let dir = tempdir()?;
+        let manager = ProfileManager::new(dir.path(), 2)?;
+        manager.create_agent("seed-ignore", "test", 1)?;
+        let existing = manager.add_preference(
+            "seed-ignore",
+            "Prefer concise replies",
+            &[0.0, 0.0],
+            PreferenceCategory::Style,
+            10,
+        )?;
+        let seed = manager.add_preference(
+            "seed-ignore",
+            "Keep replies brief",
+            &[0.0, 0.0],
+            PreferenceCategory::Style,
+            20,
+        )?;
+        let engine = EvolutionEngine::new(manager.clone(), ProfileEmbedder::new_test(2, vec![0.0, 0.0])?, Arc::new(StubLlm {
+            output: r#"{"action":"IGNORE","target_preference_id":null,"new_content":null,"reasoning":"same preference"}"#.to_string(),
+        }));
+        let outcome = engine.evolve_seeded(&seed).await?;
         assert_eq!(outcome.action, EvolutionAction::Ignore);
+        let remaining = manager.list_preferences(Some("seed-ignore"))?;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, existing.id);
+        assert_eq!(remaining[0].content, existing.content);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn seeded_add_keeps_identity_and_does_not_match_itself() -> Result<()> {
+        let dir = tempdir()?;
+        let manager = ProfileManager::new(dir.path(), 2)?;
+        manager.create_agent("seed-add", "test", 1)?;
+        let seed = manager.add_preference(
+            "seed-add",
+            "Prefer clear prose",
+            &[0.0, 0.0],
+            PreferenceCategory::Style,
+            10,
+        )?;
+        let engine = EvolutionEngine::new(manager.clone(), ProfileEmbedder::new_test(2, vec![0.0, 0.0])?, Arc::new(StubLlm {
+            output: r#"{"action":"ADD","target_preference_id":null,"new_content":"Prefer clear prose","reasoning":"new preference"}"#.to_string(),
+        }));
+        let outcome = engine.evolve_seeded(&seed).await?;
+        assert_eq!(outcome.action, EvolutionAction::Add);
+        assert_eq!(outcome.preference_id.as_deref(), Some(seed.id.as_str()));
+        assert_eq!(manager.list_preferences(Some("seed-add"))?.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn seeded_update_preserves_target_identity() -> Result<()> {
+        let dir = tempdir()?;
+        let manager = ProfileManager::new(dir.path(), 2)?;
+        manager.create_agent("seed-update", "test", 1)?;
+        let existing = manager.add_preference(
+            "seed-update",
+            "Prefer Jest",
+            &[0.0, 0.0],
+            PreferenceCategory::Tooling,
+            10,
+        )?;
+        let seed = manager.add_preference(
+            "seed-update",
+            "Prefer Vitest",
+            &[0.0, 0.0],
+            PreferenceCategory::Tooling,
+            20,
+        )?;
+        let engine = EvolutionEngine::new(manager.clone(), ProfileEmbedder::new_test(2, vec![0.0, 0.0])?, Arc::new(StubLlm {
+            output: serde_json::json!({"action":"UPDATE","target_preference_id":existing.id,"new_content":"Prefer Vitest","reasoning":"correction"}).to_string(),
+        }));
+        engine.evolve_seeded(&seed).await?;
+        let remaining = manager.list_preferences(Some("seed-update"))?;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, existing.id);
+        assert_eq!(remaining[0].content, "Prefer Vitest");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_seeded_deduplication_retains_submission() -> Result<()> {
+        for reply in [
+            "not json",
+            r#"{"action":"UPDATE","target_preference_id":"missing","new_content":"altered","reasoning":"bad target"}"#,
+        ] {
+            let dir = tempdir()?;
+            let manager = ProfileManager::new(dir.path(), 2)?;
+            manager.create_agent("seed-failure", "test", 1)?;
+            let seed = manager.add_preference(
+                "seed-failure",
+                "Prefer clear prose",
+                &[0.0, 0.0],
+                PreferenceCategory::Style,
+                10,
+            )?;
+            let mut engine = EvolutionEngine::new(
+                manager.clone(),
+                ProfileEmbedder::new_test(2, vec![0.0, 0.0])?,
+                Arc::new(StubLlm {
+                    output: reply.to_string(),
+                }),
+            );
+            engine.retries = 0;
+            assert!(engine.evolve_seeded(&seed).await.is_err());
+            let remaining = manager.list_preferences(Some("seed-failure"))?;
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(remaining[0].id, seed.id);
+            assert_eq!(remaining[0].content, seed.content);
+        }
         Ok(())
     }
 }

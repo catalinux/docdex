@@ -251,7 +251,7 @@ async fn route_profile_memory_candidate(
         if duplicate {
             return Ok(None);
         }
-        let stored = manager.add_preference_with_embedding_metadata(
+        let (stored, created) = manager.persist_preference_with_embedding_metadata(
             &agent_id,
             &content,
             &embedding.embedding,
@@ -260,7 +260,7 @@ async fn route_profile_memory_candidate(
             Some(&embedding.provider),
             Some(&embedding.model),
         )?;
-        Ok(Some(stored.id))
+        Ok(created.then_some(stored.id))
     })
     .await
     {
@@ -446,10 +446,13 @@ mod tests {
                     ConversationRole::Developer,
                     "repo fact: The wake-up endpoint lives in src/api/v1/wakeup.rs",
                 ),
-                message(ConversationRole::User, "Use Zod for validation"),
                 message(
                     ConversationRole::User,
-                    "When a production fix is done, commit and deploy it",
+                    "Use Zod for validation across projects",
+                ),
+                message(
+                    ConversationRole::User,
+                    "Before writes across projects, confirm the applicable authorization",
                 ),
             ],
             metadata: json!({}),

@@ -2,6 +2,8 @@ use super::*;
 
 #[derive(Deserialize)]
 pub(super) struct SearchArgs {
+    #[serde(default)]
+    pub(super) compact: bool,
     pub(super) query: String,
     #[serde(default)]
     pub(super) limit: Option<usize>,

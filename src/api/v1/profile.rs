@@ -419,13 +419,13 @@ pub async fn profile_save_handler(
     let seed_embedding =
         ProfileEmbedder::fallback_embedding(content, profile_state.manager.embedding_dim());
     let category = payload.category;
-    let seed_pref = match profile_state
+    let (seed_pref, created) = match profile_state
         .manager
-        .add_preference_with_embedding_metadata(
+        .persist_preference_with_embedding_metadata(
             agent_id,
             content,
             &seed_embedding,
-            category.clone(),
+            category,
             now_ms,
             Some("fallback"),
             Some("hash-embed-v1"),
@@ -441,7 +441,14 @@ pub async fn profile_save_handler(
             );
         }
     };
-    let seed_id = seed_pref.id.clone();
+    let request_id = Uuid::new_v4().to_string();
+    if !created {
+        return Json(ProfileSaveResponse {
+            request_id,
+            status: "queued",
+        })
+        .into_response();
+    }
     let llm_client = build_ollama_evolution_client(&state.llm_base_url, &state.llm_default_model)
         .map_err(|err| {
             state.metrics.inc_error();
@@ -451,9 +458,7 @@ pub async fn profile_save_handler(
         .ok();
     let embedder = profile_state.embedder.clone();
     let manager = profile_state.manager.clone();
-    let content = content.to_string();
     let agent_id = agent_id.to_string();
-    let request_id = Uuid::new_v4().to_string();
     let request_id_log = request_id.clone();
     tokio::spawn(async move {
         let Some(embedder) = embedder else {
@@ -462,14 +467,9 @@ pub async fn profile_save_handler(
         let Some(llm_client) = llm_client else {
             return;
         };
-        let engine = EvolutionEngine::new(manager.clone(), embedder, llm_client);
-        match engine.evolve(&agent_id, category, &content).await {
+        let engine = EvolutionEngine::new(manager, embedder, llm_client);
+        match engine.evolve_seeded(&seed_pref).await {
             Ok(outcome) => {
-                if let Some(preference_id) = outcome.preference_id.as_deref() {
-                    if preference_id != seed_id {
-                        let _ = manager.delete_preference(&seed_id);
-                    }
-                }
                 info!(
                     target: "docdexd",
                     request_id = %request_id_log,
