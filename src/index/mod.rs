@@ -753,10 +753,6 @@ impl Indexer {
             ensure_state_dir_secure(config.state_dir())?;
             hold_after_state_dir_created();
         }
-        let reader = index
-            .reader_builder()
-            .reload_policy(ReloadPolicy::OnCommit)
-            .try_into()?;
         let schema = index.schema();
         let doc_id_field = schema
             .get_field("doc_id")
@@ -788,6 +784,11 @@ impl Indexer {
             .get_field("token_estimate")
             .map_err(|_| stale_index_error(config.state_dir(), Some(&repo_root)))?;
         let kind_field = schema.get_field("kind").ok();
+        // Reject incompatible schemas before mapping segments or starting readers.
+        let reader = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::OnCommit)
+            .try_into()?;
         let writer = if read_only {
             None
         } else {
@@ -897,15 +898,26 @@ impl Indexer {
             })?;
 
         let quarantine = Self::stale_quarantine_path(state_dir);
-        fs::rename(state_dir, &quarantine).with_context(|| {
-            format!(
-                "move stale index {} to quarantine {}",
+        // Windows forbids renaming the parent while this lock handle is open.
+        // The exclusive lifecycle lock outside the directory still guards writers.
+        #[cfg(windows)]
+        {
+            drop(writer_lock);
+            drop(stale_directory);
+        }
+        fs::rename(state_dir, &quarantine).map_err(|err| {
+            let message = format!(
+                "move stale index {} to quarantine {}: {err}",
                 state_dir.display(),
                 quarantine.display()
-            )
+            );
+            anyhow::Error::new(err).context(message)
         })?;
-        drop(writer_lock);
-        drop(stale_directory);
+        #[cfg(not(windows))]
+        {
+            drop(writer_lock);
+            drop(stale_directory);
+        }
 
         let rebuild = (|| -> Result<()> {
             let indexer = Self::open_indexer(

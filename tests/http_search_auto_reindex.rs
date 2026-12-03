@@ -33,6 +33,7 @@ fn create_incompatible_index(index_dir: &Path) -> Result<(), Box<dyn Error>> {
     let mut writer = index.writer(15_000_000)?;
     writer.add_document(doc!(title => "legacy"))?;
     writer.commit()?;
+    writer.wait_merging_threads()?;
     Ok(())
 }
 
@@ -88,6 +89,7 @@ fn http_search_auto_reindexes_stale_index() -> Result<(), Box<dyn Error>> {
     };
     let repo_arg = repo.path().to_string_lossy().to_string();
     let lock_path = state_root.path().join("daemon.lock");
+    let audit_path = state_root.path().join("audit.log");
     let child = Command::new(docdex_bin())
         .env("DOCDEX_WEB_ENABLED", "0")
         .env("DOCDEX_ENABLE_MEMORY", "0")
@@ -105,9 +107,11 @@ fn http_search_auto_reindexes_stale_index() -> Result<(), Box<dyn Error>> {
             "--log",
             "warn",
             "--secure-mode=false",
+            "--audit-log-path",
+            audit_path.to_str().ok_or("audit path is not UTF-8")?,
         ])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .spawn()?;
     let _guard = ChildGuard(child);
 

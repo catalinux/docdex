@@ -78,6 +78,8 @@ pub struct RepoManager {
     conversation_config: crate::config::MemoryConversationConfig,
     repo_encryption_config: crate::repo_encryption::RepoEncryptionConfig,
     shared_state_dir: Option<PathBuf>,
+    extra_excluded_dirs: Vec<String>,
+    extra_excluded_prefixes: Vec<String>,
     pinned_repo_id: RwLock<Option<String>>,
     idle_timeout: Duration,
     hibernate_timeout: Duration,
@@ -128,6 +130,8 @@ impl RepoManager {
             conversation_config,
             repo_encryption_config,
             shared_state_dir,
+            extra_excluded_dirs: Vec::new(),
+            extra_excluded_prefixes: Vec::new(),
             pinned_repo_id: RwLock::new(None),
             idle_timeout,
             hibernate_timeout,
@@ -155,11 +159,19 @@ impl RepoManager {
             conversation_config,
             repo_encryption_config: crate::repo_encryption::RepoEncryptionConfig::default(),
             shared_state_dir,
+            extra_excluded_dirs: Vec::new(),
+            extra_excluded_prefixes: Vec::new(),
             pinned_repo_id: RwLock::new(None),
             idle_timeout,
             hibernate_timeout,
             cleanup_interval,
         }
+    }
+
+    pub fn with_index_exclusions(mut self, dirs: Vec<String>, prefixes: Vec<String>) -> Self {
+        self.extra_excluded_dirs = dirs;
+        self.extra_excluded_prefixes = prefixes;
+        self
     }
 
     pub fn pin_repo(&self, repo_id: String) {
@@ -678,10 +690,20 @@ impl RepoManager {
         }
 
         let config = match self.shared_state_dir.clone() {
-            Some(base) => {
-                IndexConfig::with_overrides(&repo_root, Some(base), Vec::new(), Vec::new(), true)?
-            }
-            None => IndexConfig::for_repo(&repo_root)?,
+            Some(base) => IndexConfig::with_overrides(
+                &repo_root,
+                Some(base),
+                self.extra_excluded_dirs.clone(),
+                self.extra_excluded_prefixes.clone(),
+                true,
+            )?,
+            None => IndexConfig::with_overrides(
+                &repo_root,
+                None,
+                self.extra_excluded_dirs.clone(),
+                self.extra_excluded_prefixes.clone(),
+                true,
+            )?,
         }
         .with_repo_encryption(self.repo_encryption_config.clone());
         let (indexer, read_only) = match Indexer::with_config(repo_root.clone(), config.clone()) {
@@ -764,7 +786,10 @@ impl RepoManager {
         };
         self.insert_repo(repo.clone(), watcher);
         let index_ready = indexer.index_ready();
+        let symbols_stale =
+            !self.repo_encryption_config.is_enabled() && indexer.symbols_reindex_required()?;
         let reconcile_needed = index_ready
+            && !symbols_stale
             && match indexer.needs_reconciliation() {
                 Ok(needs_reconciliation) => needs_reconciliation,
                 Err(err) => {
@@ -777,7 +802,7 @@ impl RepoManager {
                     true
                 }
             };
-        let status = if !index_ready || reconcile_needed {
+        let status = if !index_ready || symbols_stale || reconcile_needed {
             RepoMountStatus::Indexing
         } else {
             RepoMountStatus::Ready
@@ -786,7 +811,10 @@ impl RepoManager {
             let repo_id_clone = repo.repo_id.clone();
             let indexer = indexer.clone();
             tokio::spawn(async move {
-                let result = if reconcile_needed {
+                // Parser changes require extracting unchanged files as well.
+                let result = if symbols_stale {
+                    indexer.reindex_all().await.map(|_| true)
+                } else if reconcile_needed {
                     indexer.reconcile_all().await.map(|_| true)
                 } else {
                     crate::index::ensure_indexed(indexer).await
@@ -846,6 +874,104 @@ mod tests {
         let indexer = Arc::new(Indexer::with_config(repo.to_path_buf(), config).expect("indexer"));
         indexer.reindex_all().await.expect("index repo");
         indexer
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn parser_drift_rebuilds_unchanged_code_on_mount() {
+        let repo = TempDir::new().expect("repo dir");
+        let state = TempDir::new().expect("state dir");
+        std::fs::write(repo.path().join("one.rs"), "pub fn unchanged_symbol() {}\n").unwrap();
+        let prepared = prepare_indexed_repo(repo.path(), state.path()).await;
+        let symbols_db = prepared.state_dir().parent().unwrap().join("symbols.db");
+        drop(prepared);
+        {
+            let db = Connection::open(symbols_db).unwrap();
+            db.execute(
+                "UPDATE symbols_meta SET value = '{}' WHERE key = 'parser_versions'",
+                [],
+            )
+            .unwrap();
+        }
+        let manager = Arc::new(RepoManager::new(
+            None,
+            Some(state.path().to_path_buf()),
+            false,
+            crate::config::MemoryConversationConfig::default(),
+            crate::repo_encryption::RepoEncryptionConfig::default(),
+        ));
+        let mounted = manager
+            .mount_repo_async(repo.path().to_path_buf())
+            .await
+            .unwrap();
+        assert_eq!(mounted.status, RepoMountStatus::Indexing);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let rebuilt = mounted
+                    .repo
+                    .indexer
+                    .read_symbols("one.rs")
+                    .unwrap()
+                    .map(|response| {
+                        response
+                            .symbols
+                            .iter()
+                            .any(|symbol| symbol.name == "unchanged_symbol")
+                    })
+                    .unwrap_or(false);
+                if rebuilt && !mounted.repo.indexer.indexing_in_progress().unwrap() {
+                    assert!(!mounted.repo.indexer.symbols_reindex_required().unwrap());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("parser rebuild timed out");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn configured_exclusions_apply_to_every_mounted_repo() {
+        let state = TempDir::new().expect("state dir");
+        let manager = Arc::new(
+            RepoManager::new(
+                None,
+                Some(state.path().to_path_buf()),
+                false,
+                crate::config::MemoryConversationConfig::default(),
+                crate::repo_encryption::RepoEncryptionConfig::default(),
+            )
+            .with_index_exclusions(vec!["private-data".into()], vec!["storage/keys/".into()]),
+        );
+        for _ in 0..2 {
+            let repo = TempDir::new().expect("repo dir");
+            for path in ["storage/keys", "private-data"] {
+                std::fs::create_dir_all(repo.path().join(path)).unwrap();
+                std::fs::write(
+                    repo.path().join(path).join("fixture.json"),
+                    "{\"privatepayloadsentinel\":true}",
+                )
+                .unwrap();
+            }
+            std::fs::write(repo.path().join("README.md"), "publicindexsentinel\n").unwrap();
+            let mounted = manager
+                .mount_repo_async(repo.path().to_path_buf())
+                .await
+                .unwrap();
+            mounted.repo.indexer.reindex_all().await.unwrap();
+            assert_eq!(mounted.repo.indexer.num_docs(), 1);
+            assert!(!mounted
+                .repo
+                .indexer
+                .search("publicindexsentinel", 5)
+                .unwrap()
+                .is_empty());
+            assert!(mounted
+                .repo
+                .indexer
+                .search("privatepayloadsentinel", 5)
+                .unwrap()
+                .is_empty());
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

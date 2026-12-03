@@ -720,13 +720,19 @@ pub async fn serve(
         .with_hint("Verify global/state directory permissions for auth policy storage.")
     })?;
     let (repo_manager, delegation_metrics) = if daemon_mode {
-        let manager = Arc::new(crate::daemon::multi_repo::RepoManager::new(
-            memory_embedder.clone(),
-            shared_state_dir,
-            conversation_config.enabled,
-            conversation_config.clone(),
-            repo_encryption_config.clone(),
-        ));
+        let manager = Arc::new(
+            crate::daemon::multi_repo::RepoManager::new(
+                memory_embedder.clone(),
+                shared_state_dir,
+                conversation_config.enabled,
+                conversation_config.clone(),
+                repo_encryption_config.clone(),
+            )
+            .with_index_exclusions(
+                mcp_repo_args.exclude_dir_overrides(),
+                mcp_repo_args.exclude_prefix_overrides(),
+            ),
+        );
         let delegation_metrics = manager.delegation_metrics_for_repo_id(&repo_id);
         if let Err(err) = delegation_telemetry::restore_repo_metrics_if_empty(
             delegation_metrics.as_ref(),

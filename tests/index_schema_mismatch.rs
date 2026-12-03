@@ -63,6 +63,7 @@ fn create_incompatible_index(index_dir: &Path) -> Result<(), Box<dyn Error>> {
     let mut writer = index.writer(15_000_000)?;
     writer.add_document(doc!(title => "legacy"))?;
     writer.commit()?;
+    writer.wait_merging_threads()?;
     Ok(())
 }
 
@@ -171,7 +172,7 @@ fn writable_reindex_refuses_to_mutate_an_index_with_an_active_writer() -> Result
     assert_eq!(fs::read(config.state_dir().join("meta.json"))?, meta_before);
     assert!(config.state_dir().exists());
 
-    drop(active_writer);
+    active_writer.wait_merging_threads()?;
     drop(legacy);
     let rebuilt = Indexer::with_config(repo.path().to_path_buf(), config)?;
     assert!(rebuilt.config().state_dir().join("meta.json").exists());
