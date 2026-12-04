@@ -515,7 +515,10 @@ pub fn resolution_to_sources(
     let mut sources: Vec<LibSource> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for entry in &resolution.sources {
-        if entry.eligibility != LibDocSourceEligibility::Eligible {
+        // Dependency manifests identify packages; they are not those packages' documentation.
+        if entry.eligibility != LibDocSourceEligibility::Eligible
+            || entry.source_type != LibDocSourceType::ConfiguredLocalFile
+        {
             continue;
         }
         if !include_configured && entry.source_type == LibDocSourceType::ConfiguredLocalFile {
@@ -824,5 +827,30 @@ mod tests {
             .iter()
             .any(|d| d.code == "cargo_dependency_unsupported"
                 && d.library.as_deref() == Some("fancy")));
+    }
+    #[test]
+    fn dependency_inventory_is_not_ingested_as_documentation() {
+        let repo = TempDir::new().expect("repo");
+        fs::write(
+            repo.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\n[dependencies]\nserde = \"1\"\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.path().join("package.json"),
+            r#"{"dependencies":{"vue":"3"}}"#,
+        )
+        .unwrap();
+        let resolver = LibsSourceResolver::new(repo.path().to_path_buf());
+        let inventory = resolver.resolve(None).unwrap();
+        assert!(inventory
+            .sources
+            .iter()
+            .any(|source| source.library == "serde"));
+        assert!(inventory
+            .sources
+            .iter()
+            .any(|source| source.library == "vue"));
+        assert!(resolution_to_sources(&inventory, true).sources.is_empty());
     }
 }

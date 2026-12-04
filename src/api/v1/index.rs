@@ -19,6 +19,8 @@ pub struct IndexRebuildRequest {
     pub repo_id: Option<String>,
     #[serde(default)]
     pub libs_sources: Option<String>,
+    #[serde(default, alias = "async")]
+    pub asynchronous: bool,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +34,8 @@ pub struct IndexIngestRequest {
 pub struct IndexStatusQuery {
     #[serde(default)]
     pub repo_id: Option<String>,
+    #[serde(default)]
+    pub operation_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -42,6 +46,11 @@ pub struct IndexStatusResponse {
     pub status: String,
     pub ready: bool,
     pub indexing_in_progress: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reindex_job: Option<crate::index::ReindexJobStatus>,
+    pub symbols_size_bytes: Option<u64>,
+    pub memory_size_bytes: Option<u64>,
+    pub repo_state_size_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docs_indexed: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -89,6 +98,27 @@ pub async fn index_rebuild_handler(
         }
         None => indexer::IndexingOptions::none(),
     };
+
+    if payload.asynchronous {
+        if options.libs_sources.is_some() {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                ERR_INVALID_ARGUMENT,
+                "asynchronous rebuild does not accept libs_sources",
+            );
+        }
+        return match repo.indexer.start_reindex_job() {
+            Ok(job) => (StatusCode::ACCEPTED, Json(serde_json::json!({
+                "repo_id":repo.repo_id,"operation_id":job.operation_id,
+                "status_url":format!("/v1/index/status?repo_id={}&operation_id={}",repo.repo_id,job.operation_id),
+                "operation":job
+            }))).into_response(),
+            Err(err) => {
+                warn!(error=?err,"cannot start asynchronous index rebuild");
+                json_error(StatusCode::INTERNAL_SERVER_ERROR,ERR_INTERNAL_ERROR,"cannot start index rebuild")
+            }
+        };
+    }
 
     if let Err(err) = repo.indexer.reindex_all().await {
         state.metrics.inc_error();
@@ -205,6 +235,20 @@ pub async fn index_status_handler(
             );
         }
     };
+    let reindex_job = repo.indexer.reindex_job_status();
+    if let Some(operation_id) = params.operation_id.as_deref() {
+        if reindex_job.as_ref().map(|job| job.operation_id.as_str()) != Some(operation_id) {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                ERR_INVALID_ARGUMENT,
+                "reindex operation is not available; job state is local to this daemon",
+            );
+        }
+    }
+    let indexing_in_progress = indexing_in_progress
+        || reindex_job
+            .as_ref()
+            .is_some_and(|job| matches!(job.status.as_str(), "queued" | "running"));
     let ready = repo.indexer.index_ready();
     let status = if ready {
         "ready"
@@ -221,6 +265,10 @@ pub async fn index_status_handler(
         status: status.to_string(),
         ready,
         indexing_in_progress,
+        reindex_job,
+        symbols_size_bytes: stats.as_ref().map(|value| value.symbols_size_bytes),
+        memory_size_bytes: stats.as_ref().map(|value| value.memory_size_bytes),
+        repo_state_size_bytes: stats.as_ref().map(|value| value.repo_state_size_bytes),
         docs_indexed: stats.as_ref().map(|value| value.num_docs),
         last_updated_epoch_ms: stats.as_ref().and_then(|value| value.last_updated_epoch_ms),
         index_size_bytes: stats.as_ref().map(|value| value.index_size_bytes),

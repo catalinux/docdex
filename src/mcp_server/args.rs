@@ -83,6 +83,8 @@ pub(super) struct IndexArgs {
     #[serde(default)]
     pub(super) paths: Vec<PathBuf>,
     #[serde(default)]
+    pub(super) operation_id: Option<String>,
+    #[serde(default)]
     pub(super) project_root: Option<PathBuf>,
     #[serde(default, alias = "repoPath")]
     pub(super) repo_path: Option<PathBuf>,
@@ -704,6 +706,14 @@ pub(super) struct ProfileSaveArgs {
 pub(super) struct ProfileGetArgs {
     #[serde(default)]
     pub(super) agent_id: Option<String>,
+    #[serde(default)]
+    pub(super) query: Option<String>,
+    #[serde(default)]
+    pub(super) max_tokens: Option<usize>,
+    #[serde(default)]
+    pub(super) max_items: Option<usize>,
+    #[serde(default)]
+    pub(super) full: bool,
 }
 
 #[derive(Default, Deserialize)]

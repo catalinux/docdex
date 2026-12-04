@@ -26,7 +26,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex as StdMutex, Once};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tantivy::collector::TopDocs;
 use tantivy::directory::{Directory, MmapDirectory, INDEX_WRITER_LOCK};
 use tantivy::query::QueryParser;
@@ -274,8 +274,19 @@ pub struct Indexer {
     writer: Option<Arc<Mutex<IndexWriter>>>,
     symbols_store: Option<SymbolsStore>,
     indexing_gate: Arc<IndexingGate>,
+    reindex_job: Arc<Mutex<Option<ReindexJobStatus>>>,
     file_stamps: Arc<Mutex<Option<BTreeMap<String, FileStamp>>>>,
     _lifecycle_lock: Arc<File>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ReindexJobStatus {
+    pub operation_id: String,
+    pub status: String,
+    pub started_at_epoch_ms: u128,
+    pub finished_at_epoch_ms: Option<u128>,
+    pub processed_files: u64,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -553,12 +564,38 @@ pub struct IndexStats {
     pub num_docs: u64,
     pub state_dir: PathBuf,
     pub index_size_bytes: u64,
+    pub symbols_size_bytes: u64,
+    pub memory_size_bytes: u64,
+    pub repo_state_size_bytes: u64,
     pub segments: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avg_bytes_per_doc: Option<u64>,
     pub generated_at_epoch_ms: u128,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_updated_epoch_ms: Option<u128>,
+}
+
+fn storage_bytes(path: &Path) -> u64 {
+    WalkDir::new(path)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .filter_map(|entry| entry.metadata().ok())
+        .map(|meta| meta.len())
+        .sum()
+}
+
+fn database_bytes(path: &Path) -> u64 {
+    ["", "-wal", "-shm"]
+        .iter()
+        .map(|suffix| {
+            let mut file = path.as_os_str().to_os_string();
+            file.push(suffix);
+            fs::metadata(PathBuf::from(file))
+                .map(|meta| meta.len())
+                .unwrap_or(0)
+        })
+        .sum()
 }
 
 impl IndexConfig {
@@ -854,6 +891,7 @@ impl Indexer {
             writer: writer.map(|writer| Arc::new(Mutex::new(writer))),
             symbols_store,
             indexing_gate: Arc::new(IndexingGate::new()),
+            reindex_job: Arc::new(Mutex::new(None)),
             file_stamps: Arc::new(Mutex::new(file_stamps)),
             _lifecycle_lock: lifecycle_lock,
         })
@@ -1068,6 +1106,59 @@ impl Indexer {
         Ok(true)
     }
 
+    pub fn reindex_job_status(&self) -> Option<ReindexJobStatus> {
+        self.reindex_job.lock().clone()
+    }
+
+    pub fn start_reindex_job(&self) -> Result<ReindexJobStatus> {
+        let runtime = tokio::runtime::Handle::try_current()
+            .context("asynchronous reindex requires a runtime")?;
+        self.writer()?;
+        let mut current = self.reindex_job.lock();
+        if let Some(job) = current
+            .as_ref()
+            .filter(|job| matches!(job.status.as_str(), "queued" | "running"))
+        {
+            return Ok(job.clone());
+        }
+        let job = ReindexJobStatus {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            status: "queued".to_string(),
+            started_at_epoch_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+            finished_at_epoch_ms: None,
+            processed_files: 0,
+            error: None,
+        };
+        *current = Some(job.clone());
+        drop(current);
+        let indexer = self.clone();
+        runtime.spawn(async move {
+            if let Some(job) = indexer.reindex_job.lock().as_mut() {
+                job.status = "running".to_string();
+            }
+            let result = indexer.reindex_all().await;
+            if let Some(job) = indexer.reindex_job.lock().as_mut() {
+                job.status = if result.is_ok() {
+                    "completed"
+                } else {
+                    "failed"
+                }
+                .to_string();
+                job.finished_at_epoch_ms = Some(
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis(),
+                );
+                job.error = result.err().map(|error| error.to_string());
+            }
+        });
+        Ok(job)
+    }
+
     pub async fn reindex_all(&self) -> Result<()> {
         if tokio::runtime::Handle::try_current().is_err() {
             return self.reindex_all_blocking();
@@ -1117,6 +1208,11 @@ impl Indexer {
             let ingest = self.add_document(&mut writer, path)?;
             stamps.insert(ingest.rel_path.clone(), stamp);
             self.maybe_update_symbols(&ingest);
+            if let Some(job) = self.reindex_job.lock().as_mut() {
+                if job.status == "running" {
+                    job.processed_files = stamps.len() as u64;
+                }
+            }
             if self.symbols_store.is_some() {
                 for edge in ingest.impact_edges {
                     impact_edges.insert(edge);
@@ -2015,20 +2111,11 @@ impl Indexer {
             segments += 1;
         }
         let state_dir = self.config.state_dir().to_path_buf();
-        let index_size_bytes = walkdir::WalkDir::new(&state_dir)
-            .into_iter()
-            .filter_entry(|entry| {
-                !entry.file_type().is_dir()
-                    || crate::watcher::should_track_subtree(
-                        entry.path(),
-                        &self.repo_root,
-                        &self.config,
-                    )
-            })
-            .filter_map(|entry| entry.ok())
-            .filter_map(|entry| entry.metadata().ok())
-            .map(|meta| meta.len())
-            .sum();
+        let index_size_bytes = storage_bytes(&state_dir);
+        let repo_state_dir = crate::memory::repo_state_root_from_state_dir(&state_dir);
+        let symbols_size_bytes = database_bytes(&repo_state_dir.join("symbols.db"));
+        let memory_size_bytes = database_bytes(&repo_state_dir.join("memory.db"));
+        let repo_state_size_bytes = storage_bytes(&repo_state_dir);
         let mut last_updated_epoch_ms: Option<u128> = None;
         for entry in walkdir::WalkDir::new(&state_dir).into_iter().flatten() {
             if let Ok(meta) = entry.metadata() {
@@ -2058,6 +2145,9 @@ impl Indexer {
             num_docs,
             state_dir,
             index_size_bytes,
+            symbols_size_bytes,
+            memory_size_bytes,
+            repo_state_size_bytes,
             segments,
             avg_bytes_per_doc,
             generated_at_epoch_ms,

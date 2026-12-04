@@ -8,10 +8,32 @@ impl McpServer {
         if self.indexer.is_read_only() {
             return self.handle_index_via_http(args).await;
         }
+        if let Some(operation_id) = args.operation_id.as_deref() {
+            if !args.paths.is_empty() {
+                return Err(AppError::new(
+                    ERR_INVALID_ARGUMENT,
+                    "operation_id cannot be combined with paths",
+                )
+                .into());
+            }
+            let job = self
+                .indexer
+                .reindex_job_status()
+                .filter(|job| job.operation_id == operation_id)
+                .ok_or_else(|| {
+                    AppError::new(ERR_INVALID_ARGUMENT, "reindex operation is not available")
+                })?;
+            return Ok(
+                json!({"status":job.status,"action":"reindex_status","operation_id":job.operation_id,"operation":job,"project_root":self.repo_root}),
+            );
+        }
         if args.paths.is_empty() {
-            self.indexer.reindex_all().await?;
+            let job = self.indexer.start_reindex_job()?;
             return Ok(json!({
-                "status": "ok",
+                "status": job.status,
+                "operation_id": job.operation_id,
+                "operation": job,
+                "poll_tool": "docdex_index",
                 "action": "reindex_all",
                 "repo_root": self.repo_root.display().to_string(),
                 "state_dir": self.indexer.config().state_dir().display().to_string(),
@@ -61,12 +83,43 @@ impl McpServer {
 
     pub(super) async fn handle_index_via_http(&self, args: IndexArgs) -> Result<serde_json::Value> {
         let repo_id = self.repo_id.as_str();
+        if let Some(operation_id) = args.operation_id.as_deref() {
+            if !args.paths.is_empty() {
+                return Err(AppError::new(
+                    ERR_INVALID_ARGUMENT,
+                    "operation_id cannot be combined with paths",
+                )
+                .into());
+            }
+            let status = self
+                .call_profile_endpoint(
+                    Method::GET,
+                    "/v1/index/status",
+                    Some(vec![
+                        ("repo_id", repo_id.to_string()),
+                        ("operation_id", operation_id.to_string()),
+                    ]),
+                    None,
+                )
+                .await
+                .context("index status request failed")?;
+            let job = status["reindex_job"].clone();
+            return Ok(
+                json!({"status":job["status"],"action":"reindex_status","operation_id":operation_id,"operation":job,"project_root":self.repo_root,"index_status":status}),
+            );
+        }
         if args.paths.is_empty() {
             let report = self
-                .call_index_endpoint("/v1/index/rebuild", json!({ "repo_id": repo_id }))
+                .call_index_endpoint(
+                    "/v1/index/rebuild",
+                    json!({ "repo_id": repo_id, "asynchronous": true }),
+                )
                 .await?;
             return Ok(json!({
-                "status": "ok",
+                "status": report["operation"]["status"],
+                "operation_id": report["operation_id"],
+                "operation": report["operation"],
+                "poll_tool": "docdex_index",
                 "action": "reindex_all",
                 "repo_root": self.repo_root.display().to_string(),
                 "state_dir": self.indexer.config().state_dir().display().to_string(),
@@ -165,6 +218,9 @@ impl McpServer {
             "num_docs": stats.num_docs,
             "state_dir": stats.state_dir.display().to_string(),
             "index_size_bytes": stats.index_size_bytes,
+            "symbols_size_bytes": stats.symbols_size_bytes,
+            "memory_size_bytes": stats.memory_size_bytes,
+            "repo_state_size_bytes": stats.repo_state_size_bytes,
             "segments": stats.segments,
             "avg_bytes_per_doc": stats.avg_bytes_per_doc,
             "generated_at_epoch_ms": stats.generated_at_epoch_ms,

@@ -1694,7 +1694,7 @@ async fn run_web_discovery(
     if cache_enabled && !query.trim().is_empty() {
         if let Some(layout) = cache::cache_layout_from_config() {
             if let Some(entry) = read_phrase_cache(&layout, &query_hash, config.cache_ttl) {
-                if entry.url.trim().is_empty() {
+                if entry.url.trim().is_empty() || !query_allows_url(query, &entry.url) {
                     // Ignore legacy phrase cache entries without a source URL.
                 } else {
                     let result = WebFetchResult {
@@ -1749,39 +1749,43 @@ async fn run_web_discovery(
             .url
             .clone()
             .unwrap_or_else(|| "https://api.mswarm.org/cache/docdex-answer".to_string());
-        return WebDiscoveryStatus {
-            status: WebDiscoveryStatusCode::Served,
-            reason: Some("mswarm_answer_cache".to_string()),
-            message: Some("web discovery served from mswarm finalized-answer cache".to_string()),
-            unavailable: None,
-            discovery: Some(WebDiscoveryResponse {
-                provider: provider.clone(),
-                query: query.to_string(),
-                results: vec![crate::web::ddg::WebDiscoveryResult::from_url(url.clone())],
-            }),
-            fetches: Some(vec![WebFetchResult {
-                url,
-                status: Some(200),
-                fetched_at_epoch_ms: cached_answer.cached_at_ms,
-                cached: true,
-                content: None,
-                ai_digested_content: cached_answer.answer,
-                ai_digested_kind: Some("cached_answer".to_string()),
-                relevance_score: Some(1.0),
-                debug_html: None,
-                debug_dom_text: None,
-                error: None,
+        if query_allows_url(query, &url) {
+            return WebDiscoveryStatus {
+                status: WebDiscoveryStatusCode::Served,
+                reason: Some("mswarm_answer_cache".to_string()),
+                message: Some(
+                    "web discovery served from mswarm finalized-answer cache".to_string(),
+                ),
+                unavailable: None,
+                discovery: Some(WebDiscoveryResponse {
+                    provider: provider.clone(),
+                    query: query.to_string(),
+                    results: vec![crate::web::ddg::WebDiscoveryResult::from_url(url.clone())],
+                }),
+                fetches: Some(vec![WebFetchResult {
+                    url,
+                    status: Some(200),
+                    fetched_at_epoch_ms: cached_answer.cached_at_ms,
+                    cached: true,
+                    content: None,
+                    ai_digested_content: cached_answer.answer,
+                    ai_digested_kind: Some("cached_answer".to_string()),
+                    relevance_score: Some(1.0),
+                    debug_html: None,
+                    debug_dom_text: None,
+                    error: None,
+                    debug: None,
+                }]),
                 debug: None,
-            }]),
-            debug: None,
-            gate: build_gate_meta(
-                gate,
-                top_score,
-                top_score_normalized,
-                local_match_ratio,
-                force_web,
-            ),
-        };
+                gate: build_gate_meta(
+                    gate,
+                    top_score,
+                    top_score_normalized,
+                    local_match_ratio,
+                    force_web,
+                ),
+            };
+        }
     }
 
     let discovery = match DdgDiscovery::new(config.clone()) {
@@ -1936,6 +1940,10 @@ async fn run_web_discovery(
                 llm_agent,
             )
             .await;
+            let fetches: Vec<_> = fetches
+                .into_iter()
+                .filter(|item| query_allows_url(query, &item.url))
+                .collect();
             WebDiscoveryStatus {
                 status: WebDiscoveryStatusCode::Served,
                 reason: Some("discovery".to_string()),
@@ -2074,6 +2082,7 @@ fn normalize_discovery_response(
     let mut urls = dedupe_urls(urls);
     urls.retain(|value| is_allowed_url(value, &config.blocklist));
     urls.retain(|value| !is_tracking_url(value));
+    urls.retain(|value| query_allows_url(&query, value));
     sort_urls_for_category(&mut urls, query_category);
     let urls = enforce_domain_diversity(urls, WEB_MAX_RESULTS_PER_DOMAIN);
     let urls = retain_relevant_discovery_urls(urls, &query, &meta);
@@ -2098,8 +2107,6 @@ fn normalize_discovery_response(
 
 /// Fraction of query tokens a discovery result must match to be worth fetching.
 const WEB_DISCOVERY_MIN_MATCH_RATIO: f32 = 0.34;
-/// Never let the relevance floor shrink discovery below this many candidates.
-const WEB_DISCOVERY_MIN_RELEVANT_KEPT: usize = 3;
 
 fn discovery_match_ratio(query_tokens: &[String], result: &WebDiscoveryResult) -> f32 {
     if query_tokens.is_empty() {
@@ -2132,44 +2139,77 @@ fn retain_relevant_discovery_urls(
         .into_iter()
         .filter(|token| seen.insert(token.clone()))
         .collect();
-    if query_tokens.is_empty() || urls.len() <= WEB_DISCOVERY_MIN_RELEVANT_KEPT {
+    if query_tokens.is_empty() {
         return urls;
     }
+    urls.into_iter()
+        .filter(|url| {
+            meta.get(url)
+                .filter(|result| result.title.is_some() || result.snippet.is_some())
+                .map_or(true, |result| {
+                    discovery_match_ratio(&query_tokens, result) >= WEB_DISCOVERY_MIN_MATCH_RATIO
+                })
+        })
+        .collect()
+}
 
-    let mut kept = Vec::with_capacity(urls.len());
-    let mut rejected: Vec<(f32, String)> = Vec::new();
-    for url in urls {
-        let judged = meta
-            .get(&url)
-            .filter(|result| result.title.is_some() || result.snippet.is_some());
-        let Some(result) = judged else {
-            kept.push(url);
-            continue;
-        };
-        let ratio = discovery_match_ratio(&query_tokens, result);
-        if ratio >= WEB_DISCOVERY_MIN_MATCH_RATIO {
-            kept.push(url);
-        } else {
-            rejected.push((ratio, url));
-        }
+// Preserve explicit site constraints even when an upstream engine ignores them.
+fn query_allows_url(query: &str, value: &str) -> bool {
+    let rules: Vec<_> = query
+        .split_whitespace()
+        .filter_map(|token| {
+            let token = token.trim_matches(&['\'', '"', '(', ')'][..]);
+            let (excluded, site) = if let Some(site) = token.strip_prefix("-site:") {
+                (true, site)
+            } else {
+                (false, token.strip_prefix("site:")?)
+            };
+            let site = if site.contains("://") {
+                site.to_string()
+            } else {
+                format!("https://{site}")
+            };
+            Url::parse(&site)
+                .ok()
+                .filter(|url| url.host_str().is_some())
+                .map(|url| (excluded, url))
+        })
+        .collect();
+    if rules.is_empty() {
+        return true;
     }
-
-    if kept.len() >= WEB_DISCOVERY_MIN_RELEVANT_KEPT || rejected.is_empty() {
-        return kept;
-    }
-    // Relevance must never turn a working search into an empty one; backfill
-    // with the closest of the rejected hits.
-    rejected.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    for (_, url) in rejected {
-        if kept.len() >= WEB_DISCOVERY_MIN_RELEVANT_KEPT {
-            break;
-        }
-        kept.push(url);
-    }
-    kept
+    let Ok(url) = Url::parse(value) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let matches = |site: &Url| {
+        let site_host = site.host_str().unwrap_or_default();
+        let host_matches = host == site_host || host.ends_with(&format!(".{site_host}"));
+        let path = site.path().trim_end_matches('/');
+        host_matches
+            && (path.is_empty()
+                || url.path() == path
+                || url.path().starts_with(&format!("{path}/")))
+    };
+    (!rules.iter().any(|(excluded, _)| !excluded)
+        || rules
+            .iter()
+            .any(|(excluded, site)| !excluded && matches(site)))
+        && !rules
+            .iter()
+            .any(|(excluded, site)| *excluded && matches(site))
 }
 
 fn simplify_discovery_query(query: &str) -> Option<String> {
+    if query
+        .split_whitespace()
+        .any(|token| token.contains("site:"))
+    {
+        return None;
+    }
+
     let tokens = tokenize_terms(query);
     if tokens.is_empty() {
         return None;
@@ -5687,6 +5727,54 @@ mod tests {
     }
 
     #[test]
+    fn site_constraints_reject_wrong_hosts_and_paths() {
+        let query = "site:docs.python.org/3/library/json.html Python json loads";
+        assert!(query_allows_url(
+            query,
+            "https://docs.python.org/3/library/json.html#json.loads"
+        ));
+        assert!(!query_allows_url(
+            query,
+            "https://hub.docker.com/r/hkube/site"
+        ));
+        assert!(!query_allows_url(
+            query,
+            "https://docs.python.org.evil.test/3/library/json.html"
+        ));
+        assert!(!query_allows_url(
+            query,
+            "https://docs.python.org/3/library/os.html"
+        ));
+        assert!(simplify_discovery_query(query).is_none());
+        assert!(query_allows_url(
+            "site:python.org -site:wiki.python.org",
+            "https://docs.python.org/3/"
+        ));
+        assert!(!query_allows_url(
+            "site:python.org -site:wiki.python.org",
+            "https://wiki.python.org/"
+        ));
+        assert!(query_allows_url(
+            "site:python.org OR site:rust-lang.org",
+            "https://www.rust-lang.org/"
+        ));
+    }
+
+    #[test]
+    fn small_discovery_sets_still_require_relevance() {
+        let hit = discovery_hit(
+            "https://example.com/driver",
+            "NVIDIA drivers",
+            "Hardware installation",
+        );
+        let meta = HashMap::from([(hit.url.clone(), hit.clone())]);
+        assert!(
+            retain_relevant_discovery_urls(vec![hit.url], "Vue component lifecycle", &meta)
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn discovery_relevance_keeps_results_without_provider_metadata() {
         // Providers that return bare URLs cannot be judged, so nothing is dropped.
         let query = "rust tokio block_in_place runtime documentation";
@@ -5707,7 +5795,7 @@ mod tests {
     }
 
     #[test]
-    fn discovery_relevance_never_returns_an_empty_set() {
+    fn discovery_relevance_does_not_backfill_unrelated_results() {
         let query = "some extremely specific query with no matches anywhere";
         let hits = vec![
             discovery_hit("https://a.example/1", "Alpha", "nothing related"),
@@ -5723,7 +5811,7 @@ mod tests {
 
         let kept = retain_relevant_discovery_urls(urls, query, &meta);
 
-        assert_eq!(kept.len(), WEB_DISCOVERY_MIN_RELEVANT_KEPT);
+        assert!(kept.is_empty());
     }
 }
 

@@ -5571,11 +5571,12 @@ impl McpServer {
                 name: "docdex_index",
                 title: "Index Repo",
                 description:
-                    "Rebuild the index (or ingest specific files) for the current repo root; use after large changes or stale results.",
+                    "Start an asynchronous full reindex, poll with operation_id, or ingest specific files synchronously.",
                 annotations: Some(annotations_with_priority(0.7)),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
+                        "operation_id": {"type":"string","minLength":1,"description":"Poll the returned reindex operation; omit paths when polling"},
                         "paths": {
                             "type": "array",
                             "items": { "type": "string" },
@@ -7209,12 +7210,16 @@ impl McpServer {
             ToolDefinition {
                 name: "docdex_get_profile",
                 title: "Get Profile",
-                description: "Fetch profile preferences for an agent (profile memory).",
+                description: "Fetch a bounded global profile core; query relevant preferences, or request full export explicitly.",
                 annotations: Some(annotations_with_priority(0.4)),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "agent_id": { "type": "string", "minLength": 1, "description": "Profile agent id" },
+                        "query": { "type": "string", "minLength": 1, "description": "Retrieve task-relevant preferences instead of the default core" },
+                        "max_tokens": { "type": "integer", "minimum": 256, "maximum": 16384, "description": "Approximate response budget, default 2048; complete rules are retained" },
+                        "max_items": { "type": "integer", "minimum": 1, "maximum": 128, "description": "Preference count cap, default 32" },
+                        "full": { "type": "boolean", "description": "Explicit complete profile export, without core budget; cannot combine with query" },
                         "project_root": { "type": "string", "description": "Optional repo root (ignored for global profile tools)" },
                         "repo_path": { "type": "string", "description": "Alias for project_root (ignored)" }
                     }
