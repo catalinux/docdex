@@ -18,7 +18,7 @@ use crate::web::policy::{
     host_matches_blocklist, public_dns_resolver, send_with_outbound_policy, validate_outbound_url,
     validate_outbound_url_structure,
 };
-use crate::web::readability::extract_readable_text;
+use crate::web::readability::extract_rendered_text;
 use crate::web::scraper::ScraperEngine;
 use crate::web::status::fetch_status;
 use crate::web::WebConfig;
@@ -2590,7 +2590,7 @@ fn normalize_cache_opt(value: Option<&str>) -> Option<&str> {
 }
 
 fn phrase_cache_key(query_hash: &str) -> String {
-    format!("phrase:{query_hash}")
+    format!("phrase-rendered-v1:{query_hash}")
 }
 
 fn phrase_cache_hash(key: &WebCacheKey<'_>) -> String {
@@ -2786,7 +2786,8 @@ async fn fetch_web_documents(
                 Some(host) => host.trim().to_ascii_lowercase(),
                 None => continue,
             };
-            let cache_key = url.as_str();
+            let rendered_cache_key = cache::rendered_text_cache_key(url.as_str());
+            let cache_key = rendered_cache_key.as_str();
             let mut cached = false;
             let mut fetched_at_epoch_ms = None;
             let mut status: Option<u16> = None;
@@ -2993,7 +2994,8 @@ async fn fetch_web_documents(
                     Ok(fetch_result) => {
                         status = fetch_result.status.or(status_probe);
                         let html = fetch_result.html;
-                        let readable_opt = extract_readable_text(&html, &url);
+                        let readable_opt =
+                            extract_rendered_text(&html, &url, fetch_result.inner_text.as_deref());
                         if debug_enabled {
                             info!("web fetch dom ok url={} status={:?}", url.as_str(), status);
                         }
@@ -3035,6 +3037,9 @@ async fn fetch_web_documents(
                             clean_web_text(&html)
                         };
                         readable = normalize_text_spacing(&readable);
+                        if debug_enabled {
+                            debug_dom_text = Some(truncate_debug_text(&readable));
+                        }
                         if is_cookie_wall(&html, &readable) {
                             record_domain_failure(
                                 layout.as_ref(),
@@ -5069,21 +5074,36 @@ fn should_skip_status(status: Option<u16>) -> bool {
 }
 
 fn is_js_challenge(html: &str, readable_text: &str) -> bool {
-    let trimmed = readable_text.trim();
-    let text_len = trimmed.chars().count();
-    let html_len = html.chars().count();
-    if html_len < 500 {
+    if readable_text.chars().count() > 1200 {
         return false;
     }
-    let density = text_len as f32 / html_len.max(1) as f32;
+    let visible = readable_text.to_ascii_lowercase();
+    let challenge_message = [
+        "checking your browser",
+        "verify you are human",
+        "verifying you are human",
+        "just a moment",
+        "enable javascript and cookies",
+        "enable java script and cookies",
+        "security verification",
+        "checking if the site connection is secure",
+        "performing security verification",
+    ]
+    .iter()
+    .any(|message| visible.contains(message));
     let lower = html.to_ascii_lowercase();
-    let script_count = lower.matches("<script").count();
-    let noscript_count = lower.matches("<noscript").count();
-    let form_count = lower.matches("<form").count() + lower.matches("<input").count();
-    if density < 0.015 && text_len < 400 && (script_count + noscript_count + form_count) >= 3 {
-        return true;
-    }
-    text_len < 120 && html_len > 5000 && (script_count + noscript_count) >= 2
+    let challenge_mechanism = [
+        "/cdn-cgi/challenge-platform/",
+        "cf-chl-",
+        "challenges.cloudflare.com",
+        "h-captcha",
+        "hcaptcha.com",
+        "g-recaptcha",
+        "recaptcha/api",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker));
+    challenge_message && challenge_mechanism
 }
 
 fn is_cookie_wall(html: &str, readable_text: &str) -> bool {
@@ -5757,6 +5777,25 @@ mod tests {
         assert!(query_allows_url(
             "site:python.org OR site:rust-lang.org",
             "https://www.rust-lang.org/"
+        ));
+    }
+
+    #[test]
+    fn real_challenge_pages_are_not_reclassified_as_content() {
+        let html = "<html><title>Just a moment</title><script src='/cdn-cgi/challenge-platform/test'></script></html>";
+        let selected = normalize_text_spacing("Enable JavaScript and cookies to continue");
+        assert!(is_js_challenge(html, &selected));
+        assert!(!is_js_challenge(
+            "<script>app()</script>".repeat(300).as_str(),
+            "A short legitimate page"
+        ));
+        assert!(is_js_challenge(
+            "<div class='h-captcha'></div>",
+            "Verify you are human"
+        ));
+        assert!(!is_js_challenge(
+            "<div class='h-captcha'></div>",
+            &"An article documenting security verification. ".repeat(50)
         ));
     }
 

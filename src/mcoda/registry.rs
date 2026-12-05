@@ -586,7 +586,13 @@ fn run_mcoda_command_with_env(
         .reopen()
         .context("open mcoda stderr temp file")?;
 
-    let mut command = Command::new("mcoda");
+    // Resolve npm's .cmd shim explicitly on Windows; Command's bare-name
+    // resolution only looks for an executable. Let std quote batch arguments.
+    #[cfg(windows)]
+    let executable = which::which("mcoda").unwrap_or_else(|_| PathBuf::from("mcoda"));
+    #[cfg(not(windows))]
+    let executable = PathBuf::from("mcoda");
+    let mut command = Command::new(executable);
     command
         .args(args)
         .stdout(Stdio::from(stdout_writer))
@@ -1741,7 +1747,9 @@ mod tests {
         let _guard = ENV_LOCK.lock();
         reset_mcoda_cli_backoff();
         let temp = TempDir::new()?;
+        #[cfg(unix)]
         let script_path = temp.path().join("mcoda");
+        #[cfg(unix)]
         fs::write(
             &script_path,
             r#"#!/bin/sh
@@ -1750,6 +1758,17 @@ if [ "$4" = "--refresh-health" ]; then
   exit 0
 fi
 printf '%s' '[{"id":"agent-1","slug":"qwen-3.5-27b","adapter":"ollama-remote","defaultModel":"qwen3.5:27b","capabilities":["code_write"],"health":{"status":"healthy"}}]'
+"#,
+        )?;
+        #[cfg(windows)]
+        fs::write(
+            temp.path().join("mcoda.cmd"),
+            r#"@echo off
+if "%4"=="--refresh-health" (
+  powershell -NoProfile -NonInteractive -Command "Start-Sleep -Seconds 2"
+  exit /b 0
+)
+echo [{"id":"agent-1","slug":"qwen-3.5-27b","adapter":"ollama-remote","defaultModel":"qwen3.5:27b","capabilities":["code_write"],"health":{"status":"healthy"}}]
 "#,
         )?;
         #[cfg(unix)]
@@ -1781,7 +1800,9 @@ printf '%s' '[{"id":"agent-1","slug":"qwen-3.5-27b","adapter":"ollama-remote","d
         reset_mcoda_cli_backoff();
         let temp = TempDir::new()?;
         let plain_log_path = temp.path().join("mcoda-plain.log");
+        #[cfg(unix)]
         let script_path = temp.path().join("mcoda");
+        #[cfg(unix)]
         fs::write(
             &script_path,
             format!(
@@ -1793,6 +1814,18 @@ fi
 LOG_FILE="{}"
 printf '%s\n' "$*" >> "$LOG_FILE"
 printf '%s' '[{{"id":"agent-1","slug":"claude-sonnet","adapter":"claude-cli","defaultModel":"sonnet","capabilities":["code_write"],"health":{{"status":"healthy"}}}}]'
+"#,
+                plain_log_path.display()
+            ),
+        )?;
+        #[cfg(windows)]
+        fs::write(
+            temp.path().join("mcoda.cmd"),
+            format!(
+                r#"@echo off
+if "%4"=="--refresh-health" exit /b 7
+echo %*>>"{}"
+echo [{{"id":"agent-1","slug":"claude-sonnet","adapter":"claude-cli","defaultModel":"sonnet","capabilities":["code_write"],"health":{{"status":"healthy"}}}}]
 "#,
                 plain_log_path.display()
             ),

@@ -15,7 +15,7 @@ use crate::search::{AppState, RequestId};
 use crate::util;
 use crate::web;
 use crate::web::policy::{parse_and_validate_outbound_url, OutboundUrlError};
-use crate::web::readability::extract_readable_text;
+use crate::web::readability::extract_rendered_text;
 use crate::web::scraper::ScraperEngine;
 use crate::web::status::fetch_status;
 
@@ -189,10 +189,11 @@ pub async fn web_fetch_handler(
     };
 
     let config = web::WebConfig::from_env();
+    let cache_key = web::cache::rendered_text_cache_key(url.as_str());
     let layout = web::cache::cache_layout_from_config();
     if let Some(layout) = layout.as_ref() {
         if let Ok(Some(payload)) =
-            web::cache::read_cache_entry_with_ttl(layout, url.as_str(), config.cache_ttl)
+            web::cache::read_cache_entry_with_ttl(layout, &cache_key, config.cache_ttl)
         {
             if let Ok(entry) = serde_json::from_slice::<WebFetchCacheEntry>(&payload) {
                 let telemetry_fetch = crate::orchestrator::web::WebFetchResult {
@@ -258,13 +259,14 @@ pub async fn web_fetch_handler(
         }
     };
     let status = fetch_result.status.or(status_probe);
-    let body = extract_readable_text(&fetch_result.html, &url).unwrap_or_else(|| {
-        let cleaned = ammonia::Builder::default()
-            .tags(std::collections::HashSet::new())
-            .clean(&fetch_result.html)
-            .to_string();
-        cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
-    });
+    let body = extract_rendered_text(&fetch_result.html, &url, fetch_result.inner_text.as_deref())
+        .unwrap_or_else(|| {
+            let cleaned = ammonia::Builder::default()
+                .tags(std::collections::HashSet::new())
+                .clean(&fetch_result.html)
+                .to_string();
+            cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+        });
     let entry = WebFetchCacheEntry {
         url: url.as_str().to_string(),
         status,
@@ -275,7 +277,7 @@ pub async fn web_fetch_handler(
     if let Some(layout) = layout.as_ref() {
         if config.cache_ttl.as_secs() > 0 {
             if let Ok(serialized) = serde_json::to_vec(&entry) {
-                let _ = web::cache::write_cache_entry(layout, url.as_str(), &serialized);
+                let _ = web::cache::write_cache_entry(layout, &cache_key, &serialized);
             }
         }
     }

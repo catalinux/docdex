@@ -67,3 +67,47 @@ Run Rust tests through `docdexd run-tests` with Cargo arguments for
 API/MCP behavior with disposable repository, configuration, profile and state.
 The fork workflow runs Linux regressions and Windows release executable probes,
 then publishes the executable, SHA-256 and source commit metadata together.
+
+## Windows locks and CLI discovery
+
+Windows byte-range locks prevent other file handles from reading the locked
+daemon metadata. The daemon keeps its OS lock authoritative and atomically
+publishes an adjacent `.metadata.json` snapshot. Discovery falls back to that
+snapshot only for a lock/permission read failure; legacy unlocked JSON lock
+files remain readable. Tests verify metadata access, exclusive ownership and
+replacement after release.
+
+Browser installation compares contention against fs4's platform-specific error,
+so Windows lock violation follows the bounded wait instead of failing
+immediately. A lock is available again after its holder releases it.
+
+Windows mcoda discovery resolves the installed executable/npm batch shim through
+the existing which dependency, then uses std process argument handling. Timeout
+fixtures use native Windows batch files and retain the Unix shell fixtures.
+
+## Reading rendered public pages
+
+Configure `[web.scraper].chrome_binary_path` to an available Chromium-compatible
+browser when automatic discovery finds none. Headless rendering uses Docdex's
+separate browser profile. A direct HTTP fallback cannot render JavaScript.
+
+Search, HTTP web fetch and CLI web fetch share `extract_rendered_text`. When
+article extraction yields fewer than 400 characters, the helper can use the
+longer visible browser `innerText`; complete articles retain the focused
+extraction. Hidden text and script contents are not used as the fallback.
+
+A script-heavy page with sparse HTML alone is not evidence of an anti-bot
+challenge. Challenge detection requires a short visible verification message
+together with a known challenge mechanism. CAPTCHA and access controls are not
+solved; existing status checks, outbound policy, cookie-wall handling and
+cooldowns remain active.
+
+Rendered text and phrase summaries use a new cache namespace. Old sparse
+extractions remain stored but are not reused as fresh rendered content.
+
+`python scripts/test_web_reading.py PATH_TO_DOCDEXD [HTTP_BASE_URL]` checks real
+Vue documentation through a running Docdex API and its CLI. It requires the
+configured browser and public network, and asserts the main article is present
+rather than treating HTTP 200 as success. The full library suite runs on both
+Linux and Windows in CI; the live site probe is separate from deterministic CI.
+

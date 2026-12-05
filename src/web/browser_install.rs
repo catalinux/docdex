@@ -481,7 +481,10 @@ fn acquire_install_lock(lock_path: &Path, timeout: Duration) -> Result<InstallFi
     loop {
         match FileExt::try_lock_exclusive(&file) {
             Ok(()) => return Ok(InstallFileLock { file }),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock
+                    || error.raw_os_error() == fs4::lock_contended_error().raw_os_error() =>
+            {
                 let elapsed = started.elapsed();
                 if elapsed >= timeout {
                     return Err(anyhow!(
@@ -1208,6 +1211,9 @@ mod tests {
         assert!(error.to_string().contains("timed out"));
         assert!(started.elapsed() < Duration::from_secs(1));
         FileExt::unlock(&holder).expect("unlock holder");
+        let acquired = acquire_install_lock(&lock_path, Duration::from_millis(25))
+            .expect("lock becomes available after release");
+        drop(acquired);
     }
 
     #[test]

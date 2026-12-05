@@ -17,6 +17,11 @@ pub fn cache_entry_for_url(layout: &StateLayout, url: &str) -> PathBuf {
     layout.cache_web_dir().join(key).with_extension("json")
 }
 
+/// Keep old HTML-only extractions out of the rendered-text cache.
+pub fn rendered_text_cache_key(url: &str) -> String {
+    format!("rendered-text-v1:{url}")
+}
+
 /// Ensures the cache directory exists with secure permissions.
 pub fn ensure_web_cache(layout: &StateLayout) -> Result<PathBuf> {
     let dir = layout.cache_web_dir();

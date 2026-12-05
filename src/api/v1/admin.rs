@@ -671,10 +671,8 @@ mod tests {
         assert!(safe_repo_relative_path("../secret.txt").is_err());
         assert!(safe_repo_relative_path("/absolute/secret.txt").is_err());
         assert_eq!(
-            safe_repo_relative_path("daily-logs/log-1.md")
-                .expect("valid path")
-                .to_string_lossy(),
-            "daily-logs/log-1.md"
+            safe_repo_relative_path("daily-logs/log-1.md").expect("valid path"),
+            PathBuf::from("daily-logs").join("log-1.md")
         );
     }
 

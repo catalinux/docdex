@@ -105,6 +105,8 @@ pub fn acquire_lock_at_path(path: &Path, port: u16) -> Result<DaemonLock> {
             .as_millis(),
     };
     write_metadata(&file, &metadata)?;
+    #[cfg(windows)]
+    publish_metadata(path, &metadata)?;
     Ok(DaemonLock {
         _file: file,
         path: path.to_path_buf(),
@@ -118,7 +120,7 @@ pub fn read_metadata(path: &Path) -> Result<Option<DaemonLockMetadata>> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err.into()),
     };
-    read_metadata_from_file(&mut file)
+    read_lock_metadata(path, &mut file)
         .map(Some)
         .or_else(|_| Ok(None))
 }
@@ -163,7 +165,53 @@ fn read_metadata_strict(path: &Path) -> Result<Option<DaemonLockMetadata>> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err.into()),
     };
-    read_metadata_from_file(&mut file).map(Some)
+    read_lock_metadata(path, &mut file).map(Some)
+}
+
+// Windows byte-range locks deny reads through a second handle. Keep the lock
+// authoritative and publish a separate atomic snapshot for discovery clients.
+#[cfg(windows)]
+fn metadata_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".metadata.json");
+    PathBuf::from(name)
+}
+
+#[cfg(windows)]
+fn publish_metadata(path: &Path, metadata: &DaemonLockMetadata) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|value| !value.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer(temporary.as_file_mut(), metadata)?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist(metadata_path(path))
+        .map_err(|error| error.error)
+        .context("publish daemon lock metadata")?;
+    Ok(())
+}
+
+fn read_lock_metadata(_path: &Path, file: &mut File) -> Result<DaemonLockMetadata> {
+    let result = read_metadata_from_file(file);
+    #[cfg(windows)]
+    let result = result.or_else(|error| {
+        let locked = error
+            .chain()
+            .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+            .any(|cause| {
+                cause.raw_os_error() == fs4::lock_contended_error().raw_os_error()
+                    || cause.kind() == ErrorKind::PermissionDenied
+            });
+        if !locked {
+            return Err(error);
+        }
+        let mut snapshot =
+            File::open(metadata_path(_path)).context("open daemon lock metadata snapshot")?;
+        read_metadata_from_file(&mut snapshot)
+    });
+    result
 }
 
 fn read_metadata_from_file(file: &mut File) -> Result<DaemonLockMetadata> {
@@ -602,6 +650,48 @@ mod tests {
             .join("locks")
             .join("daemon.lock");
         assert_eq!(resolved, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn held_lock_metadata_is_readable_without_releasing_exclusion() -> Result<()> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("daemon.lock");
+        let first = acquire_lock_at_path(&path, 28491)?;
+        assert_eq!(
+            read_metadata(&path)?.expect("metadata while held").pid,
+            first.metadata.pid
+        );
+        assert_eq!(
+            read_metadata_strict(&path)?
+                .expect("strict metadata while held")
+                .port,
+            28491
+        );
+        assert!(
+            acquire_lock_at_path(&path, 28492).is_err(),
+            "metadata reads must not unlock the daemon"
+        );
+        drop(first);
+        let replacement = acquire_lock_at_path(&path, 28492)?;
+        assert_eq!(
+            read_metadata(&path)?.expect("replacement metadata").port,
+            replacement.metadata.port
+        );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn legacy_unlocked_lock_metadata_needs_no_snapshot() -> Result<()> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("legacy.lock");
+        std::fs::write(&path, r#"{"pid":1,"port":28491,"started_at_ms":0}"#)?;
+        assert!(!metadata_path(&path).exists());
+        assert_eq!(
+            read_metadata_strict(&path)?.expect("legacy metadata").port,
+            28491
+        );
         Ok(())
     }
 

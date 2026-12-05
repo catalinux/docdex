@@ -36,23 +36,8 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
 
-      - name: Indexer tests
-        run: 'cargo test --locked --lib index::'
-
-      - name: Symbols and parser unit tests
-        run: 'cargo test --locked --lib symbols::'
-
-      - name: Library inventory unit tests
-        run: 'cargo test --locked --lib libs_source_resolver::'
-
-      - name: Profile lifecycle unit tests
-        run: 'cargo test --locked --lib profiles::'
-
-      - name: MCP profile budget unit tests
-        run: 'cargo test --locked --lib mcp_server::profile::'
-
-      - name: Web relevance and cache unit tests
-        run: 'cargo test --locked --lib orchestrator::web::tests::'
+      - name: Full library regression suite
+        run: cargo test --locked --lib
 
       - name: System, profile and recovery regression tests
         run: cargo test --locked --test system_index_stats --test system_reindex_job --test http_search_auto_reindex --test memory_profile_http_contracts --test profile_http_list_search --test chat_profile_budgeting
@@ -71,6 +56,28 @@ jobs:
 
       - name: System API and MCP contract test
         run: python3 scripts/test_system_contracts.py target/debug/docdexd
+
+  windows-tests:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          toolchain: "1.97.0"
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          shared-key: windows-library-tests
+
+      - name: Full Windows library regression suite
+        run: cargo test --locked --lib
 
   windows:
     runs-on: windows-latest
@@ -108,7 +115,7 @@ jobs:
             repository = $env:GITHUB_REPOSITORY
             commit = $env:GITHUB_SHA
             version = (& .\target\release\docdexd.exe --version)
-            scope = "Vue, strict web relevance, genuine library docs, bounded profiles, storage metrics and asynchronous index jobs"
+            scope = "Vue and system fixes; cross-platform locks and CLI fixtures; rendered web text with challenge detection"
           }
           $build | ConvertTo-Json | Set-Content -Encoding utf8 target/release/build-info.json
           $hash = (Get-FileHash target/release/docdexd.exe -Algorithm SHA256).Hash.ToLowerInvariant()
