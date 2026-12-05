@@ -110,4 +110,3 @@ Vue documentation through a running Docdex API and its CLI. It requires the
 configured browser and public network, and asserts the main article is present
 rather than treating HTTP 200 as success. The full library suite runs on both
 Linux and Windows in CI; the live site probe is separate from deterministic CI.
-
