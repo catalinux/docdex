@@ -16,7 +16,7 @@ with urlopen(Request(base + "/v1/web/fetch", data=body,
     api = json.load(response)
 env = dict(os.environ, DOCDEX_HTTP_BASE_URL=base, DOCDEX_CLI_LOCAL="0")
 cli = subprocess.run([binary, "web-fetch", "--url", url], env=env,
-                     capture_output=True, text=True, timeout=45)
+                     capture_output=True, text=True, encoding="utf-8", timeout=45)
 assert cli.returncode == 0, cli.stderr
 cli_body = json.loads(cli.stdout)
 for name, result in (("API", api), ("CLI", cli_body)):
