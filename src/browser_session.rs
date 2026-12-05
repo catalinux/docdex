@@ -1087,6 +1087,7 @@ mod tests {
     #[tokio::test]
     #[cfg(windows)]
     async fn abort_kills_the_entire_windows_job_tree() {
+        let _env_guard = crate::setup::test_support::ENV_LOCK.lock();
         let system_root = std::env::var_os("SystemRoot")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
@@ -1106,7 +1107,7 @@ mod tests {
         let script = format!(
             "$child = Start-Process -FilePath $env:SystemRoot\\System32\\ping.exe \
              -ArgumentList '-t','127.0.0.1' -NoNewWindow -PassThru; \
-             Set-Content -LiteralPath '{escaped_pid_path}' -Value $child.Id; \
+             Set-Content -LiteralPath '{escaped_pid_path}' -Value $child.Id -Encoding Ascii; \
              Wait-Process -Id $child.Id"
         );
         let mut command = Command::new(powershell);
@@ -1121,8 +1122,13 @@ mod tests {
             .await
             .expect("spawn contained Windows browser-like process tree");
         let parent_pid = session.pid();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // Cold PowerShell startup can exceed five seconds on shared Windows runners.
+        let deadline = Instant::now() + Duration::from_secs(30);
         let child_pid = loop {
+            assert!(
+                pid_is_alive(parent_pid),
+                "Windows fixture exited before publishing its child PID"
+            );
             if let Ok(text) = fs::read_to_string(&pid_file) {
                 if let Ok(pid) = text.trim().parse::<u32>() {
                     break pid;

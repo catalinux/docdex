@@ -110,3 +110,6 @@ Vue documentation through a running Docdex API and its CLI. It requires the
 configured browser and public network, and asserts the main article is present
 rather than treating HTTP 200 as success. The full library suite runs on both
 Linux and Windows in CI; the live site probe is separate from deterministic CI.
+
+The Windows process-tree fixture protects its environment and allows a bounded
+cold PowerShell startup; the five-second process-termination assertions are unchanged.
