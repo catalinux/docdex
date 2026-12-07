@@ -3,6 +3,7 @@ name: Fork checks and Windows build
 on:
   push:
     branches:
+      - catalinux
       - codex/vue-indexing-windows
       - cata-work/**
   workflow_dispatch:

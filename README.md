@@ -6,6 +6,10 @@
 
 # Docdex
 
+This is the **catalinux/docdex** fork. **`catalinux`** is our stable integration
+branch, based on upstream **0.2.103**, with all Vue, system and Windows/web
+improvements included. See [fork contracts and workflow](docs/ops/fork-system-contracts.md).
+
 > **Turn your repository into fast, private context that humans and AI can trust.**
 
 Docdex is a **local-first indexer and search daemon** for documentation and source code. It sits between your raw files and your AI assistant, providing deterministic search, code intelligence, and persistent memory without ever uploading your code to a cloud vector store.

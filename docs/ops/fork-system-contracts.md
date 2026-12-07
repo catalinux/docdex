@@ -4,6 +4,22 @@ The fork remains based on upstream 0.2.103. Vue files are indexed as text, and
 JavaScript/TypeScript script blocks expose symbols and AST positions in the
 original .vue source.
 
+## Integration branch and local project
+
+`catalinux` is the stable integration and default branch of `catalinux/docdex`.
+It contains the complete Vue, system-fix and Windows/web-reading history.
+The older feature branches remain available as historical checkpoints.
+
+Start new work from `catalinux`, use `cata-work/` feature branches, and integrate
+verified changes back into `catalinux`. The fork workflow builds and tests pushes
+to this branch and publishes the Windows executable with source provenance.
+Changing branch names does not replace the locally installed daemon; activate a
+new executable only after its checks pass.
+
+The local repository is `D:/work/docdex`. Add that folder as a separate Codex
+project so its chats and repository operations are scoped independently from
+Imopedia. Keep upstream `main` as the original release baseline.
+
 ## Web source constraints
 
 Discovery, phrase cache hits, finalized-answer cache hits and fetched URLs honor
