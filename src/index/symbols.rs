@@ -44,14 +44,20 @@ impl Indexer {
             return;
         };
 
-        let Some(language) = doc_symbols::language_for_path(&ingest.rel_path) else {
+        let language = doc_symbols::language_for_path(&ingest.rel_path);
+        let Some(language) = language.filter(|lang| *lang != doc_symbols::SourceLanguage::Scss)
+        else {
+            let reason = match language {
+                Some(doc_symbols::SourceLanguage::Scss) => "text_only",
+                _ => "unsupported_language",
+            };
             let payload = doc_symbols::build_symbols_payload(
                 store.repo_id(),
                 &ingest.rel_path,
                 Vec::new(),
                 SymbolOutcome {
                     status: SymbolOutcomeStatus::Skipped,
-                    reason: Some("unsupported_language".to_string()),
+                    reason: Some(reason.to_string()),
                     error_summary: None,
                 },
             );
@@ -61,13 +67,13 @@ impl Indexer {
             let ast_payload = doc_symbols::build_ast_payload(
                 store.repo_id(),
                 &ingest.rel_path,
-                None,
+                language.map(|lang| lang.as_str().to_string()),
                 Vec::new(),
                 0,
                 false,
                 SymbolOutcome {
                     status: SymbolOutcomeStatus::Skipped,
-                    reason: Some("unsupported_language".to_string()),
+                    reason: Some(reason.to_string()),
                     error_summary: None,
                 },
             );

@@ -1,3 +1,6 @@
+use docdexd::impact::ImpactGraphStore;
+use docdexd::index::{IndexConfig, Indexer};
+use docdexd::symbols::SymbolOutcomeStatus;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -526,5 +529,81 @@ fn impact_graph_from_indexing_contains_import_edges() -> Result<(), Box<dyn Erro
     assert_eq!(diagnostics.unresolved_imports_total, 1);
     assert_eq!(diagnostics.unresolved_imports_sample, ["./missing.js"]);
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn scss_is_searchable_and_connects_stylesheet_imports() -> anyhow::Result<()> {
+    let repo = TempDir::new()?;
+    let state = TempDir::new()?;
+    fs::create_dir(repo.path().join("styles"))?;
+    fs::write(
+        repo.path().join("styles/main.scss"),
+        r#"
+@use "tokens";
+@forward
+    "../mixins.scss";
+@import './base.scss';
+@import url("./ignored.scss");
+// @use "./ignored";
+/* @forward "./ignored"; */
+.docdexscssfixture { content: "@use './ignored'"; }
+"#,
+    )?;
+    for path in [
+        "styles/_tokens.scss",
+        "_mixins.scss",
+        "styles/base.scss",
+        "styles/ignored.scss",
+    ] {
+        fs::write(repo.path().join(path), "$color: red;")?;
+    }
+    for path in ["app.js", "app.ts"] {
+        fs::write(repo.path().join(path), r#"import "./styles/main.scss";"#)?;
+    }
+
+    let config = IndexConfig::with_overrides(
+        repo.path(),
+        Some(state.path().to_path_buf()),
+        Vec::new(),
+        Vec::new(),
+        true,
+    )?;
+    let indexer = Indexer::with_config(repo.path().to_path_buf(), config)?;
+    indexer.reindex_all().await?;
+
+    assert!(indexer
+        .search("docdexscssfixture", 10)?
+        .iter()
+        .any(|hit| hit.rel_path == "styles/main.scss"));
+    let ast = indexer
+        .read_ast("styles/main.scss", 10)?
+        .expect("stored SCSS outcome");
+    assert_eq!(ast.language.as_deref(), Some("scss"));
+    let outcome = ast.outcome.expect("SCSS extraction outcome");
+    assert!(matches!(outcome.status, SymbolOutcomeStatus::Skipped));
+    assert_eq!(outcome.reason.as_deref(), Some("text_only"));
+
+    let edges = ImpactGraphStore::new(indexer.state_dir()).read_edges()?;
+    let edges: BTreeSet<_> = edges
+        .iter()
+        .map(|edge| {
+            (
+                edge.source.as_str(),
+                edge.target.as_str(),
+                edge.kind.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        edges,
+        BTreeSet::from([
+            ("app.js", "styles/main.scss", Some("import")),
+            ("app.ts", "styles/main.scss", Some("import")),
+            ("styles/main.scss", "_mixins.scss", Some("import")),
+            ("styles/main.scss", "styles/_tokens.scss", Some("import")),
+            ("styles/main.scss", "styles/base.scss", Some("import")),
+        ])
+    );
     Ok(())
 }

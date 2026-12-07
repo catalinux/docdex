@@ -50,6 +50,7 @@ pub(crate) fn extract_import_edges(
         SourceLanguage::JavaScript | SourceLanguage::TypeScript => {
             extract_js_ts_import_edges(repo_root, state_dir, rel_path, content, language)
         }
+        SourceLanguage::Scss => extract_scss_import_edges(repo_root, state_dir, rel_path, content),
         SourceLanguage::Go => extract_go_import_edges(repo_root, state_dir, rel_path, content),
     }
 }
@@ -265,6 +266,66 @@ fn extract_js_ts_import_edges(
         imports,
         resolve_js_ts_import,
     )
+}
+
+fn extract_scss_import_edges(
+    repo_root: &Path,
+    state_dir: &Path,
+    rel_path: &str,
+    content: &str,
+) -> ImpactEdgeBuildResult {
+    // shortcut: scan the first literal URL per directive, use Sass parsing for broader syntax.
+    static IMPORTS: Lazy<regex::Regex> = Lazy::new(|| {
+        regex::Regex::new(
+            r#"(?x)
+            /\*(?s:.*?)(?:\*/|\z) | //[^\r\n]*
+            | @(?:use|forward|import)(?:\s|/\*(?s:.*?)\*/)+
+              (?:"(?P<double>[^"\\\r\n]*)"|'(?P<single>[^'\\\r\n]*)')
+            | "(?:\\(?s:.)|[^"\\])*" | '(?:\\(?s:.)|[^'\\])*'
+            "#,
+        )
+        .expect("valid SCSS import expression")
+    });
+
+    let imports = IMPORTS
+        .captures_iter(content)
+        .filter_map(|capture| {
+            let path = capture
+                .name("double")
+                .or_else(|| capture.name("single"))?
+                .as_str();
+            if path.is_empty() || path.starts_with('/') || path.contains([':', '?', '#']) {
+                return None;
+            }
+            if Path::new(path)
+                .extension()
+                .is_some_and(|ext| !ext.eq_ignore_ascii_case("scss"))
+            {
+                return None;
+            }
+            Some(ImportRef {
+                path: ImportPath::Exact(path.to_string()),
+                kind: "import",
+                language: SourceLanguage::Scss,
+            })
+        })
+        .collect();
+    build_edges(repo_root, state_dir, rel_path, imports, resolve_scss_import)
+}
+
+fn resolve_scss_import(repo_root: &Path, rel_path: &str, import_path: &str) -> Option<String> {
+    let base_dir = Path::new(rel_path).parent()?;
+    let mut path = base_dir.join(import_path);
+    if path.extension().is_none() {
+        path.set_extension("scss");
+    }
+    let name = path.file_name()?.to_str()?;
+    let mut candidates = Vec::new();
+    if !name.starts_with('_') {
+        candidates.push(path.with_file_name(format!("_{name}")));
+    }
+    candidates.push(path);
+    resolve_first_existing(repo_root, candidates)
 }
 
 fn extract_python_import_edges(

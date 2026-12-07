@@ -251,6 +251,7 @@ pub enum SourceLanguage {
     JavaScript,
     TypeScript,
     Vue,
+    Scss,
     Go,
     Java,
     CSharp,
@@ -273,6 +274,7 @@ impl SourceLanguage {
             SourceLanguage::JavaScript => "javascript",
             SourceLanguage::TypeScript => "typescript",
             SourceLanguage::Vue => "vue",
+            SourceLanguage::Scss => "scss",
             SourceLanguage::Go => "go",
             SourceLanguage::Java => "java",
             SourceLanguage::CSharp => "csharp",
@@ -295,6 +297,9 @@ pub fn language_for_path(rel_path: &str) -> Option<SourceLanguage> {
     }
     if lower.ends_with(".vue") {
         return Some(SourceLanguage::Vue);
+    }
+    if lower.ends_with(".scss") {
+        return Some(SourceLanguage::Scss);
     }
     if lower.ends_with(".rs") {
         return Some(SourceLanguage::Rust);
@@ -1839,6 +1844,7 @@ pub fn extract_symbols_best_effort(
     let mut symbols = match language {
         SourceLanguage::Markdown => extract_markdown_symbols(repo_id, rel_path, content),
         SourceLanguage::Vue => vue::extract_symbols(repo_id, rel_path, content),
+        SourceLanguage::Scss => Ok(Vec::new()),
         SourceLanguage::Rust => extract_rust_symbols(repo_id, rel_path, content),
         SourceLanguage::Python => extract_python_symbols(repo_id, rel_path, content),
         SourceLanguage::JavaScript | SourceLanguage::TypeScript => {
@@ -2061,7 +2067,7 @@ pub(crate) fn tree_sitter_language(language: SourceLanguage, rel_path: &str) -> 
         SourceLanguage::Ruby => Some(ts_ruby::language()),
         SourceLanguage::Lua => Some(ts_lua::language()),
         SourceLanguage::Dart => Some(ts_dart::language()),
-        SourceLanguage::Markdown | SourceLanguage::Vue => None,
+        SourceLanguage::Markdown | SourceLanguage::Vue | SourceLanguage::Scss => None,
     }
 }
 
@@ -2467,7 +2473,7 @@ fn symbol_from_node(
             ),
             _ => None,
         },
-        SourceLanguage::Markdown | SourceLanguage::Vue => None,
+        SourceLanguage::Markdown | SourceLanguage::Vue | SourceLanguage::Scss => None,
     }
 }
 
