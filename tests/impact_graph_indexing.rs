@@ -345,8 +345,11 @@ fn load_edges(path: &Path) -> Result<Vec<ImpactEdge>, Box<dyn Error>> {
     Err("impact_graph.json missing edges".into())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ImpactDiagnostics {
-    unresolved_total: i64,
+    unresolved_imports_total: usize,
+    unresolved_imports_sample: Vec<String>,
 }
 
 fn read_diagnostics(
@@ -383,11 +386,7 @@ fn read_diagnostics(
         let Some(diag) = diag else {
             return Ok(None);
         };
-        let unresolved_total = diag
-            .get("unresolvedImportsTotal")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
-        return Ok(Some(ImpactDiagnostics { unresolved_total }));
+        return Ok(Some(serde_json::from_value(diag)?));
     }
     Ok(None)
 }
@@ -441,6 +440,11 @@ fn impact_graph_from_indexing_contains_import_edges() -> Result<(), Box<dyn Erro
     let repo = TempDir::new()?;
     let state_root = TempDir::new()?;
     write_fixture_repo(repo.path())?;
+    let diagnostics_only = "web/diagnostics-only.js";
+    fs::write(
+        repo.path().join(diagnostics_only),
+        r#"import("./missing.js");"#,
+    )?;
 
     run_docdex(
         state_root.path(),
@@ -509,9 +513,18 @@ fn impact_graph_from_indexing_contains_import_edges() -> Result<(), Box<dyn Erro
 
     let diagnostics = read_diagnostics(&repo_state_root.join("impact_graph.json"), "web/app.js")?
         .ok_or("missing diagnostics for web/app.js")?;
-    if diagnostics.unresolved_total < 1 {
+    if diagnostics.unresolved_imports_total < 1 {
         return Err("expected unresolved import diagnostics for web/app.js".into());
     }
+
+    assert!(!set
+        .iter()
+        .any(|(source, target)| source == diagnostics_only || target == diagnostics_only));
+    let diagnostics =
+        read_diagnostics(&repo_state_root.join("impact_graph.json"), diagnostics_only)?
+            .ok_or("missing diagnostics for web/diagnostics-only.js")?;
+    assert_eq!(diagnostics.unresolved_imports_total, 1);
+    assert_eq!(diagnostics.unresolved_imports_sample, ["./missing.js"]);
 
     Ok(())
 }

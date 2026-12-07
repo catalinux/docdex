@@ -349,6 +349,9 @@ fn build_store_entries(
             .or_default()
             .insert(edge.clone());
     }
+    if let Some(diagnostics) = diagnostics {
+        nodes.extend(diagnostics.keys().cloned());
+    }
 
     let mut entries = Vec::new();
     for source in nodes {
