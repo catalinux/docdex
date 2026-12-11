@@ -36,7 +36,8 @@ GitHub-hosted runners and does not publish to npm or deploy a server.
 Linux runs indexer, symbol, parser-version, AST and relevant HTTP regressions.
 Both Linux and Windows run native CLI text-search and MCP script-analysis checks.
 The Windows artifact contains docdexd.exe, its SHA-256 checksum and build-info.json
-recording the exact source commit.
+recording the exact source commit and artifact build ID. Compare its `build_id`
+with `GET /v1/build-info` after installing the executable.
 
 The package version remains 0.2.103. Keep the build metadata with the executable:
 --version alone does not distinguish this fork from the official release.

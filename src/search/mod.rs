@@ -1132,6 +1132,7 @@ pub fn router(state: AppState) -> Router {
                 .post(crate::api::mcp_http::mcp_request_handler),
         )
         .route("/ai-help", get(ai_help_handler))
+        .route("/v1/build-info", get(build_info_handler))
         .route("/metrics", get(metrics_handler))
         .route("/v1/diagnostics/resources", get(resource_diagnostics_handler))
         .route_layer(middleware::from_fn_with_state(
@@ -1149,6 +1150,23 @@ pub fn router(state: AppState) -> Router {
         metrics_middleware,
     ));
     router.with_state(state)
+}
+
+pub fn process_started_at() -> &'static chrono::DateTime<chrono::Utc> {
+    static START: std::sync::OnceLock<chrono::DateTime<chrono::Utc>> = std::sync::OnceLock::new();
+    START.get_or_init(chrono::Utc::now)
+}
+
+async fn build_info_handler() -> impl IntoResponse {
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "git_commit": env!("DOCDEX_GIT_COMMIT"),
+            "build_id": env!("DOCDEX_BUILD_ID"),
+            "started_at": process_started_at(),
+        })),
+    )
 }
 
 async fn healthz() -> &'static str {
@@ -1922,6 +1940,12 @@ async fn ai_help_handler(State(state): State<AppState>) -> impl IntoResponse {
                 method: "GET",
                 path: "/v1/gates/status",
                 description: "Quality gate summary (error rate, latency p95, soak status).",
+                params: &[],
+            },
+            AiHelpEndpoint {
+                method: "GET",
+                path: "/v1/build-info",
+                description: "Compiled version, source commit, artifact build ID and process start time.",
                 params: &[],
             },
             AiHelpEndpoint {

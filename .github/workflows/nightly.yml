@@ -124,13 +124,14 @@ jobs:
 
       - name: Build release binary
         run: |
-          cargo build --release --locked
+          python3 scripts/build_artifact.py --release --locked
 
       - name: Package nightly artifact
         shell: bash
         run: |
           mkdir -p dist
           cp target/release/docdexd dist/docdexd
+          cp target/release/build-info.json docdexd-linux-x64-gnu.build-info.json
           tar -czf docdexd-linux-x64-gnu.tar.gz -C dist docdexd
           python -c "import hashlib, pathlib; p=pathlib.Path('docdexd-linux-x64-gnu.tar.gz'); h=hashlib.sha256(p.read_bytes()).hexdigest(); pathlib.Path(f'{p}.sha256').write_text(f'{h}  {p.name}\n')"
           node scripts/generate_release_manifest.cjs \
@@ -148,4 +149,5 @@ jobs:
           path: |
             docdexd-linux-x64-gnu.tar.gz
             docdexd-linux-x64-gnu.tar.gz.sha256
+            docdexd-linux-x64-gnu.build-info.json
             docdexd-nightly-manifest.json

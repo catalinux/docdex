@@ -1,4 +1,5 @@
 fn main() {
+    docdexd::search::process_started_at();
     let result = if cfg!(windows) {
         let runner = std::thread::Builder::new()
             .name("docdexd-main".to_string())

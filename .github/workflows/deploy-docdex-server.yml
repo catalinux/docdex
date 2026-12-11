@@ -67,6 +67,7 @@ jobs:
             --dir dist/archive \
             --pattern docdexd-linux-x64-gnu.tar.gz \
             --pattern docdexd-linux-x64-gnu.tar.gz.sha256 \
+            --pattern docdexd-linux-x64-gnu.build-info.json \
             --pattern docdex-release-manifest.json
 
           (
@@ -106,6 +107,13 @@ jobs:
           test -f dist/extracted/docdexd
           test ! -L dist/extracted/docdexd
           install -m 0755 dist/extracted/docdexd dist/docdexd
+          # Older immutable releases predate the build-info endpoint and sidecar.
+          if [[ -f dist/archive/docdexd-linux-x64-gnu.build-info.json ]]; then
+            jq -e --arg sha "${RELEASE_SHA}" --arg version "${RELEASE_TAG#v}" \
+              '.git_commit == $sha and .version == $version and (.build_id | strings | length > 0)' \
+              dist/archive/docdexd-linux-x64-gnu.build-info.json >/dev/null
+            cp dist/archive/docdexd-linux-x64-gnu.build-info.json dist/build-info.json
+          fi
           CANDIDATE_VERSION="$(dist/docdexd --version)"
           test "${CANDIDATE_VERSION}" = "docdexd ${RELEASE_TAG#v}"
           RELEASE_SHA256="$(sha256sum dist/docdexd | awk '{print $1}')"
@@ -122,6 +130,7 @@ jobs:
           name: docdexd-linux-x64-release
           path: |
             dist/docdexd
+            dist/build-info.json
             dist/release-provenance.json
           if-no-files-found: error
 

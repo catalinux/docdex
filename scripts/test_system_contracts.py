@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Exercise the fork's public API/MCP contracts in disposable local state."""
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
@@ -66,6 +69,23 @@ with tempfile.TemporaryDirectory(prefix="docdex-system-contracts-") as directory
                 time.sleep(.1)
             else:
                 raise TimeoutError("Temporary daemon failed to start")
+            before_request = datetime.now(timezone.utc)
+            with urlopen(base + "/v1/build-info", timeout=5) as response:
+                assert response.status == 200
+                assert response.headers.get_content_type() == "application/json"
+                assert response.headers["Cache-Control"] == "no-store"
+                info = json.load(response)
+            version = subprocess.check_output([str(binary), "--version"], env=env, text=True).strip()
+            assert version == "docdexd " + info["version"], info
+            assert re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}|unavailable", info["git_commit"]), info
+            assert uuid.UUID(info["build_id"]).version == 4, info
+            started_at = datetime.fromisoformat(info["started_at"].replace("Z", "+00:00"))
+            assert started_at.utcoffset() == timezone.utc.utcoffset(None) and started_at <= before_request
+            assert request("/v1/build-info") == info
+            if len(sys.argv) > 2:
+                artifact = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8-sig"))
+                for field in ("version", "git_commit", "build_id"):
+                    assert info[field] == artifact[field], (field, info, artifact)
             headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
             sequence = 0
 
@@ -140,7 +160,7 @@ with tempfile.TemporaryDirectory(prefix="docdex-system-contracts-") as directory
             matched = tool("docdex_get_profile", {"agent_id": "contracts", "query": "authorization", "max_tokens": 512})
             assert matched["preferences"], matched
             assert all(item in full_after["preferences"] for item in core["preferences"])
-            print(json.dumps({"stats": "passed", "async_reindex": "passed", "http_async_and_legacy": "passed", "processed_files": status["operation"]["processed_files"],
+            print(json.dumps({"build_info": info, "stats": "passed", "async_reindex": "passed", "http_async_and_legacy": "passed", "processed_files": status["operation"]["processed_files"],
                               "profile_budget": "passed", "profile_before": 40, "profile_after": 40,
                               "core_preferences": len(core["preferences"]), "profile_query": "passed",
                               "isolation": "Disposable repository, config, global profile, state and TCP port"}, indent=2))

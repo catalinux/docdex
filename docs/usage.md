@@ -49,10 +49,35 @@ Postinstall behavior:
 - Force with `DOCDEX_OLLAMA_INSTALL=1` or `DOCDEX_OLLAMA_MODEL=<model>`.
 
 ### Build from source
-- Requires Rust (stable) and Cargo.
-- Build: `cargo build --release`
-- Install: `cargo install --path .`
-- MCP is served by the daemon over HTTP/SSE; no separate MCP server binary is required.
+- The artifact build requires Rust, Cargo and Python 3.
+- Build a local daemon artifact with `python scripts/build_artifact.py --release --locked`.
+  Cargo writes the executable to its usual target directory. The script writes
+  `build-info.json` beside the executable after a successful build. Keep these
+  files together when copying or installing the artifact.
+- `cargo install --path .` builds and installs a separate executable. To deploy
+  the build recorded in `build-info.json`, install its accompanying executable.
+- MCP is served by the daemon over HTTP/SSE.
+
+### Verify the running build
+
+`GET /v1/build-info` uses the daemon's normal HTTP access policy. A successful
+response is HTTP 200 with JSON and `Cache-Control: no-store`. The string fields
+are `version` (Cargo package version), `git_commit` (full source commit, or
+`"unavailable"` for a source archive without Git metadata), `build_id` (a UUID
+generated at compile time), and `started_at` (process startup in RFC 3339 UTC).
+Restarting the same executable preserves its build ID and records a new start time.
+
+Local and Windows CI artifacts have a sibling `build-info.json`. Release and
+nightly archives have a sibling `<archive-base>.build-info.json`, for example
+`docdexd-linux-x64-gnu.build-info.json`. Use the metadata from the installed
+artifact and the same authentication options used for other protected routes.
+
+```bash
+set -o pipefail
+curl -fsS http://127.0.0.1:28491/v1/build-info |
+  jq -e --slurpfile artifact build-info.json \
+    '(.build_id | type == "string" and length > 0) and .build_id == $artifact[0].build_id'
+```
 
 ### Uninstall
 - `npm uninstall -g docdex` stops the daemon, removes its startup registration, and deletes Docdex MCP entries from supported client config files.

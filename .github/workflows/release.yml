@@ -240,7 +240,7 @@ jobs:
           CC_aarch64_unknown_linux_gnu: ${{ matrix.cc }}
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.linker }}
         run: |
-          cargo build --release --locked --target ${{ matrix.target }}
+          python scripts/build_artifact.py --release --locked --target ${{ matrix.target }}
 
       - name: Package binary
         shell: bash
@@ -252,6 +252,7 @@ jobs:
           case "${{ matrix.target }}" in
             *windows*) BIN_NAME="docdexd.exe" ;;
           esac
+          cp "target/${{ matrix.target }}/release/build-info.json" "${{ matrix.archive }}.build-info.json"
           python scripts/package_release_binary.py \
             --input "target/${{ matrix.target }}/release/${BIN_NAME}" \
             --archive-name "${BIN_NAME}" \
@@ -265,6 +266,7 @@ jobs:
           path: |
             ${{ matrix.archive }}.tar.gz
             ${{ matrix.archive }}.tar.gz.sha256
+            ${{ matrix.archive }}.build-info.json
 
   prepare-release-assets:
     name: Prepare immutable GitHub release assets
@@ -514,11 +516,14 @@ jobs:
 
           archives=(artifacts/docdexd-*.tar.gz)
           checksums=(artifacts/docdexd-*.tar.gz.sha256)
+          build_info=(artifacts/docdexd-*.build-info.json)
+          test "${#build_info[@]}" -eq 6
           test "${#archives[@]}" -eq 6
           test "${#checksums[@]}" -eq 6
           assets=(
             "${archives[@]}"
             "${checksums[@]}"
+            "${build_info[@]}"
             artifacts/docdex-release-manifest.json
             artifacts/docdex-release-manifest.json.sha256
             artifacts/SHA256SUMS

@@ -101,7 +101,7 @@ jobs:
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
 
       - name: Build Windows executable
-        run: cargo build --release --locked --bin docdexd
+        run: python scripts/build_artifact.py --release --locked
 
       - name: Vue CLI regression test
         run: python scripts/test_vue_search.py target/release/docdexd.exe
@@ -110,17 +110,16 @@ jobs:
         run: python scripts/test_vue_scripts.py target/release/docdexd.exe
 
       - name: System API and MCP contract test
-        run: python scripts/test_system_contracts.py target/release/docdexd.exe
+        run: python scripts/test_system_contracts.py target/release/docdexd.exe target/release/build-info.json
 
       - name: Record build and checksum
         shell: pwsh
         run: |
-          $build = [ordered]@{
-            repository = $env:GITHUB_REPOSITORY
-            commit = $env:GITHUB_SHA
-            version = (& .\target\release\docdexd.exe --version)
-            scope = "Vue and system fixes; cross-platform locks and CLI fixtures; rendered web text with challenge detection"
-          }
+          $build = Get-Content -Raw target/release/build-info.json | ConvertFrom-Json -AsHashtable
+          if ($build.git_commit -cne $env:GITHUB_SHA) { throw "Compiled source commit mismatch" }
+          $build.repository = $env:GITHUB_REPOSITORY
+          $build.commit = $build.git_commit
+          $build.scope = "Vue and system fixes; cross-platform locks and CLI fixtures; rendered web text with challenge detection"
           $build | ConvertTo-Json | Set-Content -Encoding utf8 target/release/build-info.json
           $hash = (Get-FileHash target/release/docdexd.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  docdexd.exe" | Set-Content -Encoding ascii target/release/docdexd.exe.sha256

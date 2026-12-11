@@ -96,7 +96,7 @@ run_nightly() {
   install_audit_tools
   run_cmd "${ROOT_DIR}/scripts/security_audit.sh"
   run_cmd "${ROOT_DIR}/scripts/bench_indexing.sh"
-  run_cmd cargo build --release --locked
+  run_cmd python3 scripts/build_artifact.py --release --locked
 
   if [[ "${DOCDEX_SKIP_SOAK:-0}" == "1" ]]; then
     log "Skipping short soak (DOCDEX_SKIP_SOAK=1)"
