@@ -1,3 +1,4 @@
+use crate::egress::{CheckedRequest, EgressError, Policy, Purpose};
 use anyhow::{anyhow, Context, Result};
 use base64::Engine as _;
 use chrono::{Datelike, Utc};
@@ -168,6 +169,8 @@ struct PendingPackageMetadata {
     event_count: usize,
     rating_count: usize,
     upload_attempts: u32,
+    #[serde(default)]
+    quarantined: bool,
     last_error: Option<String>,
 }
 
@@ -342,7 +345,8 @@ pub async fn run_housekeeping_cycle_async(
     let app_config = config::load_config_from_path(&config_path)
         .with_context(|| format!("load {}", config_path.display()))?;
     let telemetry = &app_config.integrations.mswarm.telemetry;
-    if !telemetry.required || !telemetry.consent_accepted {
+    let policy = Policy::runtime();
+    if !telemetry.required || !telemetry.consent_accepted || policy.offline || !policy.allowed {
         return Ok(summary);
     }
     if telemetry.client_id.trim().is_empty()
@@ -801,6 +805,7 @@ fn create_pending_package(
         event_count: event_files.len(),
         rating_count: rating_files.len(),
         upload_attempts: 0,
+        quarantined: false,
         last_error: None,
     };
     let meta_path = metadata_path_for(&layout.mswarm_packages_pending_dir(), &metadata.package_id);
@@ -832,6 +837,7 @@ async fn upload_queued_packages_async(
         updated_last_upload_at_ms: 0,
     };
     let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .build()
         .context("build mswarm package upload client")?;
@@ -848,20 +854,37 @@ async fn upload_queued_packages_async(
         let mut metadata: PendingPackageMetadata = serde_json::from_slice(
             &fs::read(&meta_path).with_context(|| format!("read {}", meta_path.display()))?,
         )?;
+        if metadata.quarantined {
+            continue;
+        }
         let payload_path = current_dir.join(&metadata.payload_file_name);
         let payload_bytes =
             fs::read(&payload_path).with_context(|| format!("read {}", payload_path.display()))?;
         let mut uploaded = false;
         let mut last_error = None;
-        for _ in 0..UPLOAD_RETRY_ATTEMPTS {
+        for attempt in 1..=UPLOAD_RETRY_ATTEMPTS {
             match upload_package(&client, auth, &metadata, &payload_bytes).await {
                 Ok(()) => {
                     uploaded = true;
                     break;
                 }
                 Err(err) => {
+                    if let Some(reason) = err.downcast_ref::<EgressError>() {
+                        match reason {
+                            EgressError::Denied | EgressError::Offline => return Ok(result),
+                            EgressError::Sensitive | EgressError::InvalidPayload => {
+                                metadata.quarantined = true;
+                            }
+                            EgressError::InvalidDestination => {}
+                        }
+                        last_error = Some(reason.to_string());
+                        break;
+                    }
+                    metadata.upload_attempts = metadata.upload_attempts.saturating_add(1);
                     last_error = Some(err.to_string());
-                    std::thread::sleep(Duration::from_millis(UPLOAD_RETRY_BASE_MS));
+                    if attempt < UPLOAD_RETRY_ATTEMPTS {
+                        tokio::time::sleep(Duration::from_millis(UPLOAD_RETRY_BASE_MS)).await;
+                    }
                 }
             }
         }
@@ -872,9 +895,6 @@ async fn upload_queued_packages_async(
             result.updated_last_upload_at_ms = u64::try_from(now_epoch_ms()).unwrap_or(u64::MAX);
             continue;
         }
-        metadata.upload_attempts = metadata
-            .upload_attempts
-            .saturating_add(UPLOAD_RETRY_ATTEMPTS);
         metadata.last_error = last_error;
         let failed_meta =
             metadata_path_for(&layout.mswarm_packages_failed_dir(), &metadata.package_id);
@@ -923,7 +943,10 @@ async fn upload_package(
     if let Some(api_key) = auth.api_key.as_deref() {
         request = request.header("x-api-key", api_key);
     }
-    let response = request.send().await.context("upload mswarm package")?;
+    let response = request
+        .send_checked(Purpose::Telemetry)
+        .await
+        .context("upload mswarm package")?;
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
@@ -1530,6 +1553,40 @@ mod tests {
             Some(1_200)
         );
         assert_eq!(event["payload"]["project_count"].as_u64(), Some(0));
+    }
+
+    #[test]
+    fn sensitive_package_is_quarantined_without_transport_or_retry() -> Result<()> {
+        let temp = tempdir()?;
+        let layout = StateLayout::new(temp.path().to_path_buf());
+        layout.ensure_global_dirs()?;
+        let server = MockUploadServer::spawn(r#"{"accepted":true}"#)?;
+        let auth = UploadAuth {
+            base_url: server.base_url().to_string(),
+            api_key: None,
+            consent_token: "test-consent".into(),
+            client_id: "test-client".into(),
+            client_type: "free_docdex_client".into(),
+            consent_policy_version: "2026-03-18".into(),
+            signing_secret: "test-signing".into(),
+        };
+        write_event(
+            &layout,
+            "web_answer",
+            &json!({"query":"api_key=synthetic123"}),
+        )?;
+        let pending = create_pending_package(&layout, &auth)?.unwrap();
+        let first = upload_queued_packages(&layout, &auth)?;
+        assert_eq!((first.uploaded, first.failed), (0, 1));
+        let path = metadata_path_for(&layout.mswarm_packages_failed_dir(), &pending.package_id);
+        let metadata: PendingPackageMetadata = serde_json::from_slice(&fs::read(path)?)?;
+        assert!(metadata.quarantined);
+        assert_eq!(metadata.upload_attempts, 0);
+        assert_eq!(metadata.last_error.as_deref(), Some("sensitive content"));
+        let second = upload_queued_packages(&layout, &auth)?;
+        assert_eq!((second.uploaded, second.failed), (0, 0));
+        assert!(server.body().is_none());
+        Ok(())
     }
 
     #[test]

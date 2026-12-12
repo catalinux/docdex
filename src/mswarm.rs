@@ -1,3 +1,4 @@
+use crate::egress::{CheckedRequest, Purpose};
 use anyhow::{Context, Result};
 use reqwest::{Client, Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -235,7 +236,7 @@ pub async fn register_free_docdex_client_async(
     let response = client
         .post(url)
         .json(&payload)
-        .send()
+        .send_checked(Purpose::Registration)
         .await
         .context("call mswarm free client register endpoint")?;
     parse_response(response, "free client registration").await
@@ -333,6 +334,7 @@ pub fn is_paid_consent_auth_failure(err: &anyhow::Error) -> bool {
 
 fn build_client() -> Result<Client> {
     Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .build()
         .context("build mswarm http client")

@@ -1676,7 +1676,7 @@ pub(super) const FEEDBACK_EVENT_DOWNGRADE_INFERENCE: &str = "downgrade_inference
 pub(super) const FEEDBACK_EVENT_CONFIRM_INFERENCE: &str = "confirm_inference";
 pub(super) const PERSONAL_PREFERENCES_DIGEST_TIMEOUT_CAP_MS: u64 = 600_000;
 
-pub(super) static TRANSCRIPT_SECRET_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
+pub(crate) static TRANSCRIPT_SECRET_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
     vec![
         Regex::new(r"(?i)\b(bearer)\s+[A-Za-z0-9\-._~+/]+=*").expect("bearer regex"),
         Regex::new(r"(?i)\b(sk-[A-Za-z0-9]{10,})\b").expect("api key regex"),
