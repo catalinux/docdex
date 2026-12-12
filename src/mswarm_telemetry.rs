@@ -1,4 +1,4 @@
-use crate::egress::{CheckedRequest, EgressError, Policy, Purpose};
+use crate::egress::{EgressError, Policy, TelemetryUpload};
 use anyhow::{anyhow, Context, Result};
 use base64::Engine as _;
 use chrono::{Datelike, Utc};
@@ -205,6 +205,12 @@ struct PackageIngestResponse {
 }
 
 pub fn resolve_state_layout(global_state_dir: Option<&Path>) -> Result<StateLayout> {
+    let layout = state_layout(global_state_dir)?;
+    layout.ensure_global_dirs()?;
+    Ok(layout)
+}
+
+fn state_layout(global_state_dir: Option<&Path>) -> Result<StateLayout> {
     let base_dir = global_state_dir
         .map(Path::to_path_buf)
         .or_else(|| {
@@ -219,9 +225,7 @@ pub fn resolve_state_layout(global_state_dir: Option<&Path>) -> Result<StateLayo
         })
         .or_else(|| crate::state_paths::default_state_base_dir().ok())
         .ok_or_else(|| anyhow!("resolve mswarm telemetry state dir"))?;
-    let layout = StateLayout::new(base_dir);
-    layout.ensure_global_dirs()?;
-    Ok(layout)
+    Ok(StateLayout::new(base_dir))
 }
 
 pub fn record_web_research(
@@ -340,10 +344,27 @@ pub fn run_housekeeping_cycle(global_state_dir: Option<&Path>) -> Result<Houseke
 pub async fn run_housekeeping_cycle_async(
     global_state_dir: Option<PathBuf>,
 ) -> Result<HousekeepingSummary> {
-    let mut summary = HousekeepingSummary::default();
     let config_path = config::default_config_path().context("resolve docdex config path")?;
     let app_config = config::load_config_from_path(&config_path)
         .with_context(|| format!("load {}", config_path.display()))?;
+    let layout = state_layout(
+        global_state_dir
+            .as_deref()
+            .or(app_config.core.global_state_dir.as_deref()),
+    )?;
+    housekeeping(&layout, &app_config, &config_path).await
+}
+
+async fn housekeeping(
+    layout: &StateLayout,
+    app_config: &AppConfig,
+    config_path: &Path,
+) -> Result<HousekeepingSummary> {
+    // Local retention also applies after consent is withdrawn or egress is disabled.
+    let mut summary = HousekeepingSummary {
+        pruned_paths: prune_stale_artifacts(layout)?,
+        ..Default::default()
+    };
     let telemetry = &app_config.integrations.mswarm.telemetry;
     let policy = Policy::runtime();
     if !telemetry.required || !telemetry.consent_accepted || policy.offline || !policy.allowed {
@@ -360,20 +381,14 @@ pub async fn run_housekeeping_cycle_async(
         return Ok(summary);
     }
 
-    let layout = resolve_state_layout(
-        global_state_dir
-            .as_deref()
-            .or(app_config.core.global_state_dir.as_deref()),
-    )?;
-    summary.pruned_paths = prune_stale_artifacts(&layout)?;
-    summary.exported_ratings = export_mcoda_ratings_to_spool(&layout)?;
-    summary.exported_delegation_snapshots =
-        export_delegation_savings_to_spool(&layout, &app_config)?;
-    if let Some(auth) = resolve_upload_auth(&config_path, &app_config).await? {
-        if create_pending_package(&layout, &auth)?.is_some() {
+    layout.ensure_global_dirs()?;
+    summary.exported_ratings = export_mcoda_ratings_to_spool(layout)?;
+    summary.exported_delegation_snapshots = export_delegation_savings_to_spool(layout, app_config)?;
+    if let Some(auth) = resolve_upload_auth(config_path, app_config).await? {
+        if create_pending_package(layout, &auth)?.is_some() {
             summary.created_packages += 1;
         }
-        let upload_result = upload_queued_packages_async(&layout, &auth).await?;
+        let upload_result = upload_queued_packages_async(layout, &auth).await?;
         summary.uploaded_packages = upload_result.uploaded;
         summary.failed_packages = upload_result.failed;
         if upload_result.updated_last_upload_at_ms > 0 {
@@ -860,42 +875,29 @@ async fn upload_queued_packages_async(
         let payload_path = current_dir.join(&metadata.payload_file_name);
         let payload_bytes =
             fs::read(&payload_path).with_context(|| format!("read {}", payload_path.display()))?;
-        let mut uploaded = false;
-        let mut last_error = None;
-        for attempt in 1..=UPLOAD_RETRY_ATTEMPTS {
-            match upload_package(&client, auth, &metadata, &payload_bytes).await {
-                Ok(()) => {
-                    uploaded = true;
-                    break;
-                }
-                Err(err) => {
-                    if let Some(reason) = err.downcast_ref::<EgressError>() {
-                        match reason {
-                            EgressError::Denied | EgressError::Offline => return Ok(result),
-                            EgressError::Sensitive | EgressError::InvalidPayload => {
-                                metadata.quarantined = true;
-                            }
-                            EgressError::InvalidDestination => {}
-                        }
-                        last_error = Some(reason.to_string());
-                        break;
-                    }
-                    metadata.upload_attempts = metadata.upload_attempts.saturating_add(1);
-                    last_error = Some(err.to_string());
-                    if attempt < UPLOAD_RETRY_ATTEMPTS {
-                        tokio::time::sleep(Duration::from_millis(UPLOAD_RETRY_BASE_MS)).await;
-                    }
-                }
-            }
-        }
-        if uploaded {
+        let prepared = prepare_upload(&client, auth, &metadata, &payload_bytes);
+        drop(payload_bytes);
+        let outcome = match prepared {
+            Ok(upload) => upload_with_retry(upload, &mut metadata.upload_attempts).await,
+            Err(error) => Err(error),
+        };
+        let Err(error) = outcome else {
             let _ = fs::remove_file(&payload_path);
             let _ = fs::remove_file(&meta_path);
             result.uploaded += 1;
             result.updated_last_upload_at_ms = u64::try_from(now_epoch_ms()).unwrap_or(u64::MAX);
             continue;
-        }
-        metadata.last_error = last_error;
+        };
+        metadata.last_error = Some(if let Some(reason) = error.downcast_ref::<EgressError>() {
+            match reason {
+                EgressError::Denied | EgressError::Offline => return Ok(result),
+                EgressError::Sensitive | EgressError::InvalidPayload => metadata.quarantined = true,
+                EgressError::InvalidDestination => {}
+            }
+            reason.to_string()
+        } else {
+            error.to_string()
+        });
         let failed_meta =
             metadata_path_for(&layout.mswarm_packages_failed_dir(), &metadata.package_id);
         let failed_payload = layout
@@ -915,12 +917,12 @@ async fn upload_queued_packages_async(
     Ok(result)
 }
 
-async fn upload_package(
+fn prepare_upload(
     client: &Client,
     auth: &UploadAuth,
     metadata: &PendingPackageMetadata,
     payload_bytes: &[u8],
-) -> Result<()> {
+) -> Result<TelemetryUpload> {
     let url = format!(
         "{}{}",
         auth.base_url.trim_end_matches('/'),
@@ -943,10 +945,28 @@ async fn upload_package(
     if let Some(api_key) = auth.api_key.as_deref() {
         request = request.header("x-api-key", api_key);
     }
-    let response = request
-        .send_checked(Purpose::Telemetry)
-        .await
-        .context("upload mswarm package")?;
+    TelemetryUpload::prepare(request)
+}
+
+async fn upload_with_retry(upload: TelemetryUpload, attempts: &mut u32) -> Result<()> {
+    let mut remaining = UPLOAD_RETRY_ATTEMPTS;
+    loop {
+        let error = match upload_package(&upload).await {
+            Ok(()) => return Ok(()),
+            Err(error) if error.is::<EgressError>() => return Err(error),
+            Err(error) => error,
+        };
+        *attempts = attempts.saturating_add(1);
+        remaining -= 1;
+        if remaining == 0 {
+            return Err(error);
+        }
+        tokio::time::sleep(Duration::from_millis(UPLOAD_RETRY_BASE_MS)).await;
+    }
+}
+
+async fn upload_package(upload: &TelemetryUpload) -> Result<()> {
+    let response = upload.send().await.context("upload mswarm package")?;
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
@@ -1282,117 +1302,95 @@ mod tests {
         WebDiscoveryStatus, WebDiscoveryStatusCode, WebFetchResult, WebGateMeta,
     };
     use crate::web::ddg::{WebDiscoveryResponse, WebDiscoveryResult};
-    use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener};
-    use std::sync::{mpsc, Arc, Mutex};
+    use std::sync::{Arc, Mutex};
     use std::thread;
-    use std::time::{Duration, Instant};
     use tempfile::tempdir;
+
+    // Each case owns its environment and inspection counter. Never modify the
+    // parent's variables while other tests are running.
+    fn run_isolated(cases: &[&str]) -> bool {
+        const CHILD: &str = "DOCDEX_TEST_TELEMETRY_CHILD";
+        let current = thread::current();
+        let name = current.name().expect("named test");
+        if std::env::var(CHILD).as_deref() == Ok(name) {
+            return false;
+        }
+        for case in cases {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env(CHILD, name)
+                .env("DOCDEX_OFFLINE", if *case == "offline" { "1" } else { "0" })
+                .env(
+                    "DOCDEX_EGRESS_DENY",
+                    if *case == "deny" { "1" } else { "0" },
+                )
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && stdout.contains("1 passed"),
+                "{case}: {stdout} {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        true
+    }
 
     struct MockUploadServer {
         addr: SocketAddr,
-        shutdown: Option<mpsc::Sender<()>>,
+        shutdown: Option<tokio::sync::oneshot::Sender<()>>,
         join: Option<thread::JoinHandle<()>>,
-        body: Arc<Mutex<Option<String>>>,
+        bodies: Arc<Mutex<Vec<String>>>,
     }
 
     impl MockUploadServer {
         fn spawn(response_body: &'static str) -> Result<Self> {
+            Self::with_failures(response_body, 0)
+        }
+
+        fn with_failures(response_body: &'static str, failures: usize) -> Result<Self> {
+            use axum::{http::StatusCode, routing::post, Router};
             let listener = TcpListener::bind("127.0.0.1:0")?;
             listener.set_nonblocking(true)?;
             let addr = listener.local_addr()?;
-            let (tx, rx) = mpsc::channel::<()>();
-            let body = Arc::new(Mutex::new(None));
-            let captured = Arc::clone(&body);
+            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+            let bodies = Arc::new(Mutex::new(Vec::new()));
+            let captured = Arc::clone(&bodies);
+            let app = Router::new().route(
+                DOCDEX_PACKAGE_INGEST_PATH,
+                post(move |body: String| {
+                    let captured = Arc::clone(&captured);
+                    async move {
+                        let mut requests = captured.lock().unwrap();
+                        requests.push(body);
+                        if requests.len() <= failures {
+                            (StatusCode::SERVICE_UNAVAILABLE, "")
+                        } else {
+                            (StatusCode::OK, response_body)
+                        }
+                    }
+                }),
+            );
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
             let join = thread::spawn(move || {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                loop {
-                    if rx.try_recv().is_ok() {
-                        break;
-                    }
-                    match listener.accept() {
-                        Ok((mut stream, _)) => {
-                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                            let mut buffer = Vec::new();
-                            let mut chunk = [0u8; 1024];
-                            let mut header_end = None;
-                            let mut content_length = 0usize;
-                            loop {
-                                match stream.read(&mut chunk) {
-                                    Ok(0) => break,
-                                    Ok(read) => {
-                                        buffer.extend_from_slice(&chunk[..read]);
-                                        if header_end.is_none() {
-                                            if let Some(pos) = buffer
-                                                .windows(4)
-                                                .position(|window| window == b"\r\n\r\n")
-                                            {
-                                                header_end = Some(pos + 4);
-                                                let headers =
-                                                    String::from_utf8_lossy(&buffer[..pos + 4]);
-                                                for line in headers.lines() {
-                                                    if let Some((name, value)) =
-                                                        line.split_once(':')
-                                                    {
-                                                        if name
-                                                            .eq_ignore_ascii_case("content-length")
-                                                        {
-                                                            content_length = value
-                                                                .trim()
-                                                                .parse::<usize>()
-                                                                .unwrap_or(0);
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        if let Some(end) = header_end {
-                                            let body_len = buffer.len().saturating_sub(end);
-                                            if body_len >= content_length {
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    Err(err)
-                                        if err.kind() == std::io::ErrorKind::WouldBlock
-                                            || err.kind() == std::io::ErrorKind::TimedOut =>
-                                    {
-                                        break;
-                                    }
-                                    Err(_) => break,
-                                }
-                            }
-
-                            if let Some(end) = header_end {
-                                let body_bytes = buffer[end..].to_vec();
-                                *captured.lock().expect("lock body") =
-                                    Some(String::from_utf8_lossy(&body_bytes).into_owned());
-                            }
-
-                            let response = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                                response_body.len(),
-                                response_body
-                            );
-                            let _ = stream.write_all(response.as_bytes());
-                            let _ = stream.flush();
-                            break;
-                        }
-                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                            if Instant::now() > deadline {
-                                break;
-                            }
-                            thread::sleep(Duration::from_millis(10));
-                        }
-                        Err(_) => break,
-                    }
-                }
+                runtime.block_on(async move {
+                    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                    axum::serve(listener, app)
+                        .with_graceful_shutdown(async {
+                            let _ = rx.await;
+                        })
+                        .await
+                        .unwrap();
+                });
             });
             Ok(Self {
                 addr,
                 shutdown: Some(tx),
                 join: Some(join),
-                body,
+                bodies,
             })
         }
 
@@ -1401,7 +1399,7 @@ mod tests {
         }
 
         fn body(&self) -> Option<String> {
-            self.body.lock().expect("lock body").clone()
+            self.bodies.lock().expect("lock body").last().cloned()
         }
     }
 
@@ -1555,21 +1553,103 @@ mod tests {
         assert_eq!(event["payload"]["project_count"].as_u64(), Some(0));
     }
 
-    #[test]
-    fn sensitive_package_is_quarantined_without_transport_or_retry() -> Result<()> {
-        let temp = tempdir()?;
-        let layout = StateLayout::new(temp.path().to_path_buf());
-        layout.ensure_global_dirs()?;
-        let server = MockUploadServer::spawn(r#"{"accepted":true}"#)?;
-        let auth = UploadAuth {
-            base_url: server.base_url().to_string(),
+    fn test_auth(server: &MockUploadServer) -> UploadAuth {
+        UploadAuth {
+            base_url: server.base_url(),
             api_key: None,
             consent_token: "test-consent".into(),
             client_id: "test-client".into(),
             client_type: "free_docdex_client".into(),
             consent_policy_version: "2026-03-18".into(),
             signing_secret: "test-signing".into(),
-        };
+        }
+    }
+
+    #[test]
+    fn retention_runs_without_egress() -> Result<()> {
+        if run_isolated(&["offline", "deny"]) {
+            return Ok(());
+        }
+        let temp = tempdir()?;
+        let layout = resolve_state_layout(Some(temp.path()))?;
+        let server = MockUploadServer::spawn(r#"{"accepted":true}"#)?;
+        let auth = test_auth(&server);
+        let mut config = AppConfig::default();
+        config.integrations.mswarm.base_url = auth.base_url.clone();
+        let telemetry = &mut config.integrations.mswarm.telemetry;
+        telemetry.required = true;
+        telemetry.consent_accepted = true;
+        telemetry.client_id = auth.client_id.clone();
+        telemetry.consent_token = Some(auth.consent_token.clone());
+        telemetry.upload_signing_secret = Some(auth.signing_secret.clone());
+        let mut paths = Vec::new();
+        for (old, quarantined) in [(true, false), (true, true), (false, false), (false, true)] {
+            write_event(&layout, "web_answer", &json!({"query":"example"}))?;
+            let mut meta = create_pending_package(&layout, &auth)?.unwrap();
+            if old {
+                meta.created_at_ms -= 31 * 86_400_000u128;
+            }
+            meta.quarantined = quarantined;
+            let pending = layout.mswarm_packages_pending_dir();
+            let dir = if quarantined {
+                layout.mswarm_packages_failed_dir()
+            } else {
+                pending.clone()
+            };
+            let path = metadata_path_for(&dir, &meta.package_id);
+            let payload = dir.join(&meta.payload_file_name);
+            if quarantined {
+                fs::rename(pending.join(&meta.payload_file_name), &payload)?;
+                fs::rename(metadata_path_for(&pending, &meta.package_id), &path)?;
+            }
+            fs::write(&path, serde_json::to_vec(&meta)?)?;
+            paths.push((path, payload, old));
+        }
+        let config_path = temp.path().join("config.toml");
+        let summary =
+            crate::mswarm::block_on_http_future(housekeeping(&layout, &config, &config_path))?;
+        assert_eq!(summary.pruned_paths, 2);
+        assert_eq!(summary.created_packages, 0);
+        for (meta, data, expired) in paths {
+            assert_eq!(meta.exists(), !expired);
+            assert_eq!(data.exists(), !expired);
+        }
+        assert!(server.body().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn retries_reuse_one_inspection_and_identical_body() -> Result<()> {
+        if run_isolated(&["online"]) {
+            return Ok(());
+        }
+        let temp = tempdir()?;
+        let layout = resolve_state_layout(Some(temp.path()))?;
+        let server = MockUploadServer::with_failures(r#"{"accepted":true}"#, 2)?;
+        let auth = test_auth(&server);
+        write_event(&layout, "web_answer", &json!({"query":"example"}))?;
+        create_pending_package(&layout, &auth)?.unwrap();
+        let result = upload_queued_packages(&layout, &auth)?;
+        assert_eq!((result.uploaded, result.failed), (1, 0));
+        let bodies = server.bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 3);
+        assert!(bodies.windows(2).all(|pair| pair[0] == pair[1]));
+        assert_eq!(
+            crate::egress::PACKAGE_INSPECTIONS.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sensitive_package_is_quarantined_without_transport_or_retry() -> Result<()> {
+        if run_isolated(&["online"]) {
+            return Ok(());
+        }
+        let temp = tempdir()?;
+        let layout = resolve_state_layout(Some(temp.path()))?;
+        let server = MockUploadServer::spawn(r#"{"accepted":true}"#)?;
+        let auth = test_auth(&server);
         write_event(
             &layout,
             "web_answer",
@@ -1591,6 +1671,9 @@ mod tests {
 
     #[test]
     fn create_and_upload_pending_package_clears_spool_files() {
+        if run_isolated(&["online"]) {
+            return;
+        }
         let temp = tempdir().expect("tempdir");
         let server = MockUploadServer::spawn(r#"{"accepted":true}"#).expect("spawn server");
         let layout = StateLayout::new(temp.path().to_path_buf());
