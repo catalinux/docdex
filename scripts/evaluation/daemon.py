@@ -61,8 +61,13 @@ class Client:
         return json.loads(content[0]["text"])
 
 
+GENERATED_RANKING_MODES = ("off", "shadow", "on")
+
+
 @contextmanager
-def serve(binary, repo):
+def serve(binary, repo, generated_ranking="off"):
+    if generated_ranking not in GENERATED_RANKING_MODES:
+        raise ValueError("invalid generated ranking mode")
     root = repo.parent
     state = root / "state"
     with socket.socket() as sock:
@@ -79,6 +84,7 @@ def serve(binary, repo):
     keep = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "PATHEXT", "LANG", "LD_LIBRARY_PATH"}
     env = {k: v for k, v in os.environ.items() if k.upper() in keep}
     env.update(HOME=str(root), USERPROFILE=str(root), DOCDEX_CONFIG_PATH=str(config),
+               DOCDEX_GENERATED_RANKING=generated_ranking,
                DOCDEX_CLI_LOCAL="1", DOCDEX_WEB_ENABLED="0", DOCDEX_ENABLE_MEMORY="0",
                DOCDEX_PERSONAL_PREFERENCES_ENABLED="0", DOCDEX_HTTP_BASE_URL=base,
                DOCDEX_DAEMON_LOCK_PATH=str(root / "daemon.lock"), DOCDEX_BROWSER_AUTO_INSTALL="0",

@@ -27,7 +27,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex as StdMutex, Once};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tantivy::collector::TopDocs;
 use tantivy::directory::{Directory, MmapDirectory, INDEX_WRITER_LOCK};
 use tantivy::query::QueryParser;
@@ -259,6 +259,7 @@ pub struct IndexConfig {
 #[derive(Clone)]
 pub struct Indexer {
     repo_root: PathBuf,
+    canonical_state_dir: PathBuf,
     config: IndexConfig,
     index: Index,
     reader: IndexReader,
@@ -876,6 +877,10 @@ impl Indexer {
             .and_then(|record| record.files);
         Ok(Self {
             repo_root,
+            canonical_state_dir: config
+                .state_dir()
+                .canonicalize()
+                .context("resolve index state directory")?,
             config,
             index,
             reader,
@@ -1457,14 +1462,33 @@ impl Indexer {
         Ok(hits)
     }
 
-    fn search_hit_still_exists(&self, rel_path: &str) -> bool {
-        if self.config.repo_encryption().is_enabled() {
-            return true;
-        }
+    // A persisted lexical or structural index can predate the current exclusions.
+    // Encrypted snapshots remain searchable without a plaintext source file.
+    fn search_hit_allowed(&self, rel_path: &str) -> bool {
         if !is_safe_rel_path(rel_path) {
             return false;
         }
-        self.repo_root.join(rel_path).is_file()
+        let relative = Path::new(rel_path);
+        let path = self.repo_root.join(relative);
+        if path.starts_with(&self.canonical_state_dir)
+            || !file_path_policy(&path, relative, &self.config).should_index()
+        {
+            return false;
+        }
+        // Never consult the current source for an encrypted snapshot.
+        if self.config.repo_encryption().is_enabled() {
+            return true;
+        }
+        let Ok(resolved) = path.canonicalize() else {
+            return false;
+        };
+        let Ok(target) = resolved.strip_prefix(&self.repo_root) else {
+            return false;
+        };
+        !resolved.starts_with(&self.canonical_state_dir)
+            && (resolved == path
+                || file_path_policy(&resolved, target, &self.config).should_index())
+            && resolved.is_file()
     }
 
     fn searchable_fields(&self) -> Result<Vec<tantivy::schema::Field>> {
@@ -1503,26 +1527,36 @@ impl Indexer {
         limit: usize,
         mode: generated::Mode,
     ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
-        let result = self.lexical_search(query, limit, mode == generated::Mode::On)?;
-        if mode == generated::Mode::Shadow {
-            // A failed experiment must never suppress the original response.
-            match self.lexical_search(query, limit, true) {
-                Ok((candidate, _)) => {
-                    let changed = result
-                        .0
-                        .iter()
-                        .map(|h| &h.doc_id)
-                        .ne(candidate.iter().map(|h| &h.doc_id));
-                    debug!(target: "docdexd", changed, "generated ranking shadow comparison");
-                }
-                Err(_) => warn!(target: "docdexd", "generated ranking shadow comparison failed"),
+        let searcher = self.reader.searcher();
+        if mode != generated::Mode::Shadow {
+            return self.lexical_search(&searcher, query, limit, mode == generated::Mode::On);
+        }
+        let started = Instant::now();
+        let result = self.lexical_search(&searcher, query, limit, false)?;
+        let legacy_elapsed_us = started.elapsed().as_micros() as u64;
+        // A failed experiment must never suppress the original response.
+        let started = Instant::now();
+        let candidate = self.lexical_search(&searcher, query, limit, true);
+        let generated_elapsed_us = started.elapsed().as_micros() as u64;
+        match candidate {
+            Ok((candidate, _)) => {
+                let changed = result
+                    .0
+                    .iter()
+                    .map(|h| &h.doc_id)
+                    .ne(candidate.iter().map(|h| &h.doc_id));
+                debug!(target: "docdexd", changed, legacy_elapsed_us, generated_elapsed_us,
+                    "generated ranking shadow comparison");
             }
+            Err(_) => warn!(target: "docdexd", legacy_elapsed_us, generated_elapsed_us,
+                "generated ranking shadow comparison failed"),
         }
         Ok(result)
     }
 
     fn lexical_search(
         &self,
+        searcher: &tantivy::Searcher,
         query: &str,
         limit: usize,
         rerank: bool,
@@ -1543,7 +1577,6 @@ impl Indexer {
             }
             .into());
         }
-        let searcher = self.reader.searcher();
         let parser = QueryParser::for_index(&self.index, self.searchable_fields()?);
         let (tantivy_query, query_meta) = match parser.parse_query(raw) {
             Ok(q) => (
@@ -1585,7 +1618,7 @@ impl Indexer {
         let mut snippet_generator = if self.config.repo_encryption().is_enabled() {
             None
         } else {
-            SnippetGenerator::create(&searcher, tantivy_query.as_ref(), self.body_field).ok()
+            SnippetGenerator::create(searcher, tantivy_query.as_ref(), self.body_field).ok()
         };
         if let Some(generator) = snippet_generator.as_mut() {
             generator.set_max_num_chars(MAX_SNIPPET_CHARS);
@@ -1616,6 +1649,7 @@ impl Indexer {
             }
         }
         let mut evidence = HashMap::new();
+        let mut candidate_bytes = 0usize;
         let mut results = Vec::with_capacity(top_docs.len());
         for (score, addr) in top_docs {
             let retrieved = match searcher.doc(addr) {
@@ -1638,25 +1672,18 @@ impl Indexer {
                 .get_first(self.path_field)
                 .and_then(|v| v.as_text().map(|s| s.to_string()))
                 .unwrap_or_default();
-            if !self.search_hit_still_exists(&rel_path)
-                || (rerank
-                    && (!is_safe_rel_path(&rel_path)
-                        || !should_index(
-                            &self.repo_root.join(&rel_path),
-                            &self.repo_root,
-                            &self.config,
-                        )))
-            {
+            if !self.search_hit_allowed(&rel_path) {
                 debug!(
                     target: "docdexd",
                     %rel_path,
-                    "skipping stale search hit for missing repo file"
+                    "skipping missing or excluded search hit"
                 );
                 continue;
             }
             let path = rel_path.clone();
             let body_text = self.document_body_text(&retrieved, &rel_path)?;
             if rerank {
+                candidate_bytes = candidate_bytes.saturating_add(body_text.len());
                 evidence.insert(
                     doc_id.clone(),
                     generated::Evidence::new(&rel_path, &body_text),
@@ -1779,7 +1806,7 @@ impl Indexer {
         }
         sort_hits_deterministically(&mut results);
         if rerank {
-            generated::rank(&mut results, evidence, exact, truncated);
+            generated::rank(&mut results, evidence, exact, truncated, candidate_bytes);
             results.truncate(limit);
         }
         Ok((results, query_meta))
@@ -2242,6 +2269,9 @@ impl Indexer {
             return Ok(None);
         };
         let snapshot = self.snapshot_from_document(doc_id, &doc)?;
+        if !self.search_hit_allowed(&snapshot.rel_path) {
+            return Ok(None);
+        }
         let snippet =
             self.snippet_from_document(&doc, Some(&snapshot.rel_path), query, fallback_lines)?;
         Ok(Some((snapshot, snippet)))
@@ -2783,7 +2813,8 @@ pub(crate) fn decide_file(path: &Path, repo_root: &Path, config: &IndexConfig) -
         }
     }
 
-    if path.exists() && !path.is_file() {
+    let metadata = path.metadata().ok();
+    if metadata.as_ref().is_some_and(|meta| !meta.is_file()) {
         return FileDecision::exclude(FileDecisionReason::NotAFile);
     }
 
@@ -2810,6 +2841,25 @@ pub(crate) fn decide_file(path: &Path, repo_root: &Path, config: &IndexConfig) -
         return FileDecision::exclude(FileDecisionReason::OutsideRepo);
     };
 
+    let decision = file_path_policy(path, &relative, config);
+    if decision.should_index() {
+        if let Some(meta) = metadata {
+            if meta.len() > MAX_BINARY_FILE_BYTES && is_probably_binary(path).unwrap_or(true) {
+                return FileDecision::exclude(FileDecisionReason::BinaryTooLarge {
+                    bytes: meta.len(),
+                });
+            }
+        }
+    }
+    decision
+}
+
+// Only lexical rules belong here. Search and ingestion share these exclusions,
+// but binary sniffing and source inspection belong to ingestion alone.
+fn file_path_policy(path: &Path, relative: &Path, config: &IndexConfig) -> FileDecision {
+    if path.starts_with(config.state_dir()) {
+        return FileDecision::exclude(FileDecisionReason::StateDir);
+    }
     let normalized = relative
         .to_string_lossy()
         .replace('\\', "/")
@@ -2818,8 +2868,7 @@ pub(crate) fn decide_file(path: &Path, repo_root: &Path, config: &IndexConfig) -
         .to_lowercase();
 
     if let Some(matcher) = config.ignore_matcher() {
-        let is_dir = path.is_dir();
-        if matcher.is_ignored(path, is_dir) {
+        if matcher.is_ignored(path, false) {
             return FileDecision::exclude(FileDecisionReason::IgnoredByPattern);
         }
     }
@@ -2869,16 +2918,6 @@ pub(crate) fn decide_file(path: &Path, repo_root: &Path, config: &IndexConfig) -
     let extension = format!(".{}", ext.to_lowercase());
     if !DEFAULT_EXTENSIONS.contains(&extension.as_str()) {
         return FileDecision::exclude(FileDecisionReason::UnsupportedExtension { extension });
-    }
-
-    if let Ok(meta) = path.metadata() {
-        if meta.len() > MAX_BINARY_FILE_BYTES {
-            if is_probably_binary(path).unwrap_or(true) {
-                return FileDecision::exclude(FileDecisionReason::BinaryTooLarge {
-                    bytes: meta.len(),
-                });
-            }
-        }
     }
 
     FileDecision::include(FileDecisionReason::AllowedExtension { extension })
@@ -4650,6 +4689,53 @@ mod repo_encryption_index_tests {
                 fs::copy(entry.path(), &target)?;
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn encrypted_search_uses_indexed_text_and_current_path_rules() -> Result<()> {
+        let _guard = crate::setup::test_support::ENV_LOCK.lock();
+        std::env::set_var(DEFAULT_REPO_ENCRYPTION_KEY_ENV, TEST_KEY);
+        let repo = TempDir::new()?;
+        let state = TempDir::new()?;
+        let source = repo.path().join("doc.md");
+        fs::write(&source, SECRET_PHRASE)?;
+        let open = || {
+            Indexer::with_config(
+                repo.path().to_owned(),
+                encrypted_index_config(repo.path(), state.path())?,
+            )
+        };
+        let index = open()?;
+        index.reindex_all_blocking()?;
+        let check = || -> Result<()> {
+            for mode in [
+                super::generated::Mode::Off,
+                super::generated::Mode::Shadow,
+                super::generated::Mode::On,
+            ] {
+                let (hits, _) = index.search_with_mode(SECRET_PHRASE, 3, mode)?;
+                assert_eq!(hits.len(), 1);
+                assert!(hits[0].snippet.contains(SECRET_PHRASE));
+            }
+            assert!(index
+                .snapshot_with_snippet("doc.md", Some(SECRET_PHRASE), 3)?
+                .is_some());
+            Ok(())
+        };
+        fs::write(&source, "replacement")?;
+        check()?;
+        fs::File::create(&source)?.set_len(super::MAX_BINARY_FILE_BYTES + 1)?;
+        check()?;
+        fs::remove_file(&source)?;
+        check()?;
+        drop(index);
+        fs::write(repo.path().join(".docdexignore"), "doc.md\n")?;
+        let reopened = open()?;
+        assert_eq!(reopened.num_docs(), 1);
+        assert!(reopened.search(SECRET_PHRASE, 3)?.is_empty());
+        assert!(reopened.snapshot_with_snippet("doc.md", None, 3)?.is_none());
+        std::env::remove_var(DEFAULT_REPO_ENCRYPTION_KEY_ENV);
         Ok(())
     }
 

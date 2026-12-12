@@ -579,15 +579,66 @@ mod search_result_correctness_tests {
         for path in stale_paths {
             fs::remove_file(path)?;
         }
-        assert!(
-            indexer.search_with_query_meta(query, 1)?.0.is_empty(),
-            "the regression setup requires the stale top document to consume the first page"
-        );
-
+        // The wider generated-ranking window can already recover a live hit.
+        // The public search must succeed whether or not a refill is necessary.
         let (hits, _) =
             search_with_optional_libs(&indexer, None, query, 1, RankingSurface::Search)?;
         assert_eq!(hits.len(), 1);
         assert!(hits[0].rel_path.starts_with("live_"));
+        Ok(())
+    }
+
+    #[test]
+    fn reopened_index_excludes_stored_paths_and_structural_hits() -> anyhow::Result<()> {
+        let repo = TempDir::new()?;
+        let state = TempDir::new()?;
+        let config = || {
+            IndexConfig::with_overrides(
+                repo.path(),
+                Some(state.path().to_owned()),
+                vec![],
+                vec![],
+                true,
+            )
+        };
+        fs::create_dir(repo.path().join("private"))?;
+        fs::write(
+            repo.path().join("private/service.py"),
+            "def privateprobe():\n    pass\n",
+        )?;
+        fs::write(
+            repo.path().join("private/report.json"),
+            r#"{"status":"ok"}"#,
+        )?;
+        fs::write(repo.path().join("public.md"), "publicprobe")?;
+        let report = "private/report.json";
+        {
+            let index = Indexer::with_config(repo.path().to_owned(), config()?)?;
+            index.ensure_indexed_blocking()?;
+            assert!(super::path_hit_for_query(&index, report, 3)?.is_some());
+            assert!(!index.search("privateprobe", 5)?.is_empty());
+        }
+        fs::write(repo.path().join(".docdexignore"), "private/\n")?;
+        let index = Indexer::with_config_read_only(repo.path().to_owned(), config()?)?;
+        // Raw stores supply candidates, not final results. Prove the stale
+        // candidates still exist before testing the public search boundary.
+        assert!(!index.search_symbols("privateprobe", 5, 5)?.is_empty());
+        assert!(!index
+            .search_ast_kinds(&["function_definition".into()], 5)?
+            .is_empty());
+        assert!(super::path_hit_for_query(&index, report, 3)?.is_none());
+        assert!(index
+            .snapshot_with_snippet("private/service.py", None, 3)?
+            .is_none());
+        for query in ["privateprobe", "function", report] {
+            let (hits, _) =
+                search_with_optional_libs(&index, None, query, 5, RankingSurface::Search)?;
+            assert!(
+                hits.iter().all(|hit| !hit.rel_path.starts_with("private/")),
+                "{query}"
+            );
+        }
+        assert_eq!(index.search("publicprobe", 1)?[0].rel_path, "public.md");
         Ok(())
     }
 }

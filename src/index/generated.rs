@@ -96,6 +96,7 @@ pub(super) fn rank(
     mut evidence: HashMap<String, Evidence>,
     query: &str,
     truncated: bool,
+    candidate_bytes: usize,
 ) {
     let top = hits.first().map_or(0.0, |h| h.score);
     let reports = query.split_whitespace().any(|word| {
@@ -165,7 +166,7 @@ pub(super) fn rank(
             }
         }
     }
-    tracing::debug!(target:"docdexd", candidates=hits.len(), duplicates, truncated, "generated ranking");
+    tracing::debug!(target:"docdexd", candidates=hits.len(), candidate_bytes, duplicates, truncated, "generated ranking");
 }
 
 #[cfg(test)]
@@ -193,6 +194,144 @@ mod tests {
         }
         assert_eq!(window(1), 16);
         assert_eq!(window(100), 164);
+    }
+
+    #[test]
+    fn lexical_passes_share_a_pinned_index_across_reload() -> anyhow::Result<()> {
+        let repo = TempDir::new()?;
+        let state = TempDir::new()?;
+        let path = repo.path().join("version.md");
+        std::fs::write(&path, "pinnedneedle")?;
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_owned()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(repo.path().to_owned(), config)?;
+        index.ensure_indexed_blocking()?;
+        let pinned = index.reader.searcher();
+        let (legacy, _) = index.lexical_search(&pinned, "pinnedneedle", 1, false)?;
+        assert_eq!(legacy.len(), 1);
+        std::fs::write(&path, "different text after reload")?;
+        index.ingest_file_blocking(path)?;
+        let (candidate, _) = index.lexical_search(&pinned, "pinnedneedle", 1, true)?;
+        assert_eq!(candidate[0].doc_id, legacy[0].doc_id);
+        assert!(index.search("pinnedneedle", 1)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn stale_first_hit_is_recovered_only_by_the_wider_window() -> anyhow::Result<()> {
+        let repo = TempDir::new()?;
+        let state = TempDir::new()?;
+        let stale = repo.path().join("refillneedle.md");
+        std::fs::write(&stale, "refillneedle ".repeat(24))?;
+        std::fs::write(
+            repo.path().join("live.md"),
+            format!("refillneedle {}", "filler ".repeat(200)),
+        )?;
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_owned()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(repo.path().to_owned(), config)?;
+        index.ensure_indexed_blocking()?;
+        let search = |mode| index.search_with_mode("refillneedle", 1, mode).map(|p| p.0);
+        assert_eq!(search(Mode::Off)?[0].rel_path, "refillneedle.md");
+        std::fs::remove_file(stale)?;
+        assert!(search(Mode::Off)?.is_empty());
+        assert!(search(Mode::Shadow)?.is_empty());
+        assert_eq!(search(Mode::On)?[0].rel_path, "live.md");
+        Ok(())
+    }
+
+    #[test]
+    fn manual_copy_wins_unless_generated_copy_requested() -> anyhow::Result<()> {
+        let repo = TempDir::new()?;
+        let state = TempDir::new()?;
+        for path in ["a.generated.ts", "manual.ts"] {
+            std::fs::write(repo.path().join(path), "export const copyneedle = 0;")?;
+        }
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_owned()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(repo.path().to_owned(), config)?;
+        index.ensure_indexed_blocking()?;
+        let (hits, _) = index.search_with_mode("copyneedle", 2, Mode::On)?;
+        assert_eq!(hits[0].rel_path, "manual.ts");
+        assert!(hits[1]
+            .retrieval_explanation
+            .as_ref()
+            .unwrap()
+            .signals
+            .iter()
+            .any(|s| s == "duplicate_body:x0.25"));
+        let (hits, _) = index.search_with_mode("a.generated.ts", 1, Mode::On)?;
+        assert_eq!(hits[0].rel_path, "a.generated.ts");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "release profiling of large indexed bodies"]
+    fn profile_large_candidate_bodies() -> anyhow::Result<()> {
+        use std::{hint::black_box, time::Instant};
+        let repo = TempDir::new()?;
+        let state = TempDir::new()?;
+        let body = format!(
+            "largeprobe\n{}",
+            "lorem ipsum dolor sit amet\n".repeat(9700)
+        );
+        let count = window(4);
+        for i in 0..count {
+            std::fs::write(repo.path().join(format!("sample{i}.md")), &body)?;
+        }
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_owned()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(repo.path().to_owned(), config)?;
+        index.ensure_indexed_blocking()?;
+        for (name, mode) in [
+            ("off", Mode::Off),
+            ("shadow", Mode::Shadow),
+            ("on", Mode::On),
+        ] {
+            let search = || index.search_with_mode("largeprobe", 4, mode);
+            assert_eq!(search()?.0.len(), 4);
+            let mut timings = Vec::new();
+            for _ in 0..20 {
+                let start = Instant::now();
+                black_box(search()?);
+                timings.push(start.elapsed().as_micros());
+            }
+            timings.sort_unstable();
+            eprintln!(
+                "{name} large bodies p50={}us p95={}us",
+                timings[9], timings[18]
+            );
+        }
+        let start = Instant::now();
+        for _ in 0..20 * count {
+            black_box(Sha256::digest(black_box(body.as_bytes())));
+        }
+        eprintln!(
+            "isolated SHA-256 for {} bytes: {}us mean per window",
+            count * body.len(),
+            start.elapsed().as_micros() / 20
+        );
+        Ok(())
     }
 
     #[test]

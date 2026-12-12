@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from corpus import CASES, case_spec, digest, oracle, restore, snapshot
-from daemon import Client
+from daemon import Client, serve
 from report import check_baseline, paired, quality, rank_summary, ranking, validate, write_report
 from run import ARMS, DeadlineWorker, measure, retrieve, unavailable, worker_loop
 
@@ -37,6 +37,32 @@ def pilot_rows():
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_isolated_daemon_uses_selected_ranking_not_parent_env(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"DOCDEX_GENERATED_RANKING": "on"}):
+            repo = Path(root) / "repo"
+            repo.mkdir()
+            for args, expected in [((), "off"), (("shadow",), "shadow"), (("on",), "on")]:
+                with self.subTest(expected=expected), patch("daemon.socket.socket") as sock, \
+                        patch("daemon.subprocess.run") as index, \
+                        patch("daemon.subprocess.Popen", side_effect=OSError("stop before serve")) as start:
+                    sock.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 1234)
+                    with self.assertRaisesRegex(OSError, "stop before serve"):
+                        with serve("docdexd", repo, *args):
+                            self.fail("unexpected daemon")
+                    for call in (index, start):
+                        self.assertEqual(call.call_args.kwargs["env"]["DOCDEX_GENERATED_RANKING"], expected)
+
+    def test_ranking_mode_is_reported_but_does_not_change_the_protocol(self):
+        rows = pilot_rows()
+        self.assertEqual(quality(rows)["generated_ranking"], "unknown")
+        rows[0]["manifest"]["generated_ranking"] = "off"
+        baseline = quality(rows)
+        for mode in ("shadow", "on"):
+            rows[0]["manifest"]["generated_ranking"] = mode
+            candidate = quality(rows)
+            self.assertEqual(candidate["generated_ranking"], mode)
+            check_baseline(candidate, baseline)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
