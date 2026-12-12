@@ -30,11 +30,15 @@ codificati, fara antete adaugate de transport sau costul TLS.
   data si verifica aceeasi cerere inainte de transport, inclusiv la retry.
   Clientii HTTP acoperiti nu urmaresc automat redirect-uri.
 - Inspectia verifica parametrii decodificati si continutul JSON imbricat.
-  Pentru pachetele de telemetrie verifica si continutul gzip, inclusiv la retry.
+  Pentru telemetrie, `TelemetryUpload` verifica inclusiv continutul gzip la
+  pregatirea cererii. Reincercarile din acelasi ciclu folosesc aceeasi destinatie
+  si acelasi corp imuabil. Politica se reciteste inainte de fiecare transmisie.
+  Un ciclu nou reia inspectia pachetului citit de pe disc.
   Pachetele invalide, sensibile sau mai mari de 64 MiB dupa decomprimare sunt
   marcate cu `quarantined` in metadatele din coada de esecuri. Sunt excluse
   din ciclurile ulterioare de upload si urmeaza retentia existenta de 30 zile.
-  Offline sau refuzul global pastreaza pachetele disponibile pentru reluare.
+  Curatarea locala precede verificarile de consimtamant si de retea. In modul
+  offline sau la refuz global, pachetele neexpirate raman in coada fara upload.
   Antetele de autentificare si credentialele cerute de protocol sunt mascate.
   Detectia bazata pe tipare poate omite secrete necunoscute sau bloca exemple de cod.
 - Ollama prin TCP verifica direct corpul serializat. Pentru Ollama CLI,
@@ -51,4 +55,6 @@ Testele din `src/egress.rs` compara manifestul cu cererea primita de un transpor
 simulat. Verifica zero apeluri la refuz, offline, scop necunoscut, secrete
 sintetice sau pachet invalid. Politicile explicite din aceste teste sunt
 independente de mediul procesului. Testele adaptoarelor folosesc servere locale
-si procese de test separate pentru variabilele de mediu ale Ollama CLI.
+si procese separate pentru configuratia Ollama CLI si telemetrie. Testele
+de telemetrie verifica retentia offline si la refuz global, carantina si
+o singura inspectie pentru trei incercari cu acelasi corp.

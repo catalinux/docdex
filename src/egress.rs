@@ -174,7 +174,13 @@ pub(crate) fn check_ollama_cli(prompt: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) static PACKAGE_INSPECTIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 fn inspect_package(encoded: &str) -> Result<bool> {
+    #[cfg(test)]
+    PACKAGE_INSPECTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     use base64::Engine as _;
     use std::io::Read;
     let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)?;
@@ -323,6 +329,38 @@ fn dispatch<T>(
     let manifest = preview_with_policy(&request, purpose, policy)?;
     manifest.check()?;
     Ok(transport(request))
+}
+
+/// Own the exact buffered request that passed inspection. No caller can replace
+/// the destination, headers or body between attempts, or reuse a grant later.
+pub(crate) struct TelemetryUpload {
+    client: reqwest::Client,
+    request: Request,
+}
+
+impl TelemetryUpload {
+    pub(crate) fn prepare(builder: RequestBuilder) -> Result<Self> {
+        let (client, request) = builder.build_split();
+        let request = request.map_err(|_| EgressError::InvalidDestination)?;
+        let policy = Policy::runtime();
+        policy.check(false, false)?;
+        preview_with_policy(&request, Purpose::Telemetry, policy)?.check()?;
+        Ok(Self { client, request })
+    }
+
+    pub(crate) async fn send(&self) -> Result<Response> {
+        // Telemetry is always external, including when a local proxy is used.
+        let request = self
+            .request
+            .try_clone()
+            .ok_or(EgressError::InvalidPayload)?;
+        Policy::runtime().check(false, false)?;
+        Ok(self
+            .client
+            .execute(request)
+            .await
+            .map_err(reqwest::Error::without_url)?)
+    }
 }
 
 pub(crate) trait CheckedRequest {
