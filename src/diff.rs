@@ -137,18 +137,29 @@ pub fn resolve_diff_request_from_options(
     )
 }
 
+/// Returns tracked impact roots, including both names of a rename. Ranges
+/// refer to the new version only. Git excludes untracked files without intent-to-add.
 pub fn collect_git_diff(repo_root: &Path, request: &DiffRequest) -> Result<Vec<DiffFileChange>> {
     let output = run_git_diff(repo_root, request)?;
-    Ok(parse_diff_output(&output))
+    parse_diff_output(&output)
 }
 
 fn run_git_diff(repo_root: &Path, request: &DiffRequest) -> Result<String> {
     let mut cmd = Command::new("git");
     cmd.current_dir(repo_root);
-    cmd.arg("diff");
+    cmd.args(["-c", "core.quotePath=false", "diff"]);
+    cmd.args([
+        "--raw",
+        "-z",
+        "--patch",
+        "--find-renames",
+        "--dst-prefix=b/",
+        "--src-prefix=a/",
+    ]);
     cmd.arg("--no-color");
     cmd.arg("--no-ext-diff");
     cmd.arg("--unified=0");
+    cmd.arg("--inter-hunk-context=0");
     match &request.scope {
         DiffScope::WorkingTree => {}
         DiffScope::Staged => {
@@ -203,52 +214,68 @@ fn normalize_rel_path(path: &Path) -> Result<String> {
         .ok_or_else(|| anyhow!("diff path must be repo-relative without parent components"))
 }
 
-fn parse_diff_output(output: &str) -> Vec<DiffFileChange> {
+fn parse_diff_output(output: &str) -> Result<Vec<DiffFileChange>> {
+    if output.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Raw records include empty and binary files, even when no patch markers exist.
+    let (raw, patch) = output
+        .split_once("\0\0")
+        .context("missing Git patch separator")?;
     let mut files: BTreeMap<String, Vec<DiffLineRange>> = BTreeMap::new();
-    let mut current_file: Option<String> = None;
-
-    for line in output.lines() {
-        if let Some(path) = parse_file_marker(line) {
-            current_file = Some(path.clone());
-            files.entry(path).or_default();
-            continue;
+    let mut fields = raw.split('\0');
+    while let Some(header) = fields.next() {
+        let status = header
+            .split_whitespace()
+            .next_back()
+            .context("missing Git status")?;
+        let path = fields.next().context("missing Git path")?;
+        if status.starts_with(['R', 'C']) {
+            if status.starts_with('R') {
+                files.entry(path.to_owned()).or_default();
+            }
+            let destination = fields.next().context("missing Git destination")?;
+            files.entry(destination.to_owned()).or_default();
+        } else {
+            files.entry(path.to_owned()).or_default();
         }
-        if let Some(range) = parse_hunk_range(line) {
-            if let Some(path) = current_file.as_ref() {
-                files.entry(path.clone()).or_default().push(range);
+    }
+
+    // Match by destination, not section order (a type change can have two patches).
+    let mut in_header = false;
+    let mut current = None;
+    for line in patch.lines() {
+        if line.starts_with("diff ") {
+            in_header = line.starts_with("diff --git ");
+            current = None;
+        } else if in_header && line.starts_with("+++ ") {
+            in_header = false;
+            if let Some(path) = parse_file_marker(line) {
+                current = files.get_mut(&path);
+            }
+        } else if let Some(range) = parse_hunk_range(line) {
+            in_header = false;
+            if let Some(ranges) = current.as_deref_mut() {
+                ranges.push(range);
             }
         }
     }
 
-    files
+    Ok(files
         .into_iter()
         .map(|(path, ranges)| DiffFileChange {
             path,
             ranges: merge_ranges(ranges),
         })
-        .collect()
+        .collect())
 }
 
 fn parse_file_marker(line: &str) -> Option<String> {
-    if !line.starts_with("+++ ") {
-        return None;
-    }
-    let raw = line.trim_start_matches("+++ ").trim();
-    if raw == "/dev/null" {
-        return None;
-    }
-    let raw = raw.strip_prefix("b/").unwrap_or(raw);
-    let raw = raw.strip_prefix("a/").unwrap_or(raw);
-    let cleaned = unquote_path(raw);
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned)
-    }
+    let raw = line.strip_prefix("+++ ")?.trim_end_matches('\t');
+    unquote_path(raw).strip_prefix("b/").map(str::to_owned)
 }
 
-fn unquote_path(raw: &str) -> String {
-    let trimmed = raw.trim();
+fn unquote_path(trimmed: &str) -> String {
     if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
         let inner = &trimmed[1..trimmed.len() - 1];
         let mut out = String::with_capacity(inner.len());
@@ -262,6 +289,18 @@ fn unquote_path(raw: &str) -> String {
                         't' => out.push('\t'),
                         'n' => out.push('\n'),
                         'r' => out.push('\r'),
+                        'a' => out.push('\x07'),
+                        'b' => out.push('\x08'),
+                        'v' => out.push('\x0b'),
+                        'f' => out.push('\x0c'),
+                        '0'..='1' => {
+                            let octal: String = std::iter::once(next)
+                                .chain(chars.by_ref().take(2))
+                                .collect();
+                            if let Ok(byte) = u8::from_str_radix(&octal, 8) {
+                                out.push(char::from(byte));
+                            }
+                        }
                         _ => out.push(next),
                     }
                 } else {
