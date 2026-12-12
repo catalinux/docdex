@@ -1,0 +1,32 @@
+{
+  "binary_sha256": "e99e6f2cb3621cddaf827a20b6ec889cfbd4e65f04a73aa6726511e124835406",
+  "build": {
+    "build_id": "55ccd68b-f1f2-415d-a52c-ed8cc0fe22a8",
+    "git_commit": "8233ba4316ead7f8380ffd892baaf528903781db",
+    "version": "0.2.103"
+  },
+  "config": {
+    "base": "08b2d7b8e8057a2ee8e968e3bdf4487d891beb3788dd3022065f2cc3bad24fec",
+    "budget": 2000,
+    "corpus": "69ca547e652a42d0a826ae5bf66bb9237cb9ea2b7a58f276fd0eaf874f894495",
+    "evaluation_protocol_hash": "d7543b17beb6c9cd5720b5302e032d80e34d690d8aa7f40cd6ab3ac00fd275bc",
+    "model": "literal-edit-simulator-v1",
+    "query_mode": "hint",
+    "schema": 2,
+    "timeout_s": 10
+  },
+  "scores": {
+    "A3/cold": {
+      "ndcg": 0.8882466266492335,
+      "recall": 0.9545454545454546,
+      "rr": 0.8636363636363636,
+      "success": 0.9166666666666666
+    },
+    "A3/warm": {
+      "ndcg": 0.8882466266492335,
+      "recall": 0.9545454545454546,
+      "rr": 0.8636363636363636,
+      "success": 0.9166666666666666
+    }
+  }
+}

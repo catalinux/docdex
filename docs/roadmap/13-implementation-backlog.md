@@ -1,6 +1,6 @@
 # 13 · Backlog de implementare
 
-Toate taskurile sunt propuse si neincepute. ID-urile sunt stabile. Se lucreaza in ordinea dependintelor din coloana Dupa, inclusiv T47 din etapa 0. Caile Rust sunt relative la src. Componentele noi sunt propuneri. Zilele includ cod, teste, review si documentatie pentru un inginer familiarizat cu proiectul. Sunt estimari de planificare, fara asteptare externa, etichetare masiva sau remedierea rezultatelor negative.
+T01–T03 au un [pilot offline implementat si masurat](03-pilot-baseline.md). Validarea in CI si comparatia cu agenti reali raman separate. Celelalte taskuri sunt propuse. ID-urile sunt stabile. Se lucreaza in ordinea dependintelor din coloana Dupa, inclusiv T47 din etapa 0. Caile Rust sunt relative la src. Componentele noi sunt propuneri. Zilele includ cod, teste, review si documentatie pentru un inginer familiarizat cu proiectul. Sunt estimari de planificare, fara asteptare externa, etichetare masiva sau remedierea rezultatelor negative.
 
 P0 acopera etapele 0 si 1. P1 acopera etapele 2–5. T43–T46 sunt obligatorii pentru lansare. T24–T25 si T40–T42 se activeaza doar pentru suportul declarat. Un experiment poate fi inchis cu rezultat negativ si fallback documentat. T48–T52 sunt P2 si nu blocheaza 1.0.
 
