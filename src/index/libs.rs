@@ -151,6 +151,10 @@ pub struct LibsIndexer {
 }
 
 impl LibsIndexer {
+    pub(crate) fn state_dir(&self) -> &Path {
+        &self.libs_state_dir
+    }
+
     pub fn open_or_create(libs_state_dir: PathBuf) -> Result<Self> {
         crate::index::ensure_state_dir_secure(&libs_state_dir)?;
         let (schema, fields) = build_schema();

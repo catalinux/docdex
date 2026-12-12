@@ -1,7 +1,9 @@
+use crate::error::AppError;
 use crate::index::Indexer;
 use crate::memory::repo_state_root_from_state_dir;
 use crate::metrics;
 use crate::profiles::{PreferenceCategory, ProfileManager};
+use crate::repo_manager::scoped::RepoScope;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -72,34 +74,69 @@ pub fn build_project_map(
 }
 
 pub fn load_cached_project_map(state_dir: &Path, agent_id: &str) -> Option<ProjectMap> {
-    let path = project_map_path(state_dir, agent_id);
+    load_project_map_for_scope(state_dir, agent_id, None)
+        .ok()
+        .flatten()
+}
+
+pub(crate) fn load_project_map_for_scope(
+    state_dir: &Path,
+    agent_id: &str,
+    scope: Option<&RepoScope<'_>>,
+) -> Result<Option<ProjectMap>, AppError> {
+    let path = cache_path(state_dir, agent_id, scope)?;
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(_) => {
             metrics::global().inc_project_map_cache_miss();
-            return None;
+            return Ok(None);
         }
     };
-    match serde_json::from_str(&raw) {
-        Ok(map) => {
+    match serde_json::from_str::<ProjectMap>(&raw) {
+        Ok(map) if map.agent_id == agent_id => {
             metrics::global().inc_project_map_cache_hit();
-            Some(map)
+            Ok(Some(map))
         }
-        Err(_) => {
+        _ => {
             metrics::global().inc_project_map_cache_miss();
-            None
+            Ok(None)
         }
     }
 }
 
 pub fn write_project_map_cache(state_dir: &Path, map: &ProjectMap) -> Result<()> {
-    let path = project_map_path(state_dir, &map.agent_id);
+    write_project_map_for_scope(state_dir, map, None)
+}
+
+pub(crate) fn write_project_map_for_scope(
+    state_dir: &Path,
+    map: &ProjectMap,
+    scope: Option<&RepoScope<'_>>,
+) -> Result<()> {
+    let path = cache_path(state_dir, &map.agent_id, scope)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let payload = serde_json::to_string_pretty(map)?;
     fs::write(path, payload)?;
     Ok(())
+}
+
+fn cache_path(
+    state_dir: &Path,
+    agent_id: &str,
+    scope: Option<&RepoScope<'_>>,
+) -> Result<PathBuf, AppError> {
+    Ok(match scope {
+        Some(scope) => repo_state_root_from_state_dir(state_dir)
+            .join(MAP_DIR_NAME)
+            .join("scoped")
+            .join(format!(
+                "{}.json",
+                scope.cache_key("project_map", agent_id)?
+            )),
+        None => project_map_path(state_dir, agent_id),
+    })
 }
 
 pub fn project_map_path(state_dir: &Path, agent_id: &str) -> PathBuf {

@@ -12,6 +12,188 @@ use crate::personal_preferences::{
 use crate::profiles::{PreferenceCategory, ProfileContextItem, ProfileContextPruneTrace};
 use serde_json::json;
 
+// Each fixture owns unique environment keys, so parallel tests never share credentials.
+struct ChatTestKeys([String; 3]);
+
+impl Drop for ChatTestKeys {
+    fn drop(&mut self) {
+        for key in &self.0 {
+            std::env::remove_var(key);
+        }
+    }
+}
+
+struct EncryptedChat {
+    state: AppState,
+    ids: [String; 2],
+    headers: [HeaderMap; 2],
+    _temp: tempfile::TempDir,
+    _keys: ChatTestKeys,
+}
+
+fn encrypted_chat() -> Result<EncryptedChat, Box<dyn std::error::Error>> {
+    use crate::auth::{AuthConfig, AuthRuntime, RepoAccessBinding};
+    use crate::repo_encryption::{RepoEncryptionConfig, RepoEncryptionMode};
+
+    let keys = ChatTestKeys(std::array::from_fn(|_| {
+        format!("DOCDEX_TEST_{}", Uuid::new_v4().simple())
+    }));
+    std::env::set_var(&keys.0[0], "0123456789abcdef0123456789abcdef");
+    let encryption = RepoEncryptionConfig {
+        encryption_mode: RepoEncryptionMode::ApplicationManagedEncryption,
+        key_env: Some(keys.0[0].clone()),
+        ..Default::default()
+    };
+    let (mut state, repos, temp) =
+        super::super::telemetry::tests::build_test_state_with_encryption(2, encryption)?;
+    let ids = [repos[0].0.clone(), repos[1].0.clone()];
+    let mut config = AuthConfig::default();
+    config.static_token.enabled = true;
+    config.static_token.encrypted_repo_data_access = true;
+    config.static_token.token_env = keys.0[1].clone();
+    config.service_token.enabled = true;
+    config.service_token.encrypted_repo_data_access = true;
+    config.service_token.token_env = keys.0[2].clone();
+    let mut headers = [HeaderMap::new(), HeaderMap::new()];
+    state.auth = AuthRuntime::new_for_tests(config, temp.path());
+    for (i, (issuer, principal)) in [
+        ("docdex_static_token", "static_token"),
+        ("docdex_service_token", "service"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let token = Uuid::new_v4().to_string();
+        std::env::set_var(&keys.0[i + 1], &token);
+        headers[i].insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {token}"))?,
+        );
+        state
+            .auth
+            .access_store()
+            .upsert_binding(RepoAccessBinding {
+                id: format!("binding-{i}"),
+                repo_id: ids[i].clone(),
+                issuer: issuer.into(),
+                principal_type: "principal".into(),
+                principal_id: principal.into(),
+                credential_id: None,
+                required_scopes: vec![],
+                allowed_operations: vec!["chat_context".into()],
+                status: "active".into(),
+                expires_at_ms: None,
+                metadata_json: json!({}),
+            })?;
+    }
+    Ok(EncryptedChat {
+        state,
+        ids,
+        headers,
+        _temp: temp,
+        _keys: keys,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn encrypted_chat_isolates_identical_paths_and_principals(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use http_body_util::BodyExt;
+    let fixture = encrypted_chat()?;
+    let markers = ["orchardalpha", "orchardbeta"];
+    for (i, id) in fixture.ids.iter().enumerate() {
+        let repo = resolve_repo_context(&fixture.state, &fixture.headers[i], Some(id), None, false)
+            .map_err(|err| err.message)?;
+        std::fs::write(
+            repo.indexer.repo_root().join("README.md"),
+            format!("# orchard {}\n\norchard {}\n", markers[i], markers[i]),
+        )?;
+        repo.indexer.reindex_all().await?;
+    }
+    for (i, headers) in fixture.headers.iter().enumerate() {
+        for (j, id) in fixture.ids.iter().enumerate() {
+            let response = chat_completions_handler(
+                State(fixture.state.clone()),
+                headers.clone(),
+                Query(RepoIdQuery {
+                    repo_id: Some(id.clone()),
+                }),
+                Json(serde_json::from_value(json!({
+                    "messages": [{"role":"user","content":"orchard"}],
+                    "stream": i == 1,
+                    "docdex": {"compress_results": true, "max_web_results": 0}
+                }))?),
+            )
+            .await;
+            let status = response.status();
+            let body =
+                String::from_utf8(response.into_body().collect().await?.to_bytes().to_vec())?;
+            if i == j {
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert!(body.contains("README.md"), "{body}");
+                assert!(body.contains(markers[i]), "{body}");
+                assert!(!body.contains(markers[1 - i]));
+            } else {
+                assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+                assert!(!body.contains("README.md") && !body.contains("orchard"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn revocation_blocks_capture_and_delivery_for_json_and_stream(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use http_body_util::BodyExt;
+    let response = ChatCompletionResponse {
+        id: "answer".into(),
+        object: "chat.completion",
+        created: 0,
+        model: "test".into(),
+        choices: vec![ChatChoice {
+            index: 0,
+            message: ChatMessageResponse {
+                role: "assistant",
+                content: "private-answer".into(),
+            },
+            finish_reason: "stop",
+        }],
+        usage: Usage {
+            prompt_tokens: 1,
+            completion_tokens: 1,
+            total_tokens: 2,
+        },
+        reasoning_trace: None,
+    };
+    for stream in [false, true] {
+        for before_capture in [true, false] {
+            let fixture = encrypted_chat()?;
+            let auth = &fixture.state.auth;
+            let id = &fixture.ids[0];
+            let scope =
+                RepoScope::authorize(auth, &fixture.headers[0], id, RepoOperation::ChatContext)
+                    .await?;
+            let revoke = || auth.access_store().delete_bindings_for_repo(id).unwrap();
+            if before_capture {
+                revoke();
+            }
+            let mut captured = false;
+            let denied = deliver_chat_response(Some(&scope), &response, stream, async {
+                captured = true;
+                tokio::task::yield_now().await;
+                revoke();
+            })
+            .await;
+            assert_eq!(captured, !before_capture);
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+            let body = String::from_utf8(denied.into_body().collect().await?.to_bytes().to_vec())?;
+            assert!(!body.contains("private-answer") && !body.contains(id));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn diff_context_ordering_and_budgeting() {
     let hits = vec![Hit {
