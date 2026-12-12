@@ -306,10 +306,7 @@ async fn compact_search_preserves_evidence_and_default_compatibility(
     Ok(())
 }
 
-#[tokio::test]
-async fn same_repo_sessions_isolate_auth_and_agent_context(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let temp = TempDir::new()?;
+fn authenticated_test_service(temp: &TempDir) -> Result<McpService> {
     let repo_root = temp.path().join("repo");
     let state_root = temp.path().join("state");
     fs::create_dir_all(&repo_root)?;
@@ -352,6 +349,98 @@ async fn same_repo_sessions_isolate_auth_and_agent_context(
         Arc::new(DelegationMetrics::default()),
     )?;
     drop(config_guard);
+    Ok(service)
+}
+
+#[tokio::test]
+async fn serialized_tools_match_policy_with_and_without_client_capabilities() -> Result<()> {
+    use crate::mcp_tool_policy::{operation_for_tool, MCP_TOOL_POLICIES};
+
+    let temp = TempDir::new()?;
+    let service = authenticated_test_service(&temp)?;
+    let expected: HashSet<_> = MCP_TOOL_POLICIES.iter().map(|(name, _)| *name).collect();
+    for (session, params) in [
+        ("default", json!({"auth_token": "secret-token"})),
+        (
+            "legacy",
+            json!({
+                "auth_token": "secret-token",
+                "protocolVersion": "2025-03-26",
+                "capabilities": {}
+            }),
+        ),
+        (
+            "elicitation",
+            json!({"auth_token": "secret-token", "capabilities": {"elicitation": {}}}),
+        ),
+    ] {
+        let initialized = service
+            .handle_json_for_session(
+                session,
+                json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params
+                }),
+            )
+            .await?
+            .expect("initialize response");
+        if let Some(version) = params.get("protocolVersion") {
+            assert_eq!(
+                initialized.pointer("/result/protocolVersion"),
+                Some(version)
+            );
+        }
+        let capabilities = initialized
+            .pointer("/result/capabilities")
+            .expect("server capabilities");
+        assert_eq!(
+            capabilities.get("elicitation"),
+            params.pointer("/capabilities/elicitation")
+        );
+
+        let response = service
+            .handle_json_for_session(
+                session,
+                json!({
+                    "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}
+                }),
+            )
+            .await?
+            .expect("tools/list response");
+        let tools = response
+            .pointer("/result/tools")
+            .and_then(Value::as_array)
+            .expect("tools array");
+        let mut advertised = HashSet::new();
+        for tool in tools {
+            let name = tool["name"].as_str().expect("tool name");
+            assert!(advertised.insert(name), "{session}: duplicate tool {name}");
+            assert!(
+                operation_for_tool(name).is_some(),
+                "{session}: missing policy for {name}"
+            );
+        }
+        assert_eq!(advertised, expected, "{session}: catalog and policy differ");
+        if session == "legacy" {
+            // Frozen at c051d0a, independent of changes to the current policy and catalog.
+            let baseline: HashSet<_> = include_str!("legacy_tools_2025_03_26.txt")
+                .lines()
+                .collect();
+            assert_eq!(baseline.len(), 107, "incomplete legacy catalog snapshot");
+            assert!(
+                baseline.is_subset(&advertised),
+                "missing legacy tools: {:?}",
+                baseline.difference(&advertised).collect::<Vec<_>>()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn same_repo_sessions_isolate_auth_and_agent_context(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let temp = TempDir::new()?;
+    let service = authenticated_test_service(&temp)?;
 
     let valid_init = json!({
         "jsonrpc": "2.0",
