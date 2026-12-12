@@ -7,6 +7,7 @@ use crate::error::{
     ERR_SCOPE_DENIED,
 };
 use crate::http_api::{app_error_response, json_error};
+use crate::mcp_proxy::SessionExpired;
 use crate::search::AppState;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -108,6 +109,13 @@ pub async fn mcp_request_handler(
         Err(message) => {
             return json_error(StatusCode::BAD_REQUEST, ERR_INVALID_ARGUMENT, message);
         }
+    };
+    let _lease = match session_id.as_deref() {
+        Some(id) => match router.begin_http_request(id).await {
+            Some(lease) => Some(lease),
+            None => return unknown_or_expired_mcp_session_response(),
+        },
+        None => None,
     };
     match payload {
         Value::Array(batch) => {
@@ -229,6 +237,9 @@ pub async fn mcp_message_handler(
         );
     };
     let method = extract_method(&payload).map(str::to_string);
+    let Some(_lease) = router.begin_http_request(&session_id).await else {
+        return unknown_or_expired_mcp_session_response();
+    };
     let notification = is_notification(&payload, method.as_deref());
     if method.as_deref() == Some("initialize") {
         normalize_initialize_payload(&mut payload);
@@ -260,11 +271,7 @@ pub async fn mcp_message_handler(
             );
         }
         if let Err(err) = router.bind_session(&session_id, &repo_root).await {
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ERR_INTERNAL_ERROR,
-                format!("mcp proxy failed: {err}"),
-            );
+            return mcp_proxy_failure_response(err);
         }
     } else {
         let Some(bound_root) = router.session_repo_root(&session_id).await else {
@@ -307,6 +314,7 @@ pub async fn mcp_message_handler(
         };
         return match result {
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(err) if err.is::<SessionExpired>() => unknown_or_expired_mcp_session_response(),
             Err(err) => json_error(
                 StatusCode::BAD_REQUEST,
                 ERR_INVALID_ARGUMENT,
@@ -321,6 +329,9 @@ pub async fn mcp_message_handler(
 }
 
 fn mcp_proxy_failure_response(err: anyhow::Error) -> Response {
+    if err.is::<SessionExpired>() {
+        return unknown_or_expired_mcp_session_response();
+    }
     if let Some(app_error) = err.downcast_ref::<AppError>() {
         return app_error_response(app_error);
     }
@@ -691,11 +702,7 @@ async fn handle_mcp_single(
                     .await
                     .map_err(|err| app_error_response(&err))?;
                 if let Err(err) = router.bind_session(session_id, &repo_root).await {
-                    return Err(json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        ERR_INTERNAL_ERROR,
-                        format!("mcp proxy failed: {err}"),
-                    ));
+                    return Err(mcp_proxy_failure_response(err));
                 }
                 if let Some(mut pending_initialize) =
                     router.take_pending_initialize(session_id).await
@@ -738,6 +745,9 @@ async fn handle_mcp_single(
                     response: None,
                     issued_session_id: None,
                 }),
+                Err(err) if err.is::<SessionExpired>() => {
+                    Err(unknown_or_expired_mcp_session_response())
+                }
                 Err(err) => Err(json_error(
                     StatusCode::BAD_REQUEST,
                     ERR_INVALID_ARGUMENT,
@@ -1320,6 +1330,74 @@ mod tests {
         assert_eq!(router.session_count_for_tests().await, 0);
         let repeated = mcp_delete_handler(State(state), headers).await;
         assert_eq!(repeated.status(), StatusCode::NOT_FOUND);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mcp_session_recovery() -> Result<(), Box<dyn std::error::Error>> {
+        let (state, _temp) = build_test_state_with_mcp_auth(Some("recovery-test")).await?;
+        let router = state.mcp_router.as_ref().unwrap();
+        router.set_max_sessions_for_tests(1);
+        let post = |headers, payload| {
+            Box::pin(mcp_request_handler(
+                State(state.clone()),
+                headers,
+                Json(payload),
+            ))
+        };
+        let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"auth_token":"recovery-test"}});
+        let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"docdex_stats","arguments":{}}});
+        let mut previous = None;
+        for (layer, stale_payload) in [
+            ("child", call.clone()),
+            ("router", call.clone()),
+            ("backend", call.clone()),
+            (
+                "child",
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            ),
+            (
+                "child",
+                json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}),
+            ),
+        ] {
+            let init = post(HeaderMap::new(), initialize.clone()).await;
+            assert_eq!(init.status(), StatusCode::OK);
+            let id = init.headers()[MCP_SESSION_HEADER].clone();
+            assert_ne!(previous.as_ref(), Some(&id));
+            let mut headers = HeaderMap::new();
+            headers.insert(MCP_SESSION_HEADER, id.clone());
+            let response = post(headers.clone(), call.clone()).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: Value = serde_json::from_slice(
+                &axum::body::to_bytes(response.into_body(), usize::MAX).await?,
+            )?;
+            assert!(
+                body["result"].is_object() && body["result"]["isError"] != true,
+                "{body}"
+            );
+            router.expire_for_tests(id.to_str()?, layer).await;
+            for _ in 0..2 {
+                let stale = post(headers.clone(), stale_payload.clone()).await;
+                assert_eq!(stale.status(), StatusCode::NOT_FOUND, "{layer}");
+                assert_eq!(router.session_count_for_tests().await, 0);
+            }
+            let mut invalid = initialize.clone();
+            invalid["params"]["auth_token"] = json!("invalid");
+            let denied = post(HeaderMap::new(), invalid).await;
+            assert!(!denied.headers().contains_key(MCP_SESSION_HEADER));
+            let body: Value =
+                serde_json::from_slice(&denied.into_body().collect().await?.to_bytes())?;
+            assert_eq!(body["error"]["data"]["code"], "unauthorized");
+            assert_eq!(router.session_count_for_tests().await, 0);
+            previous = Some(id);
+        }
+        assert_eq!(
+            mcp_proxy_failure_response(anyhow::anyhow!("unknown or expired mcp proxy session"))
+                .status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
         Ok(())
     }
 

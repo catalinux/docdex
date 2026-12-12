@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed MCP session recovery after idle expiry or backend loss. Stale sessions return HTTP 404 so clients can initialize again. Cleanup preserves queued and running requests, and Docdex does not replay tool calls.
+
 ## 0.2.103
 - Ship query-aware SearXNG categories and endpoint overrides with security updates for SQLite, HTML sanitization, cookies, QUIC and URL parsing.
 

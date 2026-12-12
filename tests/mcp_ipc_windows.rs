@@ -108,7 +108,7 @@ mod windows_tests {
         payload: &Value,
     ) -> Result<(StatusCode, Value), Box<dyn Error>> {
         let body = serde_json::to_vec(payload)?;
-        let stream = ClientOptions::new().open(pipe_name).await?;
+        let stream = ClientOptions::new().open(pipe_name)?;
         let io = TokioIo::new(stream);
         let (mut sender, conn) = http1::handshake(io).await?;
         tokio::spawn(async move {

@@ -1,7 +1,7 @@
-use crate::mcp_proxy::McpProxy;
+use crate::mcp_proxy::{McpProxy, ProxyShutdown, SessionExpired};
 use anyhow::{anyhow, Result};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -75,6 +75,7 @@ pub(crate) struct McpProxyConfig {
 }
 
 struct RouterSession {
+    activity: Arc<()>,
     sender: Option<mpsc::Sender<Value>>,
     last_active: Instant,
     binding: Option<SessionBinding>,
@@ -85,6 +86,7 @@ struct RouterSession {
 
 #[derive(Clone)]
 struct SessionBinding {
+    _owner: Arc<()>,
     repo_root: PathBuf,
     child: Arc<McpProxy>,
     child_session_id: String,
@@ -118,6 +120,7 @@ impl McpProxyRouter {
         sessions.insert(
             session_id.clone(),
             RouterSession {
+                activity: Arc::new(()),
                 sender: Some(tx),
                 last_active: Instant::now(),
                 binding: None,
@@ -138,6 +141,7 @@ impl McpProxyRouter {
         sessions.insert(
             session_id.clone(),
             RouterSession {
+                activity: Arc::new(()),
                 sender: None,
                 last_active: Instant::now(),
                 binding: None,
@@ -153,18 +157,14 @@ impl McpProxyRouter {
         let repo_root = normalize_repo_root(repo_root);
         let bind_lock = {
             let mut sessions = self.sessions.write().await;
-            let entry = sessions
-                .get_mut(session_id)
-                .ok_or_else(|| anyhow!("unknown mcp session"))?;
+            let entry = sessions.get_mut(session_id).ok_or(SessionExpired)?;
             entry.last_active = Instant::now();
             entry.bind_lock.clone()
         };
         let _bind_guard = bind_lock.lock().await;
         let existing_binding = {
             let mut sessions = self.sessions.write().await;
-            let entry = sessions
-                .get_mut(session_id)
-                .ok_or_else(|| anyhow!("unknown mcp session"))?;
+            let entry = sessions.get_mut(session_id).ok_or(SessionExpired)?;
             entry.last_active = Instant::now();
             entry.binding.clone()
         };
@@ -174,33 +174,36 @@ impl McpProxyRouter {
                     "mcp session is already bound to a different repository; create a new session"
                 ));
             }
-            if binding.repo_root == repo_root && binding.child.is_alive().await {
-                return Ok(());
-            }
+            drop(_bind_guard);
+            return self.touch_bound_session(session_id).await;
         }
         let child = self.ensure_child(&repo_root).await?;
-        let (child_session_id, rx) = child.create_session().await;
+        // Cancellation before publication must leave this child reclaimable
+        // even if the same router session successfully binds on a later attempt.
+        let owner = Arc::new(());
+        let (child_session_id, rx) = child.create_owned_session(Arc::downgrade(&owner)).await;
         let committed = {
             let mut sessions = self.sessions.write().await;
             if let Some(entry) = sessions.get_mut(session_id) {
                 entry.next_binding_generation =
                     entry.next_binding_generation.checked_add(1).unwrap_or(1);
                 let binding = SessionBinding {
+                    _owner: owner,
                     repo_root: repo_root.clone(),
                     child: child.clone(),
                     child_session_id: child_session_id.clone(),
                     generation: entry.next_binding_generation,
                 };
-                let previous = entry.binding.replace(binding.clone());
+                entry.binding = Some(binding.clone());
                 entry.last_active = Instant::now();
-                Some((entry.sender.clone(), binding, previous))
+                Some((entry.sender.clone(), binding))
             } else {
                 None
             }
         };
-        let Some((sender, binding, previous_binding)) = committed else {
+        let Some((sender, binding)) = committed else {
             child.remove_session(&child_session_id).await;
-            return Err(anyhow!("unknown mcp session"));
+            return Err(SessionExpired.into());
         };
         if let Some(sender) = sender {
             let router = Arc::clone(self);
@@ -220,23 +223,16 @@ impl McpProxyRouter {
                         )
                         .await;
                 }
+                // A slow consumer can also be evicted by the child itself.
+                router.remove_session(&session_id).await;
             });
-        }
-        if let Some(previous) = previous_binding {
-            previous
-                .child
-                .remove_session(&previous.child_session_id)
-                .await;
-            self.evict_child(&previous.repo_root, false).await;
         }
         Ok(())
     }
 
     pub async fn set_pending_initialize(&self, session_id: &str, payload: Value) -> Result<()> {
         let mut sessions = self.sessions.write().await;
-        let entry = sessions
-            .get_mut(session_id)
-            .ok_or_else(|| anyhow!("unknown mcp session"))?;
+        let entry = sessions.get_mut(session_id).ok_or(SessionExpired)?;
         entry.last_active = Instant::now();
         entry.pending_initialize = Some(payload);
         Ok(())
@@ -253,8 +249,62 @@ impl McpProxyRouter {
         self.sessions.read().await.contains_key(session_id)
     }
 
+    // Cover authorization, deferred binding and unbound global calls before
+    // the proxy has a request to track. Dropping the future releases the lease.
+    pub(crate) async fn begin_http_request(&self, id: &str) -> Option<Arc<()>> {
+        let mut sessions = self.sessions.write().await;
+        let entry = sessions.get_mut(id)?;
+        entry.last_active = Instant::now();
+        Some(entry.activity.clone())
+    }
+
     pub(crate) fn bootstrap_repo_root(&self) -> PathBuf {
         self.config.repo.repo_root()
+    }
+
+    async fn active_binding(&self, id: &str) -> Result<SessionBinding> {
+        let binding = {
+            let mut sessions = self.sessions.write().await;
+            let entry = sessions.get_mut(id).ok_or(SessionExpired)?;
+            entry.last_active = Instant::now();
+            entry
+                .binding
+                .clone()
+                .ok_or_else(|| anyhow!("mcp session not initialized"))?
+        };
+        if !binding.child.is_alive().await {
+            self.invalidate_child(&binding.repo_root, &binding.child)
+                .await;
+            return Err(SessionExpired.into());
+        }
+        Ok(binding)
+    }
+
+    async fn session_result<T>(
+        &self,
+        id: &str,
+        binding: &SessionBinding,
+        result: Result<T>,
+    ) -> Result<T> {
+        match result {
+            Err(err) if err.is::<SessionExpired>() => {
+                // A session never rebinds. Siblings on this backend remain valid.
+                if self.remove_session(id).await {
+                    tracing::info!(
+                        layer = "router",
+                        reason = "missing_child_session",
+                        "MCP session invalidated"
+                    );
+                }
+                Err(err)
+            }
+            Err(err) if err.is::<ProxyShutdown>() => {
+                self.invalidate_child(&binding.repo_root, &binding.child)
+                    .await;
+                Err(SessionExpired.into())
+            }
+            result => result,
+        }
     }
 
     pub async fn enqueue_for_session(
@@ -262,38 +312,12 @@ impl McpProxyRouter {
         session_id: &str,
         payload: Value,
     ) -> Result<Value> {
-        let binding = {
-            let mut sessions = self.sessions.write().await;
-            let entry = sessions
-                .get_mut(session_id)
-                .ok_or_else(|| anyhow!("unknown mcp session"))?;
-            entry.last_active = Instant::now();
-            entry.binding.clone()
-        }
-        .ok_or_else(|| anyhow!("mcp session not initialized"))?;
-        let repo_root = binding.repo_root.clone();
-        if !binding.child.is_alive().await {
-            self.invalidate_child_sessions(&binding.child).await;
-            self.evict_child(&repo_root, true).await;
-            return Err(anyhow!(
-                "mcp session backend is unavailable; create and initialize a new session"
-            ));
-        }
-        let attempt = binding
+        let binding = self.active_binding(session_id).await?;
+        let result = binding
             .child
             .enqueue_for_session(&binding.child_session_id, payload)
             .await;
-        match attempt {
-            Ok(resp) => Ok(resp),
-            Err(err) if is_child_liveness_error(&err) => {
-                self.invalidate_child_sessions(&binding.child).await;
-                self.evict_child(&repo_root, true).await;
-                Err(anyhow!(
-                    "mcp session backend became unavailable; create and initialize a new session: {err}"
-                ))
-            }
-            Err(err) => Err(err),
-        }
+        self.session_result(session_id, &binding, result).await
     }
 
     pub async fn call(
@@ -311,80 +335,24 @@ impl McpProxyRouter {
             }
         };
         let child = self.ensure_child(&repo_root).await?;
-        let attempt =
-            Self::call_child(child, session_id.map(str::to_string), payload.clone()).await;
-        match attempt {
-            Ok(resp) => Ok(resp),
-            Err(err) if is_child_liveness_error(&err) => {
-                self.evict_child(&repo_root, true).await;
-                let child = self.ensure_child(&repo_root).await?;
-                Self::call_child(child, session_id.map(str::to_string), payload).await
-            }
-            Err(err) => Err(err),
+        // Never replay a tool call after an ambiguous failure.
+        let result = Box::pin(child.call(session_id, payload)).await;
+        if result.as_ref().is_err_and(|err| err.is::<ProxyShutdown>()) {
+            self.invalidate_child(&repo_root, &child).await;
         }
+        result
     }
 
     pub async fn call_for_session(&self, session_id: &str, payload: Value) -> Result<Value> {
-        let binding = {
-            let mut sessions = self.sessions.write().await;
-            let entry = sessions
-                .get_mut(session_id)
-                .ok_or_else(|| anyhow!("unknown or expired mcp session"))?;
-            entry.last_active = Instant::now();
-            entry.binding.clone()
-        }
-        .ok_or_else(|| anyhow!("mcp session not initialized"))?;
-        if !binding.child.is_alive().await {
-            self.invalidate_child_sessions(&binding.child).await;
-            self.evict_child(&binding.repo_root, true).await;
-            return Err(anyhow!(
-                "mcp session backend is unavailable; create and initialize a new session"
-            ));
-        }
-        match Self::call_child(
-            binding.child.clone(),
-            Some(binding.child_session_id),
-            payload,
-        )
-        .await
-        {
-            Err(err) if is_child_liveness_error(&err) => {
-                self.invalidate_child_sessions(&binding.child).await;
-                self.evict_child(&binding.repo_root, true).await;
-                Err(anyhow!(
-                    "mcp session backend became unavailable; create and initialize a new session: {err}"
-                ))
-            }
-            result => result,
-        }
+        let binding = self.active_binding(session_id).await?;
+        let result = Box::pin(binding.child.call(Some(&binding.child_session_id), payload)).await;
+        self.session_result(session_id, &binding, result).await
     }
 
     pub async fn touch_bound_session(&self, session_id: &str) -> Result<()> {
-        let binding = {
-            let mut sessions = self.sessions.write().await;
-            let entry = sessions
-                .get_mut(session_id)
-                .ok_or_else(|| anyhow!("unknown or expired mcp session"))?;
-            entry.last_active = Instant::now();
-            entry.binding.clone()
-        }
-        .ok_or_else(|| anyhow!("mcp session not initialized"))?;
-        if !binding.child.is_alive().await {
-            self.invalidate_child_sessions(&binding.child).await;
-            self.evict_child(&binding.repo_root, true).await;
-            return Err(anyhow!(
-                "mcp session backend is unavailable; create and initialize a new session"
-            ));
-        }
-        binding.child.touch_session(&binding.child_session_id).await
-    }
-
-    async fn call_child(
-        child: Arc<McpProxy>,
-        session_id: Option<String>,
-        payload: Value,
-    ) -> Result<Value> {
-        Box::pin(child.call(session_id.as_deref(), payload)).await
+        let binding = self.active_binding(session_id).await?;
+        let result = binding.child.touch_session(&binding.child_session_id).await;
+        self.session_result(session_id, &binding, result).await
     }
 
     pub async fn remove_session(&self, session_id: &str) -> bool {
@@ -420,11 +388,28 @@ impl McpProxyRouter {
             return false;
         };
         let _bind_guard = bind_lock.lock().await;
+        // Check queued/running work and its completion time, then recheck
+        // router activity under the write lock in case admission raced us.
+        let binding = self
+            .sessions
+            .read()
+            .await
+            .get(session_id)
+            .and_then(|entry| entry.binding.clone());
+        if let Some(binding) = binding {
+            if binding
+                .child
+                .active_since(&binding.child_session_id, cutoff)
+                .await
+            {
+                return false;
+            }
+        }
         let removed = {
             let mut sessions = self.sessions.write().await;
-            let still_idle = sessions
-                .get(session_id)
-                .is_some_and(|entry| entry.last_active <= cutoff);
+            let still_idle = sessions.get(session_id).is_some_and(|entry| {
+                entry.last_active <= cutoff && Arc::strong_count(&entry.activity) == 1
+            });
             if still_idle {
                 sessions.remove(session_id)
             } else {
@@ -456,6 +441,27 @@ impl McpProxyRouter {
             .child
             .session_state_for_tests(&binding.child_session_id)
             .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn expire_for_tests(&self, id: &str, layer: &str) {
+        let binding = self.sessions.read().await[id].binding.clone().unwrap();
+        match layer {
+            "child" => {
+                binding
+                    .child
+                    .remove_session(&binding.child_session_id)
+                    .await
+            }
+            "backend" => binding.child.shutdown().await,
+            "router" => {
+                binding.child.age_for_tests(&binding.child_session_id).await;
+                self.sessions.write().await.get_mut(id).unwrap().last_active =
+                    Instant::now() - Duration::from_secs(MCP_ROUTER_SESSION_IDLE_SECS + 1);
+                self.cleanup_sessions().await;
+            }
+            _ => unreachable!(),
+        }
     }
 
     #[cfg(test)]
@@ -494,9 +500,10 @@ impl McpProxyRouter {
         // first-use construction single-flight so concurrent sessions cannot
         // create competing writers and then leak the losing proxy.
         let _spawn_guard = self.child_spawn_lock.lock().await;
-        if let Some(existing) = self.children.read().await.get(&repo_root).cloned() {
+        let existing = self.children.read().await.get(&repo_root).cloned();
+        if let Some(existing) = existing {
             if !existing.is_alive().await {
-                self.evict_child(&repo_root, true).await;
+                self.invalidate_child(&repo_root, &existing).await;
             } else {
                 return Ok(existing);
             }
@@ -554,17 +561,16 @@ impl McpProxyRouter {
         manager.delegation_metrics_for_repo_id(&repo_id)
     }
 
-    async fn evict_child(&self, repo_root: &Path, force: bool) {
-        let repo_root = normalize_repo_root(repo_root);
-        if !force && self.repo_root_in_use(&repo_root).await {
-            return;
+    async fn invalidate_child(&self, repo_root: &Path, child: &Arc<McpProxy>) {
+        // Another request may already have installed a replacement.
+        let mut children = self.children.write().await;
+        if children
+            .get(repo_root)
+            .is_some_and(|current| Arc::ptr_eq(current, child))
+        {
+            children.remove(repo_root);
         }
-        if let Some(child) = self.children.write().await.remove(&repo_root) {
-            child.shutdown().await;
-        }
-    }
-
-    async fn invalidate_child_sessions(&self, child: &Arc<McpProxy>) {
+        drop(children);
         let session_ids: Vec<String> = self
             .sessions
             .read()
@@ -578,6 +584,12 @@ impl McpProxyRouter {
             })
             .map(|(session_id, _)| session_id.clone())
             .collect();
+        tracing::info!(
+            layer = "router",
+            reason = "backend_shutdown",
+            count = session_ids.len(),
+            "MCP sessions invalidated"
+        );
         for session_id in session_ids {
             self.remove_session(&session_id).await;
         }
@@ -648,39 +660,17 @@ impl McpProxyRouter {
             .map(|(session_id, _)| session_id.clone())
             .collect();
         for session_id in expired_session_ids {
-            self.remove_session_if_idle(&session_id, cutoff).await;
+            if self.remove_session_if_idle(&session_id, cutoff).await {
+                tracing::debug!(layer = "router", reason = "idle", "MCP session expired");
+            }
         }
-        let sessions = self.sessions.read().await;
-        let active_roots: HashSet<PathBuf> = sessions
-            .values()
-            .filter_map(|entry| {
-                entry
-                    .binding
-                    .as_ref()
-                    .map(|binding| binding.repo_root.clone())
-            })
-            .collect();
-        drop(sessions);
-        self.evict_inactive_children(&active_roots).await;
-    }
-
-    async fn repo_root_in_use(&self, repo_root: &Path) -> bool {
-        let sessions = self.sessions.read().await;
-        sessions.values().any(|entry| {
-            entry
-                .binding
-                .as_ref()
-                .map(|binding| binding.repo_root == repo_root)
-                .unwrap_or(false)
-        })
-    }
-
-    async fn evict_inactive_children(&self, active_roots: &HashSet<PathBuf>) {
         let mut to_shutdown = Vec::new();
         {
             let mut children = self.children.write().await;
-            children.retain(|repo_root, child| {
-                if active_roots.contains(repo_root) {
+            children.retain(|_, child| {
+                // Every binding and in-progress acquisition holds a strong
+                // reference. The map lock excludes new acquisitions here.
+                if Arc::strong_count(child) > 1 {
                     true
                 } else {
                     to_shutdown.push(child.clone());
@@ -844,6 +834,126 @@ mod tests {
 
         assert!(!cleanup.await?);
         assert_eq!(router.session_count_for_tests().await, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelled_bind_reclaims_only_uncommitted_children(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (router, _temp) = test_router(1)?;
+        let root = router.bootstrap_repo_root();
+        let child = router.ensure_child(&root).await?;
+        let id = router.create_direct_session().await?;
+        for attempt in 1..=3 {
+            // Stop after the router lookup, then block publication of the binding.
+            let children = router.children.write().await;
+            let mut bind = Box::pin(router.bind_session(&id, &root));
+            assert!(futures::poll!(&mut bind).is_pending());
+            let sessions = router.sessions.read().await;
+            drop(children);
+            assert!(futures::poll!(&mut bind).is_pending());
+            assert_eq!(child.session_count_for_tests().await, attempt);
+            assert!(sessions[&id].binding.is_none());
+            drop(bind);
+            drop(sessions);
+        }
+
+        router.bind_session(&id, &root).await?;
+        child.sweep_aged_sessions_for_tests().await;
+        assert_eq!(child.session_count_for_tests().await, 1);
+        router.touch_bound_session(&id).await?;
+        assert!(router.remove_session(&id).await);
+        assert_eq!(child.session_count_for_tests().await, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cleanup_protects_unbound_http_request() -> Result<(), Box<dyn std::error::Error>> {
+        let (router, _temp) = test_router(1)?;
+        let id = router.create_direct_session().await?;
+        let lease = router.begin_http_request(&id).await.unwrap();
+        let cutoff = Instant::now();
+        assert!(!router.remove_session_if_idle(&id, cutoff).await);
+        drop(lease);
+        assert!(router.remove_session_if_idle(&id, cutoff).await);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cleanup_protects_queued_router_call() -> Result<(), Box<dyn std::error::Error>> {
+        let (router, _temp) = test_router(1)?;
+        let id = router.create_direct_session().await?;
+        router
+            .bind_session(&id, &router.bootstrap_repo_root())
+            .await?;
+        let binding = router.sessions.read().await[&id].binding.clone().unwrap();
+        let turn = binding
+            .child
+            .hold_turn_for_tests(&binding.child_session_id)
+            .await;
+        let mut call = Box::pin(router.call_for_session(
+            &id,
+            serde_json::json!({
+                "jsonrpc":"2.0", "id":1, "method":"initialize", "params":{}
+            }),
+        ));
+        // Poll through admission up to the held turn, with no scheduler timing assumptions.
+        tokio::select! {
+            biased;
+            result = &mut call => panic!("unexpected early result: {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        router.expire_for_tests(&id, "router").await;
+        assert!(router.session_exists(&id).await);
+        drop(turn);
+        assert!(call.await?["result"].is_object());
+        router.cleanup_sessions().await;
+        assert!(router.remove_session(&id).await);
+        assert_eq!(binding.child.session_count_for_tests().await, 0);
+        assert!(binding
+            .child
+            .session_state_for_tests(&binding.child_session_id)
+            .await
+            .is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stale_child_is_scoped_to_one_binding() -> Result<(), Box<dyn std::error::Error>> {
+        let (router, temp) = test_router(3)?;
+        let root = router.bootstrap_repo_root();
+        let other = temp.path().join("other");
+        fs::create_dir_all(&other)?;
+        let stale = router.create_direct_session().await?;
+        let sibling = router.create_direct_session().await?;
+        let independent = router.create_direct_session().await?;
+        router.bind_session(&stale, &root).await?;
+        router.bind_session(&sibling, &root).await?;
+        router.bind_session(&independent, &other).await?;
+        assert!(router.bind_session(&sibling, &other).await.is_err());
+        router.expire_for_tests(&stale, "child").await;
+        assert!(router.touch_bound_session(&stale).await.is_err());
+        assert!(!router.session_exists(&stale).await);
+        router.touch_bound_session(&sibling).await?;
+        router.touch_bound_session(&independent).await?;
+        assert_eq!(
+            router.session_repo_root(&independent).await,
+            Some(normalize_repo_root(&other))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cleanup_keeps_acquired_child_until_binding_commits(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (router, _temp) = test_router(1)?;
+        let root = router.bootstrap_repo_root();
+        let child = router.ensure_child(&root).await?;
+        router.cleanup_sessions().await;
+        assert!(child.is_alive().await);
+        drop(child);
+        router.cleanup_sessions().await;
+        assert!(router.children.read().await.is_empty());
         Ok(())
     }
 
