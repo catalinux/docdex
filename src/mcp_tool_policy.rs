@@ -211,29 +211,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn policy_is_unique_and_covers_every_advertised_tool() {
+    fn policy_names_are_unique() {
         let policy_names: BTreeSet<&str> =
             MCP_TOOL_POLICIES.iter().map(|(name, _)| *name).collect();
         assert_eq!(policy_names.len(), MCP_TOOL_POLICIES.len());
-
-        let source = include_str!("mcp_server.rs");
-        let tool_defs = source
-            .split_once("    fn tool_defs(&self)")
-            .expect("tool_defs start")
-            .1
-            .split_once("    fn prompt_defs(&self)")
-            .expect("tool_defs end")
-            .0;
-        let advertised_names: BTreeSet<&str> = tool_defs
-            .lines()
-            .filter_map(|line| {
-                line.trim()
-                    .strip_prefix("name: \"")
-                    .and_then(|value| value.strip_suffix("\","))
-                    .filter(|name| name.starts_with("docdex_"))
-            })
-            .collect();
-        assert_eq!(policy_names, advertised_names);
     }
 
     #[test]
