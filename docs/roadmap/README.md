@@ -50,6 +50,7 @@ Etapele sunt puncte de control. Dependintele tehnice exacte sunt in backlog. Sch
 - [01 · Matricea celor 48 de oportunitati si 20 de issue-uri](01-gap-analysis.md)
 - [02 · Arhitectura tinta si API](02-target-architecture.md)
 - [03 · Evaluare si experimente](03-evaluation-framework.md)
+- [03 · Rezultate pilot T01–T03](03-pilot-baseline.md)
 - [04 · Context compiler](04-context-compiler.md)
 - [05 · Retrieval](05-retrieval-engine.md)
 - [06 · Memorie verificabila](06-evidence-memory.md)
