@@ -138,7 +138,10 @@ def quality(rows):
         scores[f"{arm}/{cache}"] = dict(success=mean(r["success"] for r in group),
                                        **{k: rank_summary(group, k)[1] for k in METRICS})
     config["evaluation_protocol_hash"] = meta["evaluation_protocol_hash"]
+    # Ranking is a property of the candidate. Keep it outside the shared
+    # protocol so off, shadow and on can be compared on the same fixtures.
     return dict(config=config, scores=scores, build=meta["build"],
+                generated_ranking=meta.get("generated_ranking", "unknown"),
                 binary_sha256=meta.get("binary_sha256"))
 
 
@@ -168,6 +171,7 @@ def write_report(raw, output):
     build = meta["build"]
     lines = ["# Docdex evaluation pilot", "",
              f"Build {build['build_id']} · {build['git_commit']} · {meta['os']} {meta['arch']}",
+             f"Generated ranking: {meta.get('generated_ranking', 'unknown')}",
              f"Protocol {meta['evaluation_protocol_hash']} · binary SHA-256 {meta.get('binary_sha256', 'unknown')}",
              f"Simulator {meta['model']} · seed {meta['seed']} · {meta['repeats']} repetitions · "
              f"{len(meta['cases'])} synthetic cases · query mode {meta['query_mode']}.",

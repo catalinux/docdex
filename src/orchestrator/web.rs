@@ -1395,7 +1395,55 @@ pub async fn run_web_research(
     })
 }
 
+// A path request is resolved by the index, even when the file never mentions
+// its own name. Only trust the marker for the query that produced it.
+fn exact_indexed_path(query: &str, hit: &Hit) -> bool {
+    if !hit
+        .retrieval_explanation
+        .as_ref()
+        .is_some_and(|explanation| {
+            explanation
+                .signals
+                .iter()
+                .any(|signal| signal == "exact_indexed_path")
+        })
+    {
+        return false;
+    }
+    let path = query.trim().replace('\\', "/");
+    hit.rel_path == path.strip_prefix("./").unwrap_or(&path)
+}
+
 pub(crate) async fn filter_local_hits_with_llm(
+    query: &str,
+    intent: QueryIntent,
+    mut hits: Vec<Hit>,
+    top_score_normalized: Option<f32>,
+    use_llm: bool,
+    llm_model: Option<&str>,
+    llm_agent: Option<&str>,
+) -> Vec<Hit> {
+    let exact = hits
+        .iter()
+        .position(|hit| exact_indexed_path(query, hit))
+        .map(|index| hits.remove(index));
+    let mut filtered = filter_local_content(
+        query,
+        intent,
+        hits,
+        top_score_normalized,
+        use_llm,
+        llm_model,
+        llm_agent,
+    )
+    .await;
+    if let Some(hit) = exact {
+        filtered.insert(0, hit);
+    }
+    filtered
+}
+
+async fn filter_local_content(
     query: &str,
     intent: QueryIntent,
     hits: Vec<Hit>,
@@ -4236,6 +4284,12 @@ fn build_completion(query: &str, hits: &[Hit]) -> String {
 }
 
 pub(crate) fn local_match_ratio(query: &str, hits: &[Hit]) -> Option<f32> {
+    if hits
+        .first()
+        .is_some_and(|hit| exact_indexed_path(query, hit))
+    {
+        return Some(1.0);
+    }
     let query_tokens = tokenize_terms_for_match(query);
     if query_tokens.is_empty() {
         return None;

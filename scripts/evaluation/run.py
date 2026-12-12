@@ -14,7 +14,7 @@ import tempfile
 import time
 
 from corpus import BASE, CASES, case_spec, digest, oracle, restore, snapshot
-from daemon import Client, resident_bytes, serve
+from daemon import GENERATED_RANKING_MODES, Client, resident_bytes, serve
 from report import RANK_LIMIT, check_baseline, protocol_hash, quality, ranking, write_report
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,6 +31,7 @@ def manifest(binary, args):
         raise ValueError("expected unique case identifiers")
     return dict(schema=2, source=source, harness=digest(harness), base=digest(BASE),
                 cases=cases, arms=list(ARMS), caches=list(CACHES), query_mode=args.query_mode,
+                generated_ranking=args.generated_ranking,
                 corpus=digest(CASES), binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                 os=platform.system(), os_release=platform.release(), arch=platform.machine(),
                 cpu=platform.processor(), cores=os.cpu_count(), python=platform.python_version(),
@@ -234,14 +235,14 @@ def run(args):
     with tempfile.TemporaryDirectory(prefix="docdex-probe-") as directory:
         repo = Path(directory).resolve() / "repo"
         restore(repo, CASES[0][0])
-        with serve(binary, repo) as probe:
+        with serve(binary, repo, args.generated_ranking) as probe:
             build, tools = probe.build, probe.tools
             reasons = {arm: unavailable(arm, probe) for arm in ARMS}
             if "docdex_search" not in tools:
                 raise RuntimeError("required search tool missing")
     metadata.update(build=build, tools=digest(sorted(tools)), unavailable=reasons)
     metadata["evaluation_protocol_hash"] = protocol_hash(metadata)
-    print("Build", build, flush=True)
+    print("Build", build, "generated ranking", args.generated_ranking, flush=True)
     errors = 0
     with raw.open("x", encoding="utf-8") as stream, DeadlineWorker() as worker:
         for rep in range(1, args.repeats + 1):
@@ -254,7 +255,7 @@ def run(args):
                         tree = restore(repo, case[0])
                         reason = reasons[arm]
                         use_daemon = arm in ("A3", "A4") and not reason
-                        with serve(binary, repo) if use_daemon else nullcontext() as client:
+                        with serve(binary, repo, args.generated_ranking) if use_daemon else nullcontext() as client:
                             if client and (client.build != build or client.tools != tools):
                                 raise RuntimeError("build or capabilities changed during benchmark")
                             spec = metadata["cases"][case[0]]
@@ -281,7 +282,8 @@ def run(args):
     if errors:
         raise SystemExit(f"{errors} failed requests retained in report")
     if reference is not None:
-        print("Comparing candidate", summary["build"], "against", reference.get("build"))
+        print("Comparing candidate", summary["build"], summary["generated_ranking"],
+              "against", reference.get("build"), reference.get("generated_ranking", "unknown"))
         check_baseline(summary, reference)
 
 
@@ -294,6 +296,8 @@ if __name__ == "__main__":
     parser.add_argument("--timeout", type=float, default=10)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--query-mode", choices=("hint", "natural"), default="hint")
+    parser.add_argument("--generated-ranking", choices=GENERATED_RANKING_MODES, default="off",
+                        help="Set DOCDEX_GENERATED_RANKING explicitly for isolated daemons")
     parser.add_argument("--check-baseline", type=Path, help="Reference quality.json for the optional CI gate")
     options = parser.parse_args()
     if min(options.budget, options.timeout, options.repeats) <= 0 or not math.isfinite(options.timeout):
