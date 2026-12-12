@@ -75,6 +75,7 @@ impl OllamaClient {
             "prompt": prompt,
         });
         let body = serde_json::to_vec(&payload).context("serialize ollama embeddings request")?;
+        crate::egress::check_ollama(&self.host_header, crate::egress::Purpose::Embedding, &body)?;
 
         let path = if self.path_prefix.is_empty() {
             "/api/embeddings".to_string()
@@ -230,6 +231,7 @@ impl OllamaClient {
             },
         });
         let body = serde_json::to_vec(&payload).context("serialize ollama generate request")?;
+        crate::egress::check_ollama(&self.host_header, crate::egress::Purpose::Inference, &body)?;
 
         let path = if self.path_prefix.is_empty() {
             "/api/generate".to_string()

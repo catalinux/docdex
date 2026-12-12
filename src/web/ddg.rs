@@ -1,3 +1,4 @@
+use crate::egress::{CheckedRequest, Purpose};
 use anyhow::{Context, Result};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -338,6 +339,7 @@ impl DdgDiscovery {
         if query.is_empty() {
             return Err(AppError::new(ERR_INVALID_ARGUMENT, "query must not be empty").into());
         }
+        crate::egress::check_external(query)?;
         if !self.config.enabled {
             return Err(
                 AppError::new(ERR_MISSING_DEPENDENCY, "web discovery is disabled")
@@ -469,7 +471,7 @@ impl DdgDiscovery {
                 .client
                 .get(url.clone())
                 .header(REFERER, referer)
-                .send()
+                .send_checked(Purpose::Discovery)
                 .await
             {
                 Ok(resp) => {
@@ -748,6 +750,7 @@ impl DdgDiscovery {
         if query.is_empty() {
             return Err(AppError::new(ERR_INVALID_ARGUMENT, "query must not be empty").into());
         }
+        crate::egress::check_external(query)?;
         if !self.config.enabled {
             return Err(
                 AppError::new(ERR_MISSING_DEPENDENCY, "web discovery is disabled")
@@ -1031,7 +1034,7 @@ impl DdgDiscovery {
             .client
             .get(fallback_url)
             .header(REFERER, referer)
-            .send()
+            .send_checked(Purpose::Discovery)
             .await?;
         if !resp.status().is_success() {
             return Ok(None);
@@ -1063,7 +1066,11 @@ impl DdgDiscovery {
         cache_key: &str,
     ) -> Result<Option<WebDiscoveryResponse>> {
         let url = build_searxng_url(base_url, query, self.searxng_categories_for(query))?;
-        let resp = self.searxng_client.get(url).send().await?;
+        let resp = self
+            .searxng_client
+            .get(url)
+            .send_checked(Purpose::Discovery)
+            .await?;
         if !resp.status().is_success() {
             self.note_provider_status(SEARXNG_PROVIDER, resp.status());
             return Ok(None);
@@ -1101,7 +1108,7 @@ impl DdgDiscovery {
             .get(url.clone())
             .header("X-Subscription-Token", api_key)
             .header(ACCEPT, HeaderValue::from_static("application/json"))
-            .send()
+            .send_checked(Purpose::Discovery)
             .await?;
         if resp.status() == StatusCode::TOO_MANY_REQUESTS {
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1110,7 +1117,7 @@ impl DdgDiscovery {
                 .get(url)
                 .header("X-Subscription-Token", api_key)
                 .header(ACCEPT, HeaderValue::from_static("application/json"))
-                .send()
+                .send_checked(Purpose::Discovery)
                 .await?;
         }
         if !resp.status().is_success() {
@@ -1141,7 +1148,11 @@ impl DdgDiscovery {
     ) -> Result<Option<WebDiscoveryResponse>> {
         let count = limit.min(10);
         let url = build_google_cse_url(base_url, query, count, api_key, cx)?;
-        let resp = self.client.get(url).send().await?;
+        let resp = self
+            .client
+            .get(url)
+            .send_checked(Purpose::Discovery)
+            .await?;
         if !resp.status().is_success() {
             self.note_provider_status(GOOGLE_CSE_PROVIDER, resp.status());
             return Ok(None);
@@ -1173,7 +1184,7 @@ impl DdgDiscovery {
             .client
             .get(url)
             .header("Ocp-Apim-Subscription-Key", api_key)
-            .send()
+            .send_checked(Purpose::Discovery)
             .await?;
         if !resp.status().is_success() {
             self.note_provider_status(BING_PROVIDER, resp.status());
@@ -1210,7 +1221,7 @@ impl DdgDiscovery {
             .client
             .post(base_url.clone())
             .json(&payload)
-            .send()
+            .send_checked(Purpose::Discovery)
             .await?;
         if !resp.status().is_success() {
             self.note_provider_status(TAVILY_PROVIDER, resp.status());
@@ -1247,7 +1258,7 @@ impl DdgDiscovery {
             .header("x-api-key", api_key)
             .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
             .json(&payload)
-            .send()
+            .send_checked(Purpose::Discovery)
             .await?;
         if !resp.status().is_success() {
             self.note_provider_status(EXA_PROVIDER, resp.status());
@@ -1285,7 +1296,7 @@ impl DdgDiscovery {
             .header("x-api-key", api_key)
             .header(ACCEPT, HeaderValue::from_static("application/json"))
             .json(&payload)
-            .send()
+            .send_checked(Purpose::Discovery)
             .await?;
         if !resp.status().is_success() {
             self.note_provider_status(MSWARM_PROVIDER, resp.status());
@@ -1320,7 +1331,7 @@ impl DdgDiscovery {
         }
         let mut url = base_url.clone();
         url.set_query(None);
-        let _ = self.client.get(url).send().await;
+        let _ = self.client.get(url).send_checked(Purpose::Discovery).await;
         let pause = random_delay_ms(DDG_PREFETCH_PAUSE_MIN_MS, DDG_PREFETCH_PAUSE_MAX_MS);
         if !pause.is_zero() {
             tokio::time::sleep(pause).await;
@@ -1343,7 +1354,11 @@ impl DdgDiscovery {
         cache_key: &str,
     ) -> Result<Option<WebDiscoveryResponse>> {
         let proxy_url = build_ddg_url(proxy_base_url, query)?;
-        let resp = self.client.get(proxy_url).send().await?;
+        let resp = self
+            .client
+            .get(proxy_url)
+            .send_checked(Purpose::Discovery)
+            .await?;
         if !resp.status().is_success() {
             return Ok(None);
         }

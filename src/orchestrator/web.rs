@@ -1,4 +1,5 @@
 use crate::config;
+use crate::egress::{CheckedRequest, Purpose};
 use crate::index::Hit;
 use crate::index::Indexer;
 use crate::libs::LibsIndexer;
@@ -1667,7 +1668,7 @@ async fn run_web_discovery(
         llm_agent: normalize_cache_opt(llm_agent),
     };
     let query_hash = phrase_cache_hash(&cache_key);
-    if !config.enabled {
+    if !config.enabled || crate::egress::check_external(query).is_err() {
         let unavailable = Tier2Unavailable::new(
             Tier2UnavailableReason::Disabled,
             "web discovery is disabled",
@@ -2022,7 +2023,7 @@ async fn lookup_mswarm_answer_cache(
             ("provider", provider.unwrap_or_default()),
             ("context", context.unwrap_or_default()),
         ])
-        .send()
+        .send_checked(Purpose::AnswerCache)
         .await
         .ok()?;
     if !response.status().is_success() {

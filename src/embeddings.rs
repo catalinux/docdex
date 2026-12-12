@@ -1,4 +1,5 @@
 use crate::config::LlmConfig;
+use crate::egress::{CheckedRequest, Purpose};
 use crate::error::{
     AppError, ERR_EMBEDDING_FAILED, ERR_EMBEDDING_MODEL_NOT_FOUND, ERR_EMBEDDING_TIMEOUT,
     ERR_INVALID_ARGUMENT,
@@ -170,7 +171,7 @@ impl EmbeddingEmbedder {
         let client = if target.provider_is_ollama() {
             EmbeddingClient::Ollama(OllamaClient::new(target.base_url.clone())?)
         } else {
-            let mut builder = Client::builder();
+            let mut builder = Client::builder().redirect(reqwest::redirect::Policy::none());
             if !timeout.is_zero() {
                 builder = builder.timeout(timeout);
             }
@@ -506,10 +507,13 @@ async fn embed_openai_compatible(
     let response = http
         .post(embeddings_url)
         .json(&payload)
-        .send()
+        .send_checked(Purpose::Embedding)
         .await
         .map_err(|err| {
-            if err.is_timeout() {
+            if err
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_timeout)
+            {
                 AppError::new(
                     ERR_EMBEDDING_TIMEOUT,
                     format!("{provider} embedding request timed out"),

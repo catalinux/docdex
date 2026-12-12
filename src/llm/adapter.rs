@@ -1,3 +1,4 @@
+use crate::egress::{CheckedRequest, Purpose};
 use crate::mcoda::registry::McodaAgent;
 use anyhow::{anyhow, Context, Result};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
@@ -362,7 +363,7 @@ impl LlmClient for OllamaRemoteClient {
             if !self.headers.is_empty() {
                 request = request.headers(to_header_map(&self.headers)?);
             }
-            let resp = request.send().await.map_err(|err| {
+            let resp = request.send_checked(Purpose::Inference).await.map_err(|err| {
                 anyhow!(
                     "ollama generate request failed for model {model} at {} with timeout {}ms: {err}",
                     self.base_url,
@@ -433,6 +434,7 @@ impl LlmClient for OllamaCliClient {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            crate::egress::check_ollama_cli(prompt)?;
             let mut child = command.spawn().context("spawn ollama CLI")?;
             if let Some(mut stdin) = child.stdin.take() {
                 tokio::io::AsyncWriteExt::write_all(&mut stdin, prompt.as_bytes()).await?;
@@ -521,6 +523,7 @@ impl LlmClient for CodexCliClient {
             command.args(codex_cli_args(model.as_str()));
             command.stdin(Stdio::piped());
             command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            crate::egress::check_external(prompt)?;
             let mut child = command.spawn().context("spawn codex CLI")?;
             write_prompt_to_child_stdin(child.stdin.take(), prompt).await?;
             let output = timeout(timeout_duration, child.wait_with_output())
@@ -591,6 +594,7 @@ impl LlmClient for GeminiCliClient {
                 command.arg("--prompt").arg("").stdin(Stdio::piped());
             }
             command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            crate::egress::check_external(prompt)?;
             let mut child = command.spawn().context("spawn gemini CLI")?;
             if !use_inline_prompt {
                 write_prompt_to_child_stdin(child.stdin.take(), prompt).await?;
@@ -652,6 +656,7 @@ impl LlmClient for ClaudeCliClient {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            crate::egress::check_external(prompt)?;
             let mut child = command.spawn().context("spawn claude CLI")?;
             if let Some(mut stdin) = child.stdin.take() {
                 tokio::io::AsyncWriteExt::write_all(&mut stdin, prompt.as_bytes()).await?;
@@ -813,7 +818,10 @@ impl LlmClient for OpenAiApiClient {
                     .timeout(remaining)
                     .json(&request_body);
                 request = request.headers(to_header_map(&headers)?);
-                let resp = request.send().await.context("openai chat request")?;
+                let resp = request
+                    .send_checked(Purpose::Inference)
+                    .await
+                    .context("openai chat request")?;
                 if !resp.status().is_success() {
                     let status = resp.status();
                     let response_headers = resp.headers().clone();
@@ -925,7 +933,10 @@ impl LlmClient for ZhipuApiClient {
                 .json(&Value::Object(body));
             let headers = build_auth_headers(&self.headers, &self.api_key);
             request = request.headers(to_header_map(&headers)?);
-            let resp = request.send().await.context("zhipu chat request")?;
+            let resp = request
+                .send_checked(Purpose::Inference)
+                .await
+                .context("zhipu chat request")?;
             if !resp.status().is_success() {
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
@@ -1014,7 +1025,7 @@ fn extract_text_content(value: &Value) -> Option<String> {
 }
 
 fn build_http_client(verify_tls: Option<bool>) -> Result<Client> {
-    let mut builder = Client::builder();
+    let mut builder = Client::builder().redirect(reqwest::redirect::Policy::none());
     if verify_tls == Some(false) {
         builder = builder.danger_accept_invalid_certs(true);
     }
@@ -1114,6 +1125,65 @@ mod tests {
     use axum::{Json, Router};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+
+    #[test]
+    fn ollama_cli_checks_before_spawn() {
+        // Child processes isolate environment overrides from parallel tests.
+        const CHILD: &str = "DOCDEX_TEST_CLI_EGRESS_CASE";
+        if let Ok(case) = std::env::var(CHILD) {
+            let client = OllamaCliClient::new(
+                None,
+                "ollama-cli".into(),
+                "nonexistent-docdex-test-cli".into(),
+            );
+            let prompt = if case == "secret" {
+                "api_key=synthetic123"
+            } else {
+                "hello"
+            };
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(client.generate(prompt, 1, Duration::from_secs(1)));
+            let error = result.err().expect("expected policy refusal");
+            let expected = match case.as_str() {
+                "offline" => crate::egress::EgressError::Offline,
+                "secret" => crate::egress::EgressError::Sensitive,
+                _ => crate::egress::EgressError::Denied,
+            };
+            assert_eq!(
+                error.downcast_ref::<crate::egress::EgressError>(),
+                Some(&expected)
+            );
+            return;
+        }
+        for case in ["offline", "deny", "secret"] {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "llm::adapter::tests::ollama_cli_checks_before_spawn",
+                ])
+                .env(CHILD, case)
+                .env(
+                    "OLLAMA_HOST",
+                    if case == "deny" {
+                        "localhost:11434"
+                    } else {
+                        "model.invalid:11434"
+                    },
+                )
+                .env("DOCDEX_EGRESS_DENY", if case == "deny" { "1" } else { "0" })
+                .env("DOCDEX_OFFLINE", if case == "offline" { "1" } else { "0" })
+                .output()
+                .unwrap();
+            let output = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && output.contains("1 passed"),
+                "{output}"
+            );
+        }
+    }
 
     #[test]
     fn codex_timeout_applies_floor() {
