@@ -28,6 +28,7 @@ use crate::orchestrator::{
     WaterfallPlan, WaterfallRequest, WebGateConfig,
 };
 use crate::project_map;
+use crate::repo_manager::scoped::RepoScope;
 use crate::search::{AppState, RepoContext};
 use crate::tier2::Tier2Config;
 use tracing::{info, warn};
@@ -270,20 +271,40 @@ pub(crate) async fn chat_completions_handler(
             return error_response(err.status, "invalid_request_error", err.code, &err.message);
         }
     };
-    if repo.indexer.config().repo_encryption().is_enabled() {
-        if let Err(err) = state
-            .auth
-            .authorize_repo_access(&headers, &repo.repo_id, RepoOperation::ChatContext)
-            .await
+    let repo_scope = if repo.indexer.config().repo_encryption().is_enabled() {
+        match RepoScope::authorize(
+            &state.auth,
+            &headers,
+            &repo.repo_id,
+            RepoOperation::ChatContext,
+        )
+        .await
         {
-            return error_response(
-                status_for_app_error(err.code),
-                "invalid_request_error",
-                err.code,
-                &err.message,
-            );
+            Ok(scope) => Some(scope),
+            Err(err) => {
+                return error_response(
+                    status_for_app_error(err.code),
+                    "invalid_request_error",
+                    err.code,
+                    &err.message,
+                )
+            }
         }
-    }
+    } else {
+        None
+    };
+    let include_libs = payload
+        .docdex
+        .as_ref()
+        .and_then(|opts| opts.include_libs)
+        .unwrap_or(true);
+    let repo = match repo_scope.as_ref() {
+        Some(scope) => match scope.resolve_chat(&repo, include_libs) {
+            Ok(repo) => repo,
+            Err(err) => return chat_access_error(err),
+        },
+        None => &repo,
+    };
     if let Err(err) = crate::index::ensure_indexed(repo.indexer.clone()).await {
         state.metrics.inc_error();
         if let Some(app) = err.downcast_ref::<AppError>() {
@@ -350,7 +371,6 @@ pub(crate) async fn chat_completions_handler(
         .and_then(|opts| opts.skip_local_search)
         .unwrap_or(false);
     let disable_web_cache = docdex.and_then(|opts| opts.no_cache).unwrap_or(false);
-    let include_libs = docdex.and_then(|opts| opts.include_libs).unwrap_or(true);
     let llm_filter_local_results = docdex
         .and_then(|opts| opts.llm_filter_local_results)
         .unwrap_or(false);
@@ -408,7 +428,7 @@ pub(crate) async fn chat_completions_handler(
     } else {
         format!("{}\n\nUser:\n{}", extracted.context, query)
     };
-    let memory_route = build_chat_memory_route(&state, &repo, profile_agent_id.as_deref(), &query);
+    let memory_route = build_chat_memory_route(&state, repo, profile_agent_id.as_deref(), &query);
     if let Some(route) = memory_route.as_ref() {
         queue_dag_log(
             repo_state_root.clone(),
@@ -452,7 +472,11 @@ pub(crate) async fn chat_completions_handler(
     .await
     {
         Ok(result) => {
-            let result = result;
+            if let Some(scope) = &repo_scope {
+                if let Err(err) = scope.revalidate() {
+                    return chat_access_error(err);
+                }
+            }
             let memory_route = result.memory_route.as_ref().or(memory_route.as_ref());
             let budgets = chat_context_budgets(state.max_answer_tokens);
             let web_context = web_context_from_status(&result.tier2.status);
@@ -530,36 +554,60 @@ pub(crate) async fn chat_completions_handler(
             } else {
                 match (profile_agent_id.as_deref(), state.profile_state.as_ref()) {
                     (Some(agent_id), Some(profile_state)) => {
-                        project_map::load_cached_project_map(repo.indexer.state_dir(), agent_id)
-                            .or_else(|| {
-                                match project_map::build_project_map(
-                                    repo.indexer.as_ref(),
-                                    &profile_state.manager,
-                                    agent_id,
-                                ) {
-                                    Ok(map) => {
-                                        if let Err(err) = project_map::write_project_map_cache(
-                                            repo.indexer.state_dir(),
-                                            &map,
-                                        ) {
-                                            warn!(
-                                                target: "docdexd",
-                                                error = ?err,
-                                                "project map cache write failed"
+                        let cached = match project_map::load_project_map_for_scope(
+                            repo.indexer.state_dir(),
+                            agent_id,
+                            repo_scope.as_ref(),
+                        ) {
+                            Ok(cached) => cached,
+                            Err(err) => {
+                                return error_response(
+                                    status_for_app_error(err.code),
+                                    "invalid_request_error",
+                                    err.code,
+                                    &err.message,
+                                )
+                            }
+                        };
+                        match cached {
+                            Some(map) => Some(map),
+                            None => match project_map::build_project_map(
+                                repo.indexer.as_ref(),
+                                &profile_state.manager,
+                                agent_id,
+                            ) {
+                                Ok(map) => {
+                                    if let Err(err) = project_map::write_project_map_for_scope(
+                                        repo.indexer.state_dir(),
+                                        &map,
+                                        repo_scope.as_ref(),
+                                    ) {
+                                        if let Some(app) = err.downcast_ref::<AppError>() {
+                                            return error_response(
+                                                status_for_app_error(app.code),
+                                                "invalid_request_error",
+                                                app.code,
+                                                &app.message,
                                             );
                                         }
-                                        Some(map)
-                                    }
-                                    Err(err) => {
                                         warn!(
                                             target: "docdexd",
                                             error = ?err,
-                                            "project map build failed"
+                                            "project map cache write failed"
                                         );
-                                        None
                                     }
+                                    Some(map)
                                 }
-                            })
+                                Err(err) => {
+                                    warn!(
+                                        target: "docdexd",
+                                        error = ?err,
+                                        "project map build failed"
+                                    );
+                                    None
+                                }
+                            },
+                        }
                     }
                     _ => None,
                 }
@@ -621,73 +669,6 @@ pub(crate) async fn chat_completions_handler(
                         "response_chars": content.len(),
                     }),
                 );
-                if payload.stream {
-                    let id = format!("chatcmpl-{}", request_id);
-                    let mut content_chunks = chunk_text(&content, STREAM_CHUNK_CHARS);
-                    if content_chunks.is_empty() {
-                        content_chunks.push(String::new());
-                    }
-                    let chunk_id = id.clone();
-                    let chunk_model = model.clone();
-                    let chunk_created = created;
-                    let content_iter =
-                        content_chunks
-                            .into_iter()
-                            .enumerate()
-                            .map(move |(idx, piece)| {
-                                let role = if idx == 0 { Some("assistant") } else { None };
-                                ChatCompletionChunk {
-                                    id: chunk_id.clone(),
-                                    object: "chat.completion.chunk",
-                                    created: chunk_created,
-                                    model: chunk_model.clone(),
-                                    choices: vec![ChatChunkChoice {
-                                        index: 0,
-                                        delta: ChatChunkDelta {
-                                            role,
-                                            content: Some(piece),
-                                        },
-                                        finish_reason: None,
-                                    }],
-                                }
-                            });
-                    let final_chunk = ChatCompletionChunk {
-                        id,
-                        object: "chat.completion.chunk",
-                        created,
-                        model: model.clone(),
-                        choices: vec![ChatChunkChoice {
-                            index: 0,
-                            delta: ChatChunkDelta {
-                                role: None,
-                                content: None,
-                            },
-                            finish_reason: Some("stop"),
-                        }],
-                    };
-                    capture_chat_memories(
-                        &state,
-                        &repo,
-                        profile_agent_id.as_deref(),
-                        &payload.messages,
-                        &content,
-                        model.as_str(),
-                        true,
-                    )
-                    .await;
-                    return stream_response(content_iter.chain(std::iter::once(final_chunk)));
-                }
-
-                capture_chat_memories(
-                    &state,
-                    &repo,
-                    profile_agent_id.as_deref(),
-                    &payload.messages,
-                    &content,
-                    model.as_str(),
-                    true,
-                )
-                .await;
                 ChatCompletionResponse {
                     id: format!("chatcmpl-{}", request_id),
                     object: "chat.completion",
@@ -896,73 +877,6 @@ pub(crate) async fn chat_completions_handler(
                         "response_chars": completion.output.len(),
                     }),
                 );
-                if payload.stream {
-                    let id = format!("chatcmpl-{}", request_id);
-                    let mut content_chunks = chunk_text(&completion.output, STREAM_CHUNK_CHARS);
-                    if content_chunks.is_empty() {
-                        content_chunks.push(String::new());
-                    }
-                    let chunk_id = id.clone();
-                    let chunk_model = model.clone();
-                    let chunk_created = created;
-                    let content_iter =
-                        content_chunks
-                            .into_iter()
-                            .enumerate()
-                            .map(move |(idx, piece)| {
-                                let role = if idx == 0 { Some("assistant") } else { None };
-                                ChatCompletionChunk {
-                                    id: chunk_id.clone(),
-                                    object: "chat.completion.chunk",
-                                    created: chunk_created,
-                                    model: chunk_model.clone(),
-                                    choices: vec![ChatChunkChoice {
-                                        index: 0,
-                                        delta: ChatChunkDelta {
-                                            role,
-                                            content: Some(piece),
-                                        },
-                                        finish_reason: None,
-                                    }],
-                                }
-                            });
-                    let final_chunk = ChatCompletionChunk {
-                        id,
-                        object: "chat.completion.chunk",
-                        created,
-                        model: model.clone(),
-                        choices: vec![ChatChunkChoice {
-                            index: 0,
-                            delta: ChatChunkDelta {
-                                role: None,
-                                content: None,
-                            },
-                            finish_reason: Some("stop"),
-                        }],
-                    };
-                    capture_chat_memories(
-                        &state,
-                        &repo,
-                        profile_agent_id.as_deref(),
-                        &payload.messages,
-                        &completion.output,
-                        model.as_str(),
-                        false,
-                    )
-                    .await;
-                    return stream_response(content_iter.chain(std::iter::once(final_chunk)));
-                }
-
-                capture_chat_memories(
-                    &state,
-                    &repo,
-                    profile_agent_id.as_deref(),
-                    &payload.messages,
-                    &completion.output,
-                    model.as_str(),
-                    false,
-                )
-                .await;
                 ChatCompletionResponse {
                     id: format!("chatcmpl-{}", request_id),
                     object: "chat.completion",
@@ -991,7 +905,93 @@ pub(crate) async fn chat_completions_handler(
         }
     };
 
-    (StatusCode::OK, Json(response)).into_response()
+    let capture = capture_chat_memories(
+        &state,
+        repo,
+        profile_agent_id.as_deref(),
+        &payload.messages,
+        &response.choices[0].message.content,
+        &response.model,
+        compress_results,
+    );
+    deliver_chat_response(repo_scope.as_ref(), &response, payload.stream, capture).await
+}
+
+fn chat_access_error(err: AppError) -> Response {
+    error_response(
+        status_for_app_error(err.code),
+        "invalid_request_error",
+        err.code,
+        &err.message,
+    )
+}
+
+async fn deliver_chat_response(
+    scope: Option<&RepoScope<'_>>,
+    response: &ChatCompletionResponse,
+    stream: bool,
+    capture: impl std::future::Future<Output = ()>,
+) -> Response {
+    // The capture future is lazy. Recheck before polling it and after its await.
+    if let Some(scope) = scope {
+        if let Err(err) = scope.revalidate() {
+            return chat_access_error(err);
+        }
+    }
+    capture.await;
+    if let Some(scope) = scope {
+        if let Err(err) = scope.revalidate() {
+            return chat_access_error(err);
+        }
+    }
+    if !stream {
+        return (StatusCode::OK, Json(response)).into_response();
+    }
+    let id = response.id.clone();
+    let model = &response.model;
+    let created = response.created;
+    let mut content_chunks = chunk_text(&response.choices[0].message.content, STREAM_CHUNK_CHARS);
+    if content_chunks.is_empty() {
+        content_chunks.push(String::new());
+    }
+    let chunk_id = id.clone();
+    let chunk_model = model.clone();
+    let chunk_created = created;
+    let content_iter = content_chunks
+        .into_iter()
+        .enumerate()
+        .map(move |(idx, piece)| {
+            let role = if idx == 0 { Some("assistant") } else { None };
+            ChatCompletionChunk {
+                id: chunk_id.clone(),
+                object: "chat.completion.chunk",
+                created: chunk_created,
+                model: chunk_model.clone(),
+                choices: vec![ChatChunkChoice {
+                    index: 0,
+                    delta: ChatChunkDelta {
+                        role,
+                        content: Some(piece),
+                    },
+                    finish_reason: None,
+                }],
+            }
+        });
+    let final_chunk = ChatCompletionChunk {
+        id,
+        object: "chat.completion.chunk",
+        created,
+        model: model.clone(),
+        choices: vec![ChatChunkChoice {
+            index: 0,
+            delta: ChatChunkDelta {
+                role: None,
+                content: None,
+            },
+            finish_reason: Some("stop"),
+        }],
+    };
+    stream_response(content_iter.chain(std::iter::once(final_chunk)))
 }
 
 struct ChatQueryContext {

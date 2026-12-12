@@ -743,6 +743,17 @@ impl AuthRuntime {
         repo_id: &str,
         operation: RepoOperation,
     ) -> Result<AuthContext, AppError> {
+        self.authorize_repo_binding(headers, repo_id, operation)
+            .await
+            .map(|(ctx, _)| ctx)
+    }
+
+    pub(crate) async fn authorize_repo_binding(
+        &self,
+        headers: &HeaderMap,
+        repo_id: &str,
+        operation: RepoOperation,
+    ) -> Result<(AuthContext, RepoAccessBinding), AppError> {
         let material = extract_credential(
             headers,
             &self.config.external_api_key_introspection.accepted_headers,
@@ -758,8 +769,8 @@ impl AuthRuntime {
                 )
                 .with_details(json!({ "auth_method": format!("{:?}", ctx.auth_method) })));
             }
-            self.access_store.authorize(&ctx, repo_id, operation)?;
-            return Ok(ctx);
+            let binding = self.access_store.authorize(&ctx, repo_id, operation)?;
+            return Ok((ctx, binding));
         }
 
         if let Some(ctx) = self.authenticate_static_token(&material)? {
@@ -769,8 +780,8 @@ impl AuthRuntime {
                     "static bearer token is not sufficient for encrypted repository data access",
                 ));
             }
-            self.access_store.authorize(&ctx, repo_id, operation)?;
-            return Ok(ctx);
+            let binding = self.access_store.authorize(&ctx, repo_id, operation)?;
+            return Ok((ctx, binding));
         }
 
         if !self.config.external_api_key_introspection.enabled
@@ -790,8 +801,8 @@ impl AuthRuntime {
                 }),
             )
             .await?;
-        self.access_store.authorize(&ctx, repo_id, operation)?;
-        Ok(ctx)
+        let binding = self.access_store.authorize(&ctx, repo_id, operation)?;
+        Ok((ctx, binding))
     }
 
     pub async fn authenticate_user_memory_sync(
@@ -1555,6 +1566,24 @@ mod tests {
             .await
             .expect("service token should be authorized by repo binding");
         assert_eq!(ctx.auth_method, AuthMethod::ServiceToken);
+
+        let scope = crate::repo_manager::scoped::RepoScope::authorize(
+            &runtime,
+            &headers,
+            "repo-1",
+            RepoOperation::Search,
+        )
+        .await
+        .expect("scope from service binding");
+        assert_eq!(scope.repo_id(), "repo-1");
+        assert!(crate::repo_manager::scoped::RepoScope::authorize(
+            &runtime,
+            &headers,
+            "repo-2",
+            RepoOperation::Search,
+        )
+        .await
+        .is_err());
 
         let err = runtime
             .authorize_repo_access(&headers, "repo-2", RepoOperation::Search)

@@ -254,7 +254,7 @@ fn effective_cost_per_million(cost_micros: u64, tokens: u64) -> Option<f64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::daemon::multi_repo::{RepoManager, RepoRuntime};
     use crate::index::{IndexConfig, Indexer};
@@ -281,6 +281,20 @@ mod tests {
         ),
         Box<dyn std::error::Error>,
     > {
+        build_test_state_with_encryption(repo_count, Default::default())
+    }
+
+    pub(in crate::api::v1) fn build_test_state_with_encryption(
+        repo_count: usize,
+        encryption: crate::repo_encryption::RepoEncryptionConfig,
+    ) -> Result<
+        (
+            AppState,
+            Vec<(String, Arc<crate::metrics::DelegationMetrics>)>,
+            TempDir,
+        ),
+        Box<dyn std::error::Error>,
+    > {
         let temp = TempDir::new()?;
         let state_root = temp.path().join("state");
         fs::create_dir_all(&state_root)?;
@@ -290,7 +304,7 @@ mod tests {
             None,
             false,
             crate::config::MemoryConversationConfig::default(),
-            crate::repo_encryption::RepoEncryptionConfig::default(),
+            encryption.clone(),
         ));
         let mut repo_metrics = Vec::new();
         let mut default_indexer: Option<Arc<Indexer>> = None;
@@ -309,7 +323,10 @@ mod tests {
                 Vec::new(),
                 true,
             )?;
-            let indexer = Arc::new(Indexer::with_config(repo_root.clone(), config)?);
+            let indexer = Arc::new(Indexer::with_config(
+                repo_root.clone(),
+                config.with_repo_encryption(encryption.clone()),
+            )?);
             let repo_id = crate::repo_manager::repo_fingerprint_sha256(&repo_root)?;
             let legacy_repo_id =
                 crate::repo_manager::fingerprint::legacy_repo_id_for_root(&repo_root);
@@ -381,7 +398,7 @@ mod tests {
                 crate::auth::AuthConfig::default(),
                 temp.path(),
             ),
-            repo_encryption: crate::repo_encryption::RepoEncryptionConfig::default(),
+            repo_encryption: encryption,
             default_agent_id: None,
             max_answer_tokens: 256,
             llm_config: crate::config::LlmConfig {

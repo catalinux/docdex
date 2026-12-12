@@ -1,6 +1,7 @@
 pub mod fingerprint;
 pub mod registry;
 pub mod resolution;
+pub mod scoped;
 
 pub use fingerprint::{normalize_path, repo_fingerprint_sha256};
 pub use registry::{
