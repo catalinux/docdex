@@ -439,6 +439,15 @@ impl McpProxy {
     }
 
     #[cfg(test)]
+    pub(crate) async fn sweep_aged_sessions_for_tests(&self) {
+        let stale = Instant::now() - Duration::from_secs(SESSION_IDLE_TIMEOUT_SECS + 1);
+        for entry in self.sessions.write().await.values_mut() {
+            entry.last_active = stale;
+        }
+        self.cleanup_sessions().await;
+    }
+
+    #[cfg(test)]
     pub(crate) async fn hold_turn_for_tests(&self, id: &str) -> OwnedMutexGuard<()> {
         let serial = self.sessions.read().await[id].serial.clone();
         serial.lock_owned().await

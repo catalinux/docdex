@@ -86,6 +86,7 @@ struct RouterSession {
 
 #[derive(Clone)]
 struct SessionBinding {
+    _owner: Arc<()>,
     repo_root: PathBuf,
     child: Arc<McpProxy>,
     child_session_id: String,
@@ -161,11 +162,11 @@ impl McpProxyRouter {
             entry.bind_lock.clone()
         };
         let _bind_guard = bind_lock.lock().await;
-        let (existing_binding, owner) = {
+        let existing_binding = {
             let mut sessions = self.sessions.write().await;
             let entry = sessions.get_mut(session_id).ok_or(SessionExpired)?;
             entry.last_active = Instant::now();
-            (entry.binding.clone(), Arc::downgrade(&entry.activity))
+            entry.binding.clone()
         };
         if let Some(binding) = existing_binding {
             if binding.repo_root != repo_root {
@@ -177,13 +178,17 @@ impl McpProxyRouter {
             return self.touch_bound_session(session_id).await;
         }
         let child = self.ensure_child(&repo_root).await?;
-        let (child_session_id, rx) = child.create_owned_session(owner).await;
+        // Cancellation before publication must leave this child reclaimable
+        // even if the same router session successfully binds on a later attempt.
+        let owner = Arc::new(());
+        let (child_session_id, rx) = child.create_owned_session(Arc::downgrade(&owner)).await;
         let committed = {
             let mut sessions = self.sessions.write().await;
             if let Some(entry) = sessions.get_mut(session_id) {
                 entry.next_binding_generation =
                     entry.next_binding_generation.checked_add(1).unwrap_or(1);
                 let binding = SessionBinding {
+                    _owner: owner,
                     repo_root: repo_root.clone(),
                     child: child.clone(),
                     child_session_id: child_session_id.clone(),
@@ -829,6 +834,36 @@ mod tests {
 
         assert!(!cleanup.await?);
         assert_eq!(router.session_count_for_tests().await, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelled_bind_reclaims_only_uncommitted_children(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (router, _temp) = test_router(1)?;
+        let root = router.bootstrap_repo_root();
+        let child = router.ensure_child(&root).await?;
+        let id = router.create_direct_session().await?;
+        for attempt in 1..=3 {
+            // Stop after the router lookup, then block publication of the binding.
+            let children = router.children.write().await;
+            let mut bind = Box::pin(router.bind_session(&id, &root));
+            assert!(futures::poll!(&mut bind).is_pending());
+            let sessions = router.sessions.read().await;
+            drop(children);
+            assert!(futures::poll!(&mut bind).is_pending());
+            assert_eq!(child.session_count_for_tests().await, attempt);
+            assert!(sessions[&id].binding.is_none());
+            drop(bind);
+            drop(sessions);
+        }
+
+        router.bind_session(&id, &root).await?;
+        child.sweep_aged_sessions_for_tests().await;
+        assert_eq!(child.session_count_for_tests().await, 1);
+        router.touch_bound_session(&id).await?;
+        assert!(router.remove_session(&id).await);
+        assert_eq!(child.session_count_for_tests().await, 0);
         Ok(())
     }
 

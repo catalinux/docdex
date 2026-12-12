@@ -1335,7 +1335,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_session_recovery() -> Result<(), Box<dyn std::error::Error>> {
-        let (state, _temp) = build_test_state().await?;
+        let (state, _temp) = build_test_state_with_mcp_auth(Some("recovery-test")).await?;
         let router = state.mcp_router.as_ref().unwrap();
         router.set_max_sessions_for_tests(1);
         let post = |headers, payload| {
@@ -1345,7 +1345,7 @@ mod tests {
                 Json(payload),
             ))
         };
-        let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
+        let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"auth_token":"recovery-test"}});
         let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
             "params":{"name":"docdex_stats","arguments":{}}});
         let mut previous = None;
@@ -1383,6 +1383,14 @@ mod tests {
                 assert_eq!(stale.status(), StatusCode::NOT_FOUND, "{layer}");
                 assert_eq!(router.session_count_for_tests().await, 0);
             }
+            let mut invalid = initialize.clone();
+            invalid["params"]["auth_token"] = json!("invalid");
+            let denied = post(HeaderMap::new(), invalid).await;
+            assert!(!denied.headers().contains_key(MCP_SESSION_HEADER));
+            let body: Value =
+                serde_json::from_slice(&denied.into_body().collect().await?.to_bytes())?;
+            assert_eq!(body["error"]["data"]["code"], "unauthorized");
+            assert_eq!(router.session_count_for_tests().await, 0);
             previous = Some(id);
         }
         assert_eq!(
