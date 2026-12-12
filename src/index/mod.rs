@@ -1,3 +1,4 @@
+mod generated;
 mod ignore_rules;
 mod impact;
 pub(crate) mod libs;
@@ -1493,7 +1494,39 @@ impl Indexer {
         limit: usize,
     ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
         let _operation = crate::resources::Operation::enter(&self.repo_root, "search");
+        self.search_with_mode(query, limit, generated::Mode::configured())
+    }
 
+    fn search_with_mode(
+        &self,
+        query: &str,
+        limit: usize,
+        mode: generated::Mode,
+    ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
+        let result = self.lexical_search(query, limit, mode == generated::Mode::On)?;
+        if mode == generated::Mode::Shadow {
+            // A failed experiment must never suppress the original response.
+            match self.lexical_search(query, limit, true) {
+                Ok((candidate, _)) => {
+                    let changed = result
+                        .0
+                        .iter()
+                        .map(|h| &h.doc_id)
+                        .ne(candidate.iter().map(|h| &h.doc_id));
+                    debug!(target: "docdexd", changed, "generated ranking shadow comparison");
+                }
+                Err(_) => warn!(target: "docdexd", "generated ranking shadow comparison failed"),
+            }
+        }
+        Ok(result)
+    }
+
+    fn lexical_search(
+        &self,
+        query: &str,
+        limit: usize,
+        rerank: bool,
+    ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
         let raw = query.trim();
         if raw.is_empty() {
             return Err(SearchError::InvalidQuery {
@@ -1557,7 +1590,32 @@ impl Indexer {
         if let Some(generator) = snippet_generator.as_mut() {
             generator.set_max_num_chars(MAX_SNIPPET_CHARS);
         }
-        let top_docs = searcher.search(&tantivy_query, &TopDocs::with_limit(limit))?;
+        if limit == 0 {
+            return Ok((Vec::new(), query_meta));
+        }
+        let window = if rerank {
+            generated::window(limit)
+        } else {
+            limit
+        };
+        let collect = window.saturating_add(usize::from(rerank));
+        let mut top_docs = searcher.search(&tantivy_query, &TopDocs::with_limit(collect))?;
+        let truncated = top_docs.len() > window;
+        top_docs.truncate(window);
+        let exact = raw.replace('\\', "/");
+        let exact = exact.strip_prefix("./").unwrap_or(&exact);
+        // Use the same index snapshot and never synthesize a hit from disk.
+        if rerank && (exact.contains('/') || exact.contains('.')) && is_safe_rel_path(exact) {
+            let term = Term::from_field_text(self.doc_id_field, exact);
+            let lookup =
+                tantivy::query::TermQuery::new(term, tantivy::schema::IndexRecordOption::Basic);
+            if let Some((_, addr)) = searcher.search(&lookup, &TopDocs::with_limit(1))?.pop() {
+                if !top_docs.iter().any(|(_, doc)| *doc == addr) {
+                    top_docs.push((0.0, addr));
+                }
+            }
+        }
+        let mut evidence = HashMap::new();
         let mut results = Vec::with_capacity(top_docs.len());
         for (score, addr) in top_docs {
             let retrieved = match searcher.doc(addr) {
@@ -1580,7 +1638,15 @@ impl Indexer {
                 .get_first(self.path_field)
                 .and_then(|v| v.as_text().map(|s| s.to_string()))
                 .unwrap_or_default();
-            if !self.search_hit_still_exists(&rel_path) {
+            if !self.search_hit_still_exists(&rel_path)
+                || (rerank
+                    && (!is_safe_rel_path(&rel_path)
+                        || !should_index(
+                            &self.repo_root.join(&rel_path),
+                            &self.repo_root,
+                            &self.config,
+                        )))
+            {
                 debug!(
                     target: "docdexd",
                     %rel_path,
@@ -1590,6 +1656,12 @@ impl Indexer {
             }
             let path = rel_path.clone();
             let body_text = self.document_body_text(&retrieved, &rel_path)?;
+            if rerank {
+                evidence.insert(
+                    doc_id.clone(),
+                    generated::Evidence::new(&rel_path, &body_text),
+                );
+            }
             let summary = self.document_summary_text(&retrieved, &rel_path)?;
             let kind = self.document_kind_from_doc(&retrieved, &rel_path);
             let doc_type = document_type_for_path(&rel_path, kind);
@@ -1706,6 +1778,10 @@ impl Indexer {
             });
         }
         sort_hits_deterministically(&mut results);
+        if rerank {
+            generated::rank(&mut results, evidence, exact, truncated);
+            results.truncate(limit);
+        }
         Ok((results, query_meta))
     }
 

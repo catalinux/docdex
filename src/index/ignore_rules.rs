@@ -5,6 +5,8 @@ use walkdir::WalkDir;
 
 #[derive(Clone)]
 pub struct IgnoreMatcher {
+    root: PathBuf,
+    canonical_root: Option<PathBuf>,
     matchers: Vec<ScopedIgnore>,
 }
 
@@ -18,6 +20,15 @@ struct ScopedIgnore {
 
 impl IgnoreMatcher {
     pub fn is_ignored(&self, path: &Path, is_dir: bool) -> bool {
+        // Indexer opens a canonical root, but configuration can be built with
+        // an ordinary Windows path (without the verbatim prefix) or a symlink.
+        // Match against the same spelling that Gitignore was compiled with.
+        let rebased = self
+            .canonical_root
+            .as_ref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .map(|relative| self.root.join(relative));
+        let path = rebased.as_deref().unwrap_or(path);
         let mut ignored: Option<bool> = None;
         for scoped in &self.matchers {
             if !path.starts_with(&scoped.root) {
@@ -94,5 +105,12 @@ pub fn build_ignore_matcher(root: &Path, excluded_dirs: &[String]) -> Option<Ign
             .then(a.priority.cmp(&b.priority))
             .then_with(|| a.root.cmp(&b.root))
     });
-    Some(IgnoreMatcher { matchers })
+    Some(IgnoreMatcher {
+        root: root.to_owned(),
+        canonical_root: root
+            .canonicalize()
+            .ok()
+            .filter(|canonical| canonical != root),
+        matchers,
+    })
 }
