@@ -7,7 +7,7 @@ use std::env;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch, Mutex, OwnedMutexGuard, OwnedSemaphorePermit, RwLock, Semaphore};
 
@@ -28,7 +28,18 @@ pub struct McpProxy {
     next_id: AtomicU64,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("unknown or expired MCP session; initialize a new session")]
+pub(crate) struct SessionExpired;
+
+#[derive(Debug, thiserror::Error)]
+#[error("mcp proxy shutdown")]
+pub(crate) struct ProxyShutdown;
+
 struct SessionEntry {
+    // The router owns idle expiry while its binding exists. A weak reference
+    // lets the proxy reap orphans if binding or teardown is interrupted.
+    router_owner: Weak<()>,
     sender: mpsc::Sender<Value>,
     last_active: Instant,
     cancel: watch::Sender<bool>,
@@ -151,12 +162,7 @@ impl McpProxy {
         mut request: Value,
     ) -> Result<Value> {
         let (child_id, client_id) = assign_child_id(&mut request, &self.next_id)?;
-        let service = self
-            .service
-            .lock()
-            .await
-            .clone()
-            .ok_or_else(|| anyhow!("mcp proxy shutdown"))?;
+        let service = self.service.lock().await.clone().ok_or(ProxyShutdown)?;
         let timeout = mcp_proxy_timeout_for_request(&request);
         let started = Instant::now();
         let mut session_request = self.begin_session_request(session_id, &client_id).await?;
@@ -224,12 +230,20 @@ impl McpProxy {
     }
 
     pub async fn create_session(&self) -> (String, mpsc::Receiver<Value>) {
+        self.create_owned_session(Weak::new()).await
+    }
+
+    pub(crate) async fn create_owned_session(
+        &self,
+        router_owner: Weak<()>,
+    ) -> (String, mpsc::Receiver<Value>) {
         let session_id = format!("mcp-{}", uuid::Uuid::new_v4());
         let (tx, rx) = mpsc::channel(64);
         let (cancel, _cancel_rx) = watch::channel(false);
         self.sessions.write().await.insert(
             session_id.clone(),
             SessionEntry {
+                router_owner,
                 sender: tx,
                 last_active: Instant::now(),
                 cancel,
@@ -246,12 +260,7 @@ impl McpProxy {
         request: Value,
         timeout: Duration,
     ) -> Result<Option<Value>> {
-        let service = self
-            .service
-            .lock()
-            .await
-            .clone()
-            .ok_or_else(|| anyhow!("mcp proxy shutdown"))?;
+        let service = self.service.lock().await.clone().ok_or(ProxyShutdown)?;
         // McpService's generated dispatch future is intentionally boxed at the
         // proxy boundary. Inlining it into every caller made McpProxy::call's
         // debug future exceed the default 2 MiB Rust test-thread stack on
@@ -302,14 +311,24 @@ impl McpProxy {
         }
     }
 
+    pub(crate) async fn active_since(&self, id: &str, cutoff: Instant) -> bool {
+        self.sessions
+            .read()
+            .await
+            .get(id)
+            .is_some_and(|entry| entry.last_active > cutoff || entry.cancel.receiver_count() > 0)
+    }
+
     async fn cleanup_sessions(&self) {
         let mut sessions = self.sessions.write().await;
         let now = Instant::now();
         let expired: Vec<String> = sessions
             .iter()
             .filter(|(_, entry)| {
-                now.duration_since(entry.last_active)
-                    >= Duration::from_secs(SESSION_IDLE_TIMEOUT_SECS)
+                entry.router_owner.strong_count() == 0
+                    && entry.cancel.receiver_count() == 0
+                    && now.duration_since(entry.last_active)
+                        >= Duration::from_secs(SESSION_IDLE_TIMEOUT_SECS)
             })
             .map(|(session_id, _)| session_id.clone())
             .collect();
@@ -323,6 +342,12 @@ impl McpProxy {
             .collect();
         drop(sessions);
         if !expired.is_empty() {
+            tracing::debug!(
+                layer = "proxy",
+                reason = "idle",
+                count = expired.len(),
+                "MCP sessions expired"
+            );
             for (_, entry) in &expired {
                 let _ = entry.cancel.send(true);
             }
@@ -342,9 +367,9 @@ impl McpProxy {
     ) -> Result<SessionRequest> {
         let request_key = request_id_key(request_id)?;
         let mut sessions = self.sessions.write().await;
-        let entry = sessions
-            .get_mut(session_id)
-            .ok_or_else(|| anyhow!("unknown or expired mcp proxy session"))?;
+        let entry = sessions.get_mut(session_id).ok_or(SessionExpired)?;
+        // Dropping a disconnected HTTP future also drops its watch receiver.
+        entry.requests.retain(|_, cancel| !cancel.is_closed());
         if entry.requests.contains_key(&request_key) {
             return Err(anyhow!(
                 "duplicate in-flight MCP request id for this session"
@@ -374,15 +399,14 @@ impl McpProxy {
     async fn finish_session_request(&self, session_id: &str, request_key: &str) {
         if let Some(entry) = self.sessions.write().await.get_mut(session_id) {
             entry.requests.remove(request_key);
+            entry.last_active = Instant::now();
         }
     }
 
     async fn cancel_session_request(&self, session_id: &str, request_id: &Value) -> Result<bool> {
         let request_key = request_id_key(request_id)?;
         let mut sessions = self.sessions.write().await;
-        let entry = sessions
-            .get_mut(session_id)
-            .ok_or_else(|| anyhow!("unknown or expired mcp proxy session"))?;
+        let entry = sessions.get_mut(session_id).ok_or(SessionExpired)?;
         entry.last_active = Instant::now();
         let Some(cancel) = entry.requests.get(&request_key) else {
             return Ok(false);
@@ -392,9 +416,7 @@ impl McpProxy {
 
     pub(crate) async fn touch_session(&self, session_id: &str) -> Result<()> {
         let mut sessions = self.sessions.write().await;
-        let entry = sessions
-            .get_mut(session_id)
-            .ok_or_else(|| anyhow!("unknown or expired mcp proxy session"))?;
+        let entry = sessions.get_mut(session_id).ok_or(SessionExpired)?;
         entry.last_active = Instant::now();
         Ok(())
     }
@@ -408,6 +430,23 @@ impl McpProxy {
         if let Some(service) = service {
             service.remove_session(session_id).await;
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn age_for_tests(&self, id: &str) {
+        self.sessions.write().await.get_mut(id).unwrap().last_active =
+            Instant::now() - Duration::from_secs(SESSION_IDLE_TIMEOUT_SECS + 1);
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn hold_turn_for_tests(&self, id: &str) -> OwnedMutexGuard<()> {
+        let serial = self.sessions.read().await[id].serial.clone();
+        serial.lock_owned().await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn session_count_for_tests(&self) -> usize {
+        self.sessions.read().await.len()
     }
 
     #[cfg(test)]
@@ -867,6 +906,41 @@ mod tests {
         assert!(err.to_string().contains("mcp proxy timeout"));
         let _ = release_tx.send(());
         blocker.await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cleanup_defers_to_live_router_and_reaps_orphans(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (proxy, _temp) = build_test_proxy(1)?;
+        let owner = Arc::new(());
+        let (id, _rx) = proxy.create_owned_session(Arc::downgrade(&owner)).await;
+        proxy.age_for_tests(&id).await;
+        proxy.cleanup_sessions().await;
+        assert_eq!(proxy.session_count_for_tests().await, 1);
+        drop(owner);
+        proxy.cleanup_sessions().await;
+        assert_eq!(proxy.session_count_for_tests().await, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cleanup_protects_active_request() -> Result<(), Box<dyn std::error::Error>> {
+        let (proxy, _temp) = build_test_proxy(1)?;
+        let (id, _rx) = proxy.create_session().await;
+        let request = proxy.begin_session_request(&id, &json!(1)).await?;
+        proxy.age_for_tests(&id).await;
+        proxy.cleanup_sessions().await;
+        assert!(proxy.sessions.read().await.contains_key(&id));
+        proxy
+            .finish_session_request(&id, &request.request_key)
+            .await;
+        drop(request);
+        proxy.cleanup_sessions().await;
+        assert!(proxy.sessions.read().await.contains_key(&id));
+        proxy.age_for_tests(&id).await;
+        proxy.cleanup_sessions().await;
+        assert_eq!(proxy.session_count_for_tests().await, 0);
         Ok(())
     }
 
