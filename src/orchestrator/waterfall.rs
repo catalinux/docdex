@@ -175,6 +175,7 @@ pub async fn run_waterfall(request: WaterfallRequest<'_>) -> Result<WaterfallRes
     let (top_score, top_score_normalized, local_match_ratio) = if request.skip_local_search {
         (None, None, None)
     } else {
+        let initial_count = search_response.hits.len();
         search_response.hits = filter_local_hits_with_llm(
             request.query,
             intent,
@@ -203,6 +204,10 @@ pub async fn run_waterfall(request: WaterfallRequest<'_>) -> Result<WaterfallRes
             top_score_normalized = None;
             local_match_ratio = Some(0.0);
         }
+        if let Some(query) = search_response.meta.as_mut().and_then(|meta| meta.query.as_mut()) {
+            query.omit("relevance", initial_count.saturating_sub(search_response.hits.len()));
+        }
+        crate::index::annotate_hits(&mut search_response.hits);
         search_response.top_score = top_score;
         search_response.top_score_camel = top_score;
         search_response.top_score_normalized = top_score_normalized;

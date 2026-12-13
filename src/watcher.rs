@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 const WATCH_EVENT_CAPACITY: usize = 256;
 const WATCH_ACTION_CAPACITY: usize = 256;
@@ -86,8 +86,32 @@ pub fn spawn(indexer: Arc<Indexer>) -> Result<WatcherHandle> {
         "docdex file watcher active"
     );
     let worker_task = tokio::spawn(async move {
-        while let Some(actions) = next_action_batch(&mut rx, &action_overflowed).await {
-            process_action_batch(&indexer, actions).await;
+        let mut cursor = String::new();
+        let mut ticks = tokio::time::interval(Duration::from_secs(30));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ticks.tick().await;
+        loop {
+            // Keep the batch future alive across ticks so a partially drained batch cannot be lost.
+            let batch = next_action_batch(&mut rx, &action_overflowed);
+            tokio::pin!(batch);
+            loop {
+                tokio::select! {
+                    actions=&mut batch=>{
+                        let Some(actions)=actions else{return;};
+                        process_action_batch(&indexer,actions).await;
+                        break;
+                    }
+                    _=ticks.tick()=>{
+                        let index=indexer.clone();
+                        let after=cursor.clone();
+                        match tokio::task::spawn_blocking(move||index.verify_batch(&after,32)).await{
+                            Ok(Ok(next))=>cursor=next,
+                            Ok(Err(err))=>warn!(error=?err,"content verification failed"),
+                            Err(err)=>warn!(error=?err,"content verification aborted"),
+                        }
+                    }
+                }
+            }
         }
     });
     Ok(WatcherHandle {
@@ -178,68 +202,23 @@ fn coalesce_actions(actions: Vec<WatchAction>) -> Vec<WatchAction> {
 }
 
 async fn process_action_batch(indexer: &Arc<Indexer>, actions: Vec<WatchAction>) {
-    for action in actions {
-        let idx = Arc::clone(indexer);
-        match action {
-            WatchAction::Rescan => {
-                if let Err(err) = idx.reconcile_all().await {
-                    warn!(
-                        target: "docdexd",
-                        error = ?err,
-                        repo = %idx.repo_root().display(),
-                        "failed to reconcile index after a directory change or watcher overflow"
-                    );
-                } else {
-                    debug!(
-                        target: "docdexd",
-                        repo = %idx.repo_root().display(),
-                        "reconciled index after a directory change or watcher overflow"
-                    );
-                }
-            }
-            WatchAction::Upsert(path) => match idx.ingest_file(path.clone()).await {
-                Ok(decision) => {
-                    if decision.should_index() {
-                        debug!(
-                            target: "docdexd",
-                            file = %path.display(),
-                            "indexed modified document"
-                        );
-                    } else {
-                        debug!(
-                            target: "docdexd",
-                            file = %path.display(),
-                            reason = ?decision.reason,
-                            "skipped file change"
-                        );
-                    }
-                }
-                Err(err) => {
-                    warn!(
-                        target: "docdexd",
-                        error = ?err,
-                        file = %path.display(),
-                        "failed to ingest file change"
-                    );
-                }
-            },
-            WatchAction::Delete(path) => {
-                if let Err(err) = idx.delete_file(path.clone()).await {
-                    warn!(
-                        target: "docdexd",
-                        error = ?err,
-                        file = %path.display(),
-                        "failed to remove deleted document from index"
-                    );
-                } else {
-                    debug!(
-                        target: "docdexd",
-                        file = %path.display(),
-                        "removed deleted document from index"
-                    );
-                }
-            }
-        }
+    let result = if actions.iter().any(|a| matches!(a, WatchAction::Rescan)) {
+        indexer.reconcile_all().await
+    } else {
+        let paths = actions
+            .into_iter()
+            .map(|a| match a {
+                WatchAction::Upsert(p) | WatchAction::Delete(p) => p,
+                WatchAction::Rescan => unreachable!(),
+            })
+            .collect();
+        let idx = indexer.clone();
+        tokio::task::spawn_blocking(move || idx.apply_watcher_batch(paths))
+            .await
+            .unwrap_or_else(|err| Err(anyhow!("watcher batch aborted: {err}")))
+    };
+    if let Err(err) = result {
+        warn!(target:"docdexd",error=?err,repo=%indexer.repo_root().display(),"failed to apply watcher batch");
     }
 }
 

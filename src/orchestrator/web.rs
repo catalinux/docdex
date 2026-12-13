@@ -1398,6 +1398,23 @@ pub async fn run_web_research(
 // A path request is resolved by the index, even when the file never mentions
 // its own name. Only trust the marker for the query that produced it.
 fn exact_indexed_path(query: &str, hit: &Hit) -> bool {
+    // This signal is attached only to a repo-local alias resolved by
+    // the index and verified against the selected document.
+    if hit
+        .retrieval_explanation
+        .as_ref()
+        .is_some_and(|e| e.signals.iter().any(|s| s == "manifest_alias"))
+    {
+        return crate::index::intent::classify(query).0 == "path";
+    }
+    if hit
+        .retrieval_explanation
+        .as_ref()
+        .is_some_and(|e| e.signals.iter().any(|s| s == "trace_location"))
+    {
+        let (kind, path) = crate::index::intent::classify(query);
+        return kind == "trace" && hit.rel_path == path;
+    }
     if !hit
         .retrieval_explanation
         .as_ref()

@@ -65,10 +65,10 @@ GENERATED_RANKING_MODES = ("off", "shadow", "on")
 
 
 @contextmanager
-def serve(binary, repo, generated_ranking="off"):
+def serve(binary, repo, generated_ranking="off", *, state_root=None, library_sources=None, mcp_max_results=None):
     if generated_ranking not in GENERATED_RANKING_MODES:
         raise ValueError("invalid generated ranking mode")
-    root = repo.parent
+    root = repo.parent if state_root is None else state_root
     state = root / "state"
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -89,10 +89,15 @@ def serve(binary, repo, generated_ranking="off"):
                DOCDEX_PERSONAL_PREFERENCES_ENABLED="0", DOCDEX_HTTP_BASE_URL=base,
                DOCDEX_DAEMON_LOCK_PATH=str(root / "daemon.lock"), DOCDEX_BROWSER_AUTO_INSTALL="0",
                DOCDEX_WORKSPACE_METADATA="0")
+    if mcp_max_results is not None:
+        env["DOCDEX_MCP_MAX_RESULTS"] = str(mcp_max_results)
     args = ["--repo", str(repo), "--state-dir", str(state)]
     start = time.perf_counter()
-    subprocess.run([binary, "index", *args], env=env, check=True, timeout=60, capture_output=True)
+    subprocess.run([binary, "index", *args], env=env, check=True, timeout=1200 if state_root else 60, capture_output=True)
     index_ms = (time.perf_counter() - start) * 1000
+    if library_sources:
+        subprocess.run([binary, "libs-ingest", *args, "--sources", str(library_sources)],
+                       env=env, check=True, timeout=60, capture_output=True)
     process = subprocess.Popen(
         [binary, "serve", *args, "--host", "127.0.0.1", "--port", str(port),
          "--enable-mcp=true", "--enable-memory=false", "--secure-mode=false",

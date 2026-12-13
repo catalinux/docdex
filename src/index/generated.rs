@@ -34,10 +34,11 @@ pub(super) struct Evidence {
 }
 
 impl Evidence {
-    pub(super) fn new(path: &str, body: &str) -> Self {
+    pub(super) fn new(path: &str, body: &str, cached: Option<[u8; 32]>) -> Self {
         Self {
             origin: classify(path, body),
-            digest: (!body.trim().is_empty()).then(|| Sha256::digest(body.as_bytes()).into()),
+            digest: (!body.trim().is_empty())
+                .then(|| cached.unwrap_or_else(|| Sha256::digest(body.as_bytes()).into())),
             initial: 0,
         }
     }
@@ -212,11 +213,22 @@ mod tests {
         let index = Indexer::with_config(repo.path().to_owned(), config)?;
         index.ensure_indexed_blocking()?;
         let pinned = index.reader.searcher();
-        let (legacy, _) = index.lexical_search(&pinned, "pinnedneedle", 1, false)?;
+        let (legacy, _) = index.lexical_search(&pinned, "pinnedneedle", 1, false, None)?;
         assert_eq!(legacy.len(), 1);
+        let shadow = index.search_with_mode("pinnedneedle", 1, Mode::Shadow)?.0;
+        assert_eq!(
+            serde_json::to_value(&legacy)?,
+            serde_json::to_value(&shadow)?
+        );
+        let verified = legacy.iter().map(|h| h.doc_id.as_str()).collect();
+        let comparison = index
+            .lexical_search(&pinned, "pinnedneedle", 1, true, Some(&verified))?
+            .0;
+        assert_eq!(comparison[0].doc_id, legacy[0].doc_id);
+        assert!(comparison[0].snippet.is_empty() && comparison[0].summary.is_empty());
         std::fs::write(&path, "different text after reload")?;
         index.ingest_file_blocking(path)?;
-        let (candidate, _) = index.lexical_search(&pinned, "pinnedneedle", 1, true)?;
+        let (candidate, _) = index.lexical_search(&pinned, "pinnedneedle", 1, true, None)?;
         assert_eq!(candidate[0].doc_id, legacy[0].doc_id);
         assert!(index.search("pinnedneedle", 1)?.is_empty());
         Ok(())

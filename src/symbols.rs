@@ -27,7 +27,7 @@ use tree_sitter_rust as ts_rust;
 use tree_sitter_swift as ts_swift;
 use tree_sitter_typescript as ts_typescript;
 
-const SYMBOLS_SCHEMA_VERSION: u32 = 5;
+pub(crate) const SYMBOLS_SCHEMA_VERSION: u32 = 5;
 const SYMBOLS_SCHEMA_MIN_VERSION: u32 = 1;
 const AST_NODE_STORE_LIMIT: usize = 50_000;
 const AST_NODE_NAME_LIMIT: usize = 120;
@@ -1612,7 +1612,7 @@ fn unique_legacy_path(base: &Path) -> PathBuf {
     candidate
 }
 
-fn current_parser_versions() -> serde_json::Value {
+pub(crate) fn current_parser_versions() -> serde_json::Value {
     serde_json::json!({
         "tree_sitter": TREE_SITTER_VERSION,
         "tree_sitter_html": "0.23.2",

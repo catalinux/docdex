@@ -2455,8 +2455,9 @@ pub async fn run_query(
     limit: usize,
     surface: RankingSurface,
 ) -> Result<SearchResponse> {
-    let (hits, query_meta) =
+    let (mut hits, query_meta) =
         search_with_optional_libs(indexer, libs_indexer, query, limit, surface)?;
+    crate::index::annotate_hits(&mut hits);
     let top_score = hits.first().map(|hit| hit.score);
     let top_score_normalized = top_score.map(normalize_score);
     Ok(SearchResponse {
@@ -2482,9 +2483,14 @@ fn search_with_optional_libs(
     limit: usize,
     surface: RankingSurface,
 ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
-    let (mut repo_hits, query_meta) = search_repo_with_bounded_refill(indexer, query, limit)?;
+    let (mut repo_hits, mut query_meta) = search_repo_with_bounded_refill(indexer, query, limit)?;
     if surface == RankingSurface::Search {
-        apply_ranking_deltas(indexer, &mut repo_hits, query, limit, surface)?;
+        if let Some(generation) = &mut query_meta.generation {
+            if !generation.partial {
+                apply_ranking_deltas(indexer, &mut repo_hits, query, limit, surface)?;
+                generation.partial |= *generation != indexer.generation();
+            }
+        }
     }
     let Some(libs) = libs_indexer else {
         return Ok((merge_hits(repo_hits, Vec::new(), limit), query_meta));
@@ -2496,7 +2502,10 @@ fn search_with_optional_libs(
             Vec::new()
         }
     };
-    Ok((merge_hits(repo_hits, libs_hits, limit), query_meta))
+    let count = repo_hits.len() + libs_hits.len();
+    let merged = merge_hits(repo_hits, libs_hits, limit);
+    query_meta.omit("merge_cutoff", count.saturating_sub(merged.len()));
+    Ok((merged, query_meta))
 }
 
 fn bounded_repo_candidate_limit(limit: usize) -> usize {
@@ -2603,6 +2612,12 @@ fn apply_symbol_matches(
         if let Some(idx) = by_path.get(&symbol_match.file).copied() {
             let hit = &mut hits[idx];
             let delta = hit.score * SYMBOL_SCORE_SCALE + boost;
+            if let Some(explanation) = &mut hit.retrieval_explanation {
+                explanation.signals.push("symbol_match_boost".into());
+                explanation
+                    .signals
+                    .push(format!("symbol_delta:{delta:+.4}"));
+            }
             hit.score += delta;
             if let Some(score_breakdown) = hit.score_breakdown.as_mut() {
                 score_breakdown.structural_relevance += delta;
@@ -2671,6 +2686,10 @@ fn apply_ast_matches(
         if let Some(idx) = by_path.get(&ast_match.file).copied() {
             let hit = &mut hits[idx];
             let delta = hit.score * AST_SCORE_SCALE + boost;
+            if let Some(explanation) = &mut hit.retrieval_explanation {
+                explanation.signals.push("ast_match_boost".into());
+                explanation.signals.push(format!("ast_delta:{delta:+.4}"));
+            }
             hit.score += delta;
             if let Some(score_breakdown) = hit.score_breakdown.as_mut() {
                 score_breakdown.structural_relevance += delta;
@@ -3252,17 +3271,20 @@ fn hit_from_snapshot(snapshot: DocSnapshot, snippet: Option<SnippetResult>) -> H
     }
 }
 
-fn path_hit_for_query(indexer: &Indexer, query: &str, window: usize) -> Result<Option<Hit>> {
+fn path_hit_for_query(
+    indexer: &Indexer,
+    query: &str,
+    window: usize,
+) -> Result<Option<(Hit, crate::index::IndexGeneration)>> {
     let Some(rel_path) = normalize_rel_path_input(query, indexer.repo_root()) else {
         return Ok(None);
     };
     if !is_explicit_path_query(&rel_path) {
         return Ok(None);
     }
-    let Some((doc, snippet)) = indexer.snapshot_with_snippet(&rel_path, None, window)? else {
-        return Ok(None);
-    };
-    Ok(Some(hit_from_snapshot(doc, snippet)))
+    let (snapshot, generation) =
+        indexer.observe_generation(|| indexer.snapshot_with_snippet(&rel_path, None, window))?;
+    Ok(snapshot.map(|(doc, snippet)| (hit_from_snapshot(doc, snippet), generation)))
 }
 
 fn merge_hits(repo_hits: Vec<Hit>, libs_hits: Vec<Hit>, limit: usize) -> Vec<Hit> {
@@ -3338,7 +3360,7 @@ fn query_overlap_ratio(tokens: &[String], text: &str) -> f32 {
 
 pub(crate) fn rerank_hits(query: &str, mut candidates: Vec<Hit>, limit: usize) -> Vec<Hit> {
     let tokens = extract_query_tokens(query);
-    for hit in candidates.iter_mut() {
+    for (i, hit) in candidates.iter_mut().enumerate() {
         let summary_overlap = query_overlap_ratio(&tokens, &hit.summary);
         let snippet_overlap = query_overlap_ratio(&tokens, &hit.snippet);
         let path_overlap = query_overlap_ratio(&tokens, &hit.rel_path);
@@ -3382,6 +3404,9 @@ pub(crate) fn rerank_hits(query: &str, mut candidates: Vec<Hit>, limit: usize) -
             ));
         }
 
+        if let Some(provenance) = &mut hit.provenance {
+            provenance.initial_rank.get_or_insert(i + 1);
+        }
         let origin_signal = match hit.snippet_origin.as_ref() {
             Some(SearchSnippetOrigin::Query) => "snippet_origin_query",
             Some(SearchSnippetOrigin::Preview) => "snippet_origin_preview",
@@ -3414,6 +3439,7 @@ pub(crate) fn rerank_hits(query: &str, mut candidates: Vec<Hit>, limit: usize) -
     if candidates.len() > limit {
         candidates.truncate(limit);
     }
+    crate::index::annotate_hits(&mut candidates);
     candidates
 }
 
@@ -3425,9 +3451,12 @@ fn now_epoch_ms() -> Result<u128> {
 
 pub(crate) fn build_search_meta(
     indexer: &Indexer,
-    query: Option<SearchQueryMeta>,
+    mut query: Option<SearchQueryMeta>,
     context_assembly: Option<ContextAssemblyMeta>,
 ) -> Result<SearchMeta> {
+    if let (Some(q), Some(assembly)) = (&mut query, &context_assembly) {
+        q.omit("token_budget", assembly.pruned.len());
+    }
     let generated_at_epoch_ms = now_epoch_ms()?;
     let last_updated = indexer.stats().ok().and_then(|s| s.last_updated_epoch_ms);
     let repo_id = repo_manager::repo_fingerprint_sha256(indexer.repo_root()).ok();
@@ -3808,9 +3837,13 @@ async fn search_handler(
 
     if !skip_local_search && !state.repo_encryption.is_enabled() {
         match path_hit_for_query(&repo.indexer, query, DEFAULT_SNIPPET_WINDOW) {
-            Ok(Some(hit)) => {
+            Ok(Some((hit, generation))) => {
                 let mut hits = vec![hit];
+                crate::index::annotate_hits(&mut hits);
                 let query_meta = Some(SearchQueryMeta {
+                    intent: crate::index::intent::classify(query).0,
+                    generation: Some(generation),
+                    omissions: Default::default(),
                     raw: query.to_string(),
                     effective: query.to_string(),
                     rewrite: QueryRewrite::None,
@@ -4071,6 +4104,7 @@ async fn search_handler(
             }
             let top_score_normalized = top_score.map(normalize_score);
             let web_context = web_context_from_status(&waterfall_result.tier2.status);
+            crate::index::annotate_hits(&mut hits);
             response.hits = hits;
             response.top_score = top_score;
             response.top_score_camel = top_score;

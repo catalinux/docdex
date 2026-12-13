@@ -253,6 +253,7 @@ fn finalize_search_response(
     let meta = crate::search::build_search_meta(indexer, query_meta, Some(context_assembly)).ok();
     let top_score_normalized = top_score.map(normalize_score);
     let web_context = web_context_from_status(&tier2_status);
+    crate::index::annotate_hits(&mut hits);
     response.hits = hits;
     response.top_score = top_score;
     response.top_score_camel = top_score;

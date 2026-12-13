@@ -107,9 +107,20 @@ Returns the optional-feature capability contract and bounded limits for retrieva
 
 Response fields include:
 - `contract_version`
-- retrieval feature flags (`score_breakdown`, `rerank`, `snippet_provenance`, `retrieval_explanation`, `batch_search`)
+- retrieval feature flags (`score_breakdown`, `rerank`, `snippet_provenance`, `retrieval_explanation`, `selection_reasons`, `batch_search`)
 - MCP/HTTP feature flags
 - limit values (`rerank_max_candidates`, `batch_search_max_queries`, `explanation_max_chars`)
+
+### Selection and freshness
+
+When `selection_reasons` is enabled, HTTP and MCP expose optional fields on search hits.
+
+- `provenance.initial_rank` is the first known one-based position in the originating candidate list. `provenance.rank` is the position in the returned list.
+- `retrieval_explanation.reason` identifies the main selection signal. Values include `lexical`, `symbol`, `ast`, `library`, `exact_path`, `trace`, `alias` and `rerank`. The `signals` array retains secondary signals and score changes.
+- `meta.query.intent` classifies the query. `meta.query.omissions` contains nonzero counters by stage, including `stale_content` and `token_budget`. `window_overflow_observed` is an indicator that another candidate existed. Counters do not estimate the number of matches outside the search window.
+- `meta.query.generation` identifies the repository snapshot. A partial generation means that the index layers could not be confirmed as a coherent set. Retry after indexing completes for a consistent result. The generation is also available on index status and MCP `docdex_stats`. Git revision and dirty state are observations at publication and can be null.
+
+Existing clients can ignore these additions. Clients sending older hits for reranking may omit the extra fields.
 
 ### Rerank
 
