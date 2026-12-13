@@ -25,7 +25,7 @@ Seteaza `DOCDEX_GENERATED_RANKING` in mediul procesului Docdex. Nu e necesara re
 | Valoare | Comportament |
 |---|---|
 | `off` (implicit) | Ranking lexical existent. Foloseste acest mod si pentru revenire. |
-| `shadow` | Ambele cautari folosesc acelasi snapshot Tantivy. Livreaza varianta existenta si scrie in logul debug daca ordinea difera, impreuna cu `legacy_elapsed_us` si `generated_elapsed_us`. |
+| `shadow` | Ambele cautari folosesc acelasi snapshot Tantivy. Livreaza varianta existenta si scrie in logul debug daca ordinea difera, impreuna cu `legacy_elapsed_us` si `generated_elapsed_us`. A doua trecere compara ID-urile, refoloseste verificarile comune si omite fragmentele. Timpul ei masoara doar comparatia, fara costul complet de livrare in modul `on`. |
 | `on` | Aplica noul ranking lexical inainte de top-k. Etapele ulterioare de ranking structural pot schimba ordinea. |
 
 Pentru k pozitiv, fereastra lexicala este `min(max(4*k, 16), k+64)`. Un rezultat suplimentar detecteaza truncarea. O cale relativa exacta, inclusiv cu separator Windows, se cauta separat prin ID in acelasi index si poate adauga un candidat. Nu citim documente neindexate ca fallback. In `retrieval_explanation.signals`, `lexical_rank` indica pozitia inainte si dupa ajustare in aceasta fereastra, iar `candidate_window_truncated` indica existenta altor candidati.
@@ -59,7 +59,7 @@ Pilotul MCP A3 a folosit acelasi executabil release Windows, 12 cazuri sintetice
 | shadow | 33/36 | 0.864 | 0.955 | 0.888 | 5.33 | 110.84 |
 | on | 36/36 | 1.000 | 0.955 | 0.968 | 3.63 | 92.16 |
 
-Pragul automat de 50 ms se aplica testului repo cu indexul de biblioteci prezent. Profilul suplimentar foloseste 16 documente identice, k=4, 20 de masuratori si 4.190.576 octeti in fereastra extinsa. SHA-256 masurat izolat a costat in medie 15,62 ms pe fereastra. Media izolata nu se poate scadea din p95 pentru a prezice o optimizare. Pastram `off` implicit. Inaintea activarii generale, evaluam amanarea construirii fragmentelor pana dupa selectia top-k si reutilizarea amprentelor calculate la ingestie, cu fallback pentru indexurile existente.
+Pragul automat de 50 ms se aplica testului repo cu indexul de biblioteci prezent. Profilul suplimentar foloseste 16 documente identice, k=4, 20 de masuratori si 4.190.576 octeti in fereastra extinsa. SHA-256 masurat izolat a costat in medie 15,62 ms pe fereastra. Media izolata nu se poate scadea din p95 pentru a prezice o optimizare. Pastram `off` implicit. Aceste rezultate T08 preced optimizarea descrisa mai jos.
 
 ### Verificare pe exemple sintetice
 
@@ -77,5 +77,87 @@ Testul `index::generated::tests::origins_and_exceptions` verifica eticheta de or
 Cele patru controale fara penalizare sunt codul manual, un fixture JSON, manifestul de build si fisierul cu marcaj `@generated editable`. Testul cu sase rapoarte identice verifica separat cele cinci penalizari pentru duplicate. Pentru `affected tests` cu un singur rezultat, codul manual urca de pe pozitia 7 pe pozitia 1 in pilotul MCP local.
 
 Limitele includ cod manual in directoare de rapoarte, bundle-uri fara sufix cunoscut si marcaje de generare dupa prima linie. Fisierele cu extensii excluse raman in afara indexului chiar daca exista o regula de clasificare pentru ele.
+
+## T09–T12 · Contracte si validare
+
+T09 adauga rangul initial, pozitia returnata, motivul selectiei si contoare pentru omisiuni. Testul `scripts/evaluation/test_surfaces.py` compara HTTP si MCP pe un proiect temporar, inclusiv pentru documentatia unei biblioteci si candidati vechi trimisi la rerank. Seteaza `DOCDEX_TEST_BINARY` la executabilul compilat pentru aceste teste.
+
+T10 marcheaza actualizarea in `index.pending` inainte sa modifice straturile. Publicarea inlocuieste atomic `index_ready.json` dupa commit, reload si actualizarea grafului. Generatia include identitatea repo-ului si a worktree-ului, revizia si starea Git observate la publicare, versiunile parserelor, simbolurilor si grafului si opstamp-ul Tantivy. Un repo fara Git are `revision` si `dirty` nule. In timpul unei scrieri, dupa o intrerupere sau in lipsa unui manifest compatibil, `partial=true` avertizeaza ca straturile pot proveni din momente diferite. Recuperarea necesita reconstructie. Un cititor MCP separat verifica opstamp-ul publicat de scriitorul HTTP.
+
+T11 pastreaza comparatia rapida a metadatelor la montare. Reconcilierea explicita compara si continutul cu digestul SHA-256 al textului indexat. Watcher-ul verifica pana la 32 de cai cunoscute la fiecare 30 de secunde. Descoperirea fisierelor noi ramane in sarcina notificarilor si a reconcilierii complete. Cautarea verifica rezultatele selectate si omite dovezile schimbate pana la reindexare. Snapshot-urile criptate raman independente de sursa de pe disc si nu publica digesturi ale textului in clar.
+
+T12 clasifica interogarile si foloseste, in modul `on`, locatii relative de forma `at function (src/module.ts:42:1)`. Fuzioneaza candidatul direct din acelasi index cu fereastra lexicala inainte de taiere. O cale indexata are prioritate fata de aliasuri. Sunt suportate numele din `package.json` si prefixele wildcard din `compilerOptions.paths` in fisiere JSON valide de maximum 128 KiB din radacina proiectului. Nu este un resolver TypeScript complet. Nu interpreteaza JSON cu comentarii, configuratii mostenite sau pachete externe.
+
+### Garantii dupa review
+
+- Un cititor MCP cu un snapshot existent lasa reconstructia in responsabilitatea writer-ului. In timpul unei publicari poate returna rezultate lexicale cu `partial=true`. Daca generatia se schimba in timpul citirii unei cai JSON sau YAML, raspunsul pastreaza ID-ul initial si marcheaza citirea partiala.
+- Citirile de simboluri si AST verifica sursa si stabilitatea generatiei. Cand dovada nu poate fi confirmata, datele structurale raman indisponibile pana la actualizare. Regula de izolare a snapshot-urilor criptate ramane activa.
+- Watcher-ul verifica starea actuala a fiecarei cai din lot. Un fisier lipsa sau exclus este eliminat din index. O eroare temporara la citire pastreaza documentul indexat pentru urmatoarea verificare. Loturile cu modificari publica o generatie la final, cu o singura citire a starii Git si o singura rescriere a manifestului. Commit-urile Tantivy raman per fisier.
+- Aliasurile validate beneficiaza de aceeasi protectie la filtrarea rezultatelor ca o cale exacta. La reranking repetat, `initial_rank` ramane prima pozitie cunoscuta, iar `rank` reflecta lista curenta.
+
+### Documente mari dupa optimizare
+
+Clasarea reutilizeaza digestul calculat la ingestie cand este disponibil. Pentru candidatii intermediari retine adresele documentelor si construieste fragmentele dupa selectia top-k. In lipsa digestului, deduplicarea calculeaza SHA-256 din corpul indexat.
+
+Profilul release pe Windows, cu aceleasi 16 documente si 20 de masuratori, a dat urmatoarele valori. Testul foloseste direct un index cu drept de scriere. A fost compilat inaintea corectiei separate de sincronizare pentru cititorii MCP read-only. Reindexarea unui alt proiect a rulat concomitent. Valorile sunt orientative.
+
+| Mod | p50 (ms) | p95 (ms) |
+|---|---:|---:|
+| off | 23.55 | 25.10 |
+| shadow | 49.27 | 51.31 |
+| on | 26.90 | 29.14 |
+
+Fata de masurarea T08, p95 cu ranking activ a scazut cu aproximativ 68%. In modul off a crescut de la 16.52 la 25.10 ms. Noul flux verifica si continutul rezultatelor si reciteste documentele selectate. Testul nu izoleaza costul fiecarei schimbari. Cu ranking activ, p95 in testul obisnuit pe repo a fost 4.82 ms si p95 pentru repo plus biblioteci a fost 6.25 ms.
+
+### Latenta dupa review
+
+Am repetat profilul release dupa eliminarea fragmentelor din trecerea experimentala `shadow`. Tabelul arata p95 in milisecunde. Prima rulare s-a suprapus cu indexarea de evaluare. Urmatoarele doua au rulat dupa terminarea ei.
+
+| Test | Cu indexare | Separat 1 | Separat 2 |
+|---|---:|---:|---:|
+| Documente mari, off | 23.98 | 22.92 | 25.24 |
+| Documente mari, shadow | 35.34 | 29.80 | 26.34 |
+| Documente mari, on | 33.66 | 27.99 | 29.48 |
+| Repo, on | 5.49 | 4.73 | 4.75 |
+| Repo si biblioteci, on | 6.75 | 6.08 | 6.48 |
+
+Intr-un repo Git temporar, modificarea simultana a 12 fisiere a produs o singura schimbare de generatie observata. Am verificat fiecare fisier prin `docdex_symbols`. Cele 22 de cautari MCP din timpul verificarii au reusit. Un fisier care nu mai putea fi decodat ca UTF-8 a fost omis la cautare, iar textul a redevenit disponibil dupa corectare.
+
+### Comparatie pe doua proiecte reale
+
+Foloseste Python 3 si doua executabile locale. Ruleaza comenzile din radacina Docdex, cu o cale de iesire noua pentru fiecare masuratoare. Fara `--binary`, scriptul interogheaza daemonul local deja pornit.
+
+```text
+python scripts/evaluation/checkout.py --repo <repo> --binary <T08> --mode on --out target/before.json
+python scripts/evaluation/checkout.py --repo <repo> --binary <T12> --mode on --baseline target/before.json --out target/after.json
+```
+
+Sunt 15 cazuri pe clasa si proiect, cu definitii distincte din 120 de fisiere urmarite in Git si indexate. Cazurile sunt determinate de surse. Comparatia refuza modificarea amprentei esantionului. Rapoartele contin identificatori si ranguri, fara interogari sau cod sursa. MRR@k este media inverselor rangurilor pana la pozitia k, cu zero pentru absente. Evaluatorul citeste limita publicata de `docdex_batch_search`, o inregistreaza in `cutoff` si refuza comparatiile cu limite diferite sau nedeclarate. Cu `--binary` seteaza `DOCDEX_MCP_MAX_RESULTS=10` doar in mediul temporar. Descrierile provin din separarea cuvintelor din identificatori. Rezultatele nu estimeaza precizia pentru intrebari scrise liber de utilizatori.
+
+Masurare pe Windows, 13 decembrie 2026. Prima coloana de rezultate provine de la daemonul anterior. T08 a reprodus aceleasi rezultate la reindexarea in stare temporara. Buildul T12 cu corectia cititorului MCP a reprodus toate cele 120 de ranguri ale primei rulari T12. Verificarea locala a reconcilierii a rulat pe Windows. WSL si Linux raman de verificat. T08 si T12 au avut rankingul activ. In masurarea initiala, MCP a limitat raspunsul la 8 rezultate, chiar daca evaluatorul a cerut 10. Cifrele de mai jos sunt recalculate din rangurile salvate pentru top 1 / top 8 / MRR@8.
+
+| Clasa | Initial | T08 | T12 |
+|---|---|---|---|
+| Simbol, 30 | 23 / 29 / 0.8483 | 23 / 29 / 0.8483 | 23 / 29 / 0.8483 |
+| Cale, 30 | 18 / 30 / 0.7708 | 30 / 30 / 1.0000 | 30 / 30 / 1.0000 |
+| Stack trace, 30 | 7 / 18 / 0.3637 | 8 / 18 / 0.3820 | 30 / 30 / 1.0000 |
+| Descriere, 30 | 6 / 14 / 0.2928 | 7 / 14 / 0.3094 | 7 / 14 / 0.3094 |
+| Total, 120 | 54 / 91 / 0.5689 | 68 / 91 / 0.6349 | 90 / 103 / 0.7894 |
+
+T12 a imbunatatit 22 de ranguri fata de T08, cate 11 in fiecare proiect, fara regresii observate in top 8. Toate castigurile suplimentare au venit din stack traces care contineau calea relativa corecta. Din cele 17 absente ramase, 16 sunt descrieri. Prioritatea urmatoare este testarea unor descrieri formulate manual si a urmelor incomplete, fara calea exacta.
+
+### Comparatie la limita MCP verificata de 10
+
+Dupa review, toate cele 120 de ranguri la limita de 8 au ramas identice cu cele ale versiunii T12 anterioare. Am repetat separat ambele masuratori cu limita 10 confirmata prin `tools/list`. Amprentele cazurilor coincid cu esantionul anterior. Fereastra de candidati depinde de k, deci rangurile pot varia si intre primele opt pozitii.
+
+| Clasa | T08 top 1 / top 10 / MRR@10 | T12 dupa review top 1 / top 10 / MRR@10 |
+|---|---|---|
+| Simbol, 30 | 23 / 29 / 0.8483 | 23 / 29 / 0.8483 |
+| Cale, 30 | 30 / 30 / 1.0000 | 30 / 30 / 1.0000 |
+| Stack trace, 30 | 8 / 19 / 0.3853 | 30 / 30 / 1.0000 |
+| Descriere, 30 | 7 / 14 / 0.3087 | 7 / 14 / 0.3087 |
+| Total, 120 | 68 / 92 / 0.6356 | 90 / 103 / 0.7892 |
+
+22 de ranguri au crescut si 98 au ramas identice, inclusiv absentele comune. Niciun rang nu a scazut. Comparatia la 10 rezultate foloseste T08 drept baza. Tabelul pentru opt rezultate include si daemonul folosit inainte de T08.
 
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)

@@ -46,6 +46,7 @@ pub struct IndexStatusResponse {
     pub status: String,
     pub ready: bool,
     pub indexing_in_progress: bool,
+    pub generation: crate::index::IndexGeneration,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reindex_job: Option<crate::index::ReindexJobStatus>,
     pub symbols_size_bytes: Option<u64>,
@@ -264,6 +265,7 @@ pub async fn index_status_handler(
         repo_root: repo.indexer.repo_root().display().to_string(),
         status: status.to_string(),
         ready,
+        generation: repo.indexer.generation(),
         indexing_in_progress,
         reindex_job,
         symbols_size_bytes: stats.as_ref().map(|value| value.symbols_size_bytes),

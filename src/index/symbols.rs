@@ -26,6 +26,7 @@ impl Indexer {
             return;
         };
         if let Err(err) = store.reset() {
+            self.generation.lock().partial = true;
             warn!(target: "docdexd", error = ?err, "failed to reset symbols store; continuing without clearing old symbols");
         }
     }
@@ -35,6 +36,7 @@ impl Indexer {
             return;
         };
         if let Err(err) = store.delete_symbols(rel_path) {
+            self.generation.lock().partial = true;
             warn!(target: "docdexd", error = ?err, rel_path = %rel_path, "failed to delete symbols record");
         }
     }
@@ -62,6 +64,7 @@ impl Indexer {
                 },
             );
             if let Err(err) = store.upsert_symbols(&ingest.rel_path, &payload) {
+                self.generation.lock().partial = true;
                 warn!(target: "docdexd", error = ?err, rel_path = %ingest.rel_path, "failed to persist symbols outcome");
             }
             let ast_payload = doc_symbols::build_ast_payload(
@@ -78,6 +81,7 @@ impl Indexer {
                 },
             );
             if let Err(err) = store.upsert_ast(&ingest.rel_path, &ast_payload) {
+                self.generation.lock().partial = true;
                 warn!(target: "docdexd", error = ?err, rel_path = %ingest.rel_path, "failed to persist ast outcome");
             }
             return;
@@ -95,6 +99,7 @@ impl Indexer {
                 },
             );
             if let Err(err) = store.upsert_symbols(&ingest.rel_path, &payload) {
+                self.generation.lock().partial = true;
                 warn!(target: "docdexd", error = ?err, rel_path = %ingest.rel_path, "failed to persist symbols outcome");
             }
             let ast_payload = doc_symbols::build_ast_payload(
@@ -111,6 +116,7 @@ impl Indexer {
                 },
             );
             if let Err(err) = store.upsert_ast(&ingest.rel_path, &ast_payload) {
+                self.generation.lock().partial = true;
                 warn!(target: "docdexd", error = ?err, rel_path = %ingest.rel_path, "failed to persist ast outcome");
             }
             return;
@@ -134,6 +140,7 @@ impl Indexer {
                     },
                 );
                 if let Err(err) = store.upsert_symbols(&ingest.rel_path, &payload) {
+                    self.generation.lock().partial = true;
                     warn!(target: "docdexd", error = ?err, rel_path = %ingest.rel_path, "failed to persist symbols outcome");
                 }
             }
@@ -149,6 +156,7 @@ impl Indexer {
                     },
                 );
                 if let Err(err) = store.upsert_symbols(&ingest.rel_path, &payload) {
+                    self.generation.lock().partial = true;
                     warn!(target: "docdexd", error = ?err, rel_path = %ingest.rel_path, "failed to persist symbols outcome");
                 }
             }
@@ -169,6 +177,7 @@ impl Indexer {
                 },
             );
             if let Err(err) = store.upsert_ast(&ingest.rel_path, &ast_payload) {
+                self.generation.lock().partial = true;
                 warn!(target: "docdexd", error = ?err, rel_path = %ingest.rel_path, "failed to persist ast outcome");
             }
         } else {
@@ -192,6 +201,7 @@ impl Indexer {
                         },
                     );
                     if let Err(err) = store.upsert_ast(&ingest.rel_path, &ast_payload) {
+                        self.generation.lock().partial = true;
                         warn!(target: "docdexd", error = ?err, rel_path = %ingest.rel_path, "failed to persist ast outcome");
                     }
                 }
@@ -210,6 +220,7 @@ impl Indexer {
                         },
                     );
                     if let Err(err) = store.upsert_ast(&ingest.rel_path, &ast_payload) {
+                        self.generation.lock().partial = true;
                         warn!(target: "docdexd", error = ?err, rel_path = %ingest.rel_path, "failed to persist ast outcome");
                     }
                 }

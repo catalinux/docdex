@@ -1,0 +1,300 @@
+use super::*;
+use sha2::{Digest, Sha256};
+use std::ops::Bound::{Excluded, Unbounded};
+
+impl FileStamp {
+    pub(super) fn matches_metadata(&self, other: &Self) -> bool {
+        self.bytes == other.bytes && self.modified_ns == other.modified_ns
+    }
+    pub(super) fn bind(&mut self, ingest: &DocumentIngest, encrypted: bool) {
+        if !encrypted && ingest.read_error.is_none() {
+            self.digest = Some(Sha256::digest(ingest.content.as_bytes()).into());
+        }
+    }
+    pub(super) fn matches_content(&self, path: &Path) -> bool {
+        self.check_content(path).unwrap_or(false)
+    }
+
+    fn check_content(&self, path: &Path) -> io::Result<bool> {
+        let Some(expected) = self.digest else {
+            return Ok(false);
+        };
+        let mut file = File::open(path)?.take(self.bytes.saturating_add(1));
+        let mut hash = Sha256::new();
+        let size = io::copy(&mut file, &mut hash)?;
+        Ok(size == self.bytes && <[u8; 32]>::from(hash.finalize()) == expected)
+    }
+}
+
+enum FileState {
+    Missing,
+    Excluded,
+    Changed(FileStamp, String),
+    Unchanged,
+    Unavailable(io::Error),
+}
+
+impl FileState {
+    fn from_probe(result: io::Result<Self>) -> Self {
+        match result {
+            Ok(state) => state,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Self::Missing,
+            Err(err) => Self::Unavailable(err),
+        }
+    }
+}
+
+impl Indexer {
+    pub(super) fn indexed_stamp(&self, path: &str) -> Option<FileStamp> {
+        self.file_stamps.lock().as_ref()?.get(path).cloned()
+    }
+    pub(super) fn evidence_current(&self, path: &str) -> bool {
+        if self.config.repo_encryption().is_enabled() {
+            return true;
+        }
+        self.indexed_stamp(path)
+            .is_none_or(|stamp| stamp.matches_content(&self.repo_root.join(path)))
+    }
+
+    // SQLite records carry no generation identifier. Only return them
+    // when the publication stayed stable and their source still matches.
+    pub(super) fn read_structural_evidence<T>(
+        &self,
+        path: &str,
+        read: impl FnOnce() -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        let (record, generation) = self.observe_generation(|| {
+            if !self.search_hit_allowed(path) || !self.evidence_current(path) {
+                return Ok(None);
+            }
+            read()
+        })?;
+        Ok(if generation.partial { None } else { record })
+    }
+
+    pub(super) fn retain_current_matches<T>(
+        &self,
+        rows: &mut Vec<T>,
+        generation: &IndexGeneration,
+        path: impl Fn(&T) -> &str,
+    ) {
+        if generation.partial {
+            rows.clear();
+            return;
+        }
+        rows.retain(|row| self.search_hit_allowed(path(row)) && self.evidence_current(path(row)));
+        if *generation != self.generation() {
+            rows.clear();
+        }
+    }
+
+    // Rotate by key so a batch never has to materialize the full manifest.
+    pub(crate) fn verify_batch(&self, after: &str, limit: usize) -> Result<String> {
+        let _gate = self.indexing_gate.acquire()?;
+        if self.config.repo_encryption().is_enabled() || self.generation().partial {
+            return Ok(String::new());
+        }
+        let keys: Vec<_> = {
+            let guard = self.file_stamps.lock();
+            let Some(map) = guard.as_ref() else {
+                return Ok(String::new());
+            };
+            map.range::<str, _>((Excluded(after), Unbounded))
+                .take(limit)
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
+        self.apply_paths(keys.iter().map(|key| self.repo_root.join(key)))?;
+        Ok(keys.last().cloned().unwrap_or_default())
+    }
+
+    // Notification events can be stale by the time the queue drains. Check
+    // the current state before deleting anything or replacing a document.
+    fn probe(&self, path: &Path, rel: &str, old: Option<&FileStamp>) -> io::Result<FileState> {
+        let resolved = path.canonicalize()?;
+        if resolved != path
+            || resolved.starts_with(&self.canonical_state_dir)
+            || !file_path_policy(path, Path::new(rel), &self.config).should_index()
+        {
+            return Ok(FileState::Excluded);
+        }
+        let metadata = resolved.metadata()?;
+        if !metadata.is_file()
+            || (metadata.len() > MAX_BINARY_FILE_BYTES && is_probably_binary(path)?)
+        {
+            return Ok(FileState::Excluded);
+        }
+        let stamp = FileStamp::from_metadata(&metadata)?;
+        if let Some(old) = old {
+            if old.matches_metadata(&stamp) && old.check_content(path)? {
+                return Ok(FileState::Unchanged);
+            }
+        }
+        Ok(FileState::Changed(stamp, fs::read_to_string(path)?))
+    }
+
+    pub(crate) fn apply_watcher_batch(&self, paths: Vec<PathBuf>) -> Result<()> {
+        let _gate = self.indexing_gate.acquire()?;
+        let _background = crate::resources::Background::enter();
+        if self.config.repo_encryption().is_enabled() {
+            return Ok(());
+        }
+        self.apply_paths(paths)
+    }
+
+    pub(super) fn apply_paths(&self, paths: impl IntoIterator<Item = PathBuf>) -> Result<()> {
+        let mut changed = false;
+        for path in paths {
+            let Ok(key) = self.rel_path(&path) else {
+                continue;
+            };
+            if !is_safe_rel_path(&key) {
+                continue;
+            }
+            let old = self.indexed_stamp(&key);
+            let state = FileState::from_probe(self.probe(&path, &key, old.as_ref()));
+            match state {
+                FileState::Unavailable(err) => {
+                    warn!(target:"docdexd",error=?err,rel_path=%key,"source unavailable; preserving indexed document for retry");
+                    continue;
+                }
+                FileState::Unchanged => continue,
+                FileState::Missing | FileState::Excluded if old.is_none() => continue,
+                FileState::Missing | FileState::Excluded => {
+                    if !changed {
+                        self.begin_update(false)?;
+                    }
+                    self.delete_file_uncoordinated(path, false)?;
+                }
+                FileState::Changed(stamp, content) => {
+                    if !changed {
+                        self.begin_update(false)?;
+                    }
+                    self.replace_document(&path, key, stamp, content)?;
+                }
+            }
+            changed = true;
+        }
+        if changed {
+            self.publish_generation()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unavailable_input_is_retried_and_batch_publishes_once() -> Result<()> {
+        assert!(matches!(
+            FileState::from_probe(Err(io::ErrorKind::PermissionDenied.into())),
+            FileState::Unavailable(_)
+        ));
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let root = repo.path().canonicalize()?;
+        let first = root.join("one.rs");
+        let second = root.join("two.rs");
+        fs::write(&first, "pub fn retained() {}")?;
+        fs::write(&second, "pub fn removed() {}")?;
+        let config = IndexConfig::with_overrides(
+            &root,
+            Some(state.path().to_path_buf()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(root.clone(), config)?;
+        index.reindex_all_blocking()?;
+        index.reconcile_all_blocking()?;
+        let before = index.generation();
+        let stamp = index.indexed_stamp("one.rs");
+        // A failed UTF-8 read exercises the same retry path on all platforms.
+        fs::write(&first, [0xff, 0xff])?;
+        index.verify_batch("", 32)?;
+        index.reconcile_all_blocking()?;
+        assert_eq!(before, index.generation());
+        assert_eq!(index.indexed_stamp("one.rs"), stamp);
+        assert!(index.fetch_document("one.rs")?.is_some());
+        assert!(index.read_symbols("one.rs")?.is_none());
+        fs::write(&first, "pub fn restored() {}")?;
+        index.verify_batch("", 32)?;
+        assert!(index
+            .read_symbols("one.rs")?
+            .unwrap()
+            .symbols
+            .iter()
+            .any(|s| s.name == "restored"));
+        let previous = index.generation();
+        fs::remove_file(&second)?;
+        fs::write(&first, "pub fn updated() {}")?;
+        let paths = [second, first].into_iter().enumerate().map(|(i, path)| {
+            if i == 1 {
+                let during = index.generation();
+                assert!(during.partial);
+                assert_eq!(during.id, previous.id);
+            }
+            path
+        });
+        index.apply_paths(paths)?;
+        assert!(!index.generation().partial);
+        assert_ne!(previous.id, index.generation().id);
+        assert!(index.indexed_stamp("two.rs").is_none());
+        assert_eq!(index.search("updated", 1)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn same_timestamp_and_size_are_verified_without_watcher() -> Result<()> {
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let path = repo.path().join("one.rs");
+        fs::write(&path, "pub fn alpha() {}")?;
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_path_buf()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let open = || Indexer::with_config(repo.path().to_path_buf(), config.clone());
+        let index = open()?;
+        index.reindex_all_blocking()?;
+        index.reconcile_all_blocking()?;
+        let time = fs::metadata(&path)?.modified()?;
+        drop(index);
+        fs::write(&path, "pub fn bravo() {}")?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .set_times(fs::FileTimes::new().set_modified(time))?;
+        let index = open()?;
+        assert!(!index.needs_reconciliation()?);
+        assert!(index.search("alpha", 2)?.is_empty());
+        assert!(index.snapshot_with_snippet("one.rs", None, 2)?.is_none());
+        assert!(index.read_symbols("one.rs")?.is_none());
+        assert!(index.read_ast("one.rs", 100)?.is_none());
+        assert!(index
+            .search_ast_kinds_with_mode(&["function".into()], 10, AstSearchMode::Any)?
+            .iter()
+            .all(|m| m.file != "one.rs"));
+        index.reconcile_all_blocking()?;
+        assert_eq!(index.search("bravo", 2)?.len(), 1);
+        assert!(index
+            .read_symbols("one.rs")?
+            .unwrap()
+            .symbols
+            .iter()
+            .any(|s| s.name == "bravo"));
+        assert!(index.read_ast("one.rs", 100)?.is_some());
+        fs::write(&path, "pub fn gamma() {}")?;
+        index.verify_batch("", 32)?;
+        assert_eq!(index.search("gamma", 2)?.len(), 1);
+        fs::remove_file(path)?;
+        index.reconcile_all_blocking()?;
+        assert!(index.read_symbols("one.rs")?.is_none());
+        assert!(index.indexed_stamp("one.rs").is_none());
+        Ok(())
+    }
+}

@@ -216,6 +216,7 @@ impl McpServer {
         let stats = self.indexer.stats()?;
         Ok(json!({
             "num_docs": stats.num_docs,
+            "generation": self.indexer.generation(),
             "state_dir": stats.state_dir.display().to_string(),
             "index_size_bytes": stats.index_size_bytes,
             "symbols_size_bytes": stats.symbols_size_bytes,

@@ -267,6 +267,9 @@ impl LibsIndexer {
                     raw: raw.to_string(),
                     effective: raw.to_string(),
                     rewrite: QueryRewrite::None,
+                    intent: super::intent::classify(raw).0,
+                    generation: None,
+                    omissions: Default::default(),
                 },
             ),
             Err(err) => {
@@ -284,6 +287,9 @@ impl LibsIndexer {
                             raw: raw.to_string(),
                             effective: sanitized.clone(),
                             rewrite: QueryRewrite::Sanitized,
+                            intent: super::intent::classify(raw).0,
+                            generation: None,
+                            omissions: Default::default(),
                         },
                     ),
                     Err(err2) => {
@@ -411,6 +417,7 @@ impl LibsIndexer {
                 .then_with(|| a.doc_id.cmp(&b.doc_id))
         });
 
+        super::annotate_hits(&mut results);
         Ok((results, query_meta))
     }
 

@@ -22,7 +22,7 @@ const IMPORT_TRACES_FILE: &str = "docdex.import_traces.jsonl";
 const IMPORT_TRACES_STATE_FILE: &str = "import_traces.jsonl";
 const UNRESOLVED_IMPORT_SAMPLE_LIMIT: usize = 5;
 const IMPACT_GRAPH_SCHEMA_NAME: &str = "docdex.impact_graph";
-const IMPACT_GRAPH_SCHEMA_VERSION: u32 = 2;
+pub(crate) const IMPACT_GRAPH_SCHEMA_VERSION: u32 = 2;
 
 use parser::{env_boolish, env_usize};
 

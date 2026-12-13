@@ -1,4 +1,8 @@
+mod content;
 mod generated;
+mod generation;
+pub(crate) mod intent;
+pub use generation::IndexGeneration;
 mod ignore_rules;
 mod impact;
 pub(crate) mod libs;
@@ -278,6 +282,7 @@ pub struct Indexer {
     symbols_store: Option<SymbolsStore>,
     indexing_gate: Arc<IndexingGate>,
     reindex_job: Arc<Mutex<Option<ReindexJobStatus>>>,
+    generation: Arc<Mutex<IndexGeneration>>,
     file_stamps: Arc<Mutex<Option<BTreeMap<String, FileStamp>>>>,
     _lifecycle_lock: Arc<File>,
 }
@@ -294,6 +299,8 @@ pub struct ReindexJobStatus {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct IndexReadyRecord {
+    #[serde(default)]
+    generation: Option<IndexGeneration>,
     indexed_at_epoch_ms: u128,
     docs_indexed: u64,
     #[serde(default)]
@@ -302,19 +309,28 @@ struct IndexReadyRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct FileStamp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    digest: Option<[u8; 32]>,
     bytes: u64,
     modified_ns: u128,
 }
 
 fn file_stamp(path: &Path) -> Result<FileStamp> {
-    let metadata = fs::metadata(path)?;
-    Ok(FileStamp {
-        bytes: metadata.len(),
-        modified_ns: metadata
-            .modified()?
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos(),
-    })
+    Ok(FileStamp::from_metadata(&fs::metadata(path)?)?)
+}
+
+impl FileStamp {
+    fn from_metadata(metadata: &fs::Metadata) -> io::Result<Self> {
+        Ok(Self {
+            bytes: metadata.len(),
+            digest: None,
+            modified_ns: metadata
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_nanos(),
+        })
+    }
 }
 
 struct IndexingGate {
@@ -405,6 +421,10 @@ pub enum ProvenanceAnchorKind {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct HitProvenance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_rank: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<usize>,
     pub doc_id: String,
     pub rel_path: String,
     pub path: String,
@@ -418,8 +438,44 @@ pub struct HitProvenance {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RetrievalExplanation {
     pub summary: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signals: Vec<String>,
+}
+
+/// Keep the first known position across ranking stages, but always expose
+/// the actual one-based position after the last sort or filter.
+pub(crate) fn annotate_hits(hits: &mut [Hit]) {
+    for (i, hit) in hits.iter_mut().enumerate() {
+        if let Some(provenance) = &mut hit.provenance {
+            provenance.initial_rank.get_or_insert(i + 1);
+            provenance.rank = Some(i + 1);
+        }
+        if let Some(explanation) = &mut hit.retrieval_explanation {
+            let has = |name: &str| explanation.signals.iter().any(|s| s == name);
+            let reason = if has("rerank_applied") {
+                "rerank"
+            } else if has("trace_location") {
+                "trace"
+            } else if has("manifest_alias") {
+                "alias"
+            } else if has("path_query_match") || has("exact_indexed_path") {
+                "exact_path"
+            } else if hit.doc_id.starts_with("libs:") {
+                "library"
+            } else if has("symbol_match_boost") {
+                "symbol"
+            } else if has("ast_match_boost") {
+                "ast"
+            } else {
+                "lexical"
+            };
+            if explanation.reason.as_deref() != Some(reason) {
+                explanation.reason = Some(reason.to_owned());
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -468,9 +524,22 @@ pub enum QueryRewrite {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SearchQueryMeta {
+    pub intent: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<IndexGeneration>,
     pub raw: String,
     pub effective: String,
     pub rewrite: QueryRewrite,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub omissions: BTreeMap<&'static str, usize>,
+}
+
+impl SearchQueryMeta {
+    pub(crate) fn omit(&mut self, reason: &'static str, count: usize) {
+        if count > 0 {
+            *self.omissions.entry(reason).or_default() += count;
+        }
+    }
 }
 
 #[derive(Error, Debug)]
@@ -522,6 +591,8 @@ pub(crate) fn build_hit_provenance(
         ProvenanceAnchorKind::FileLevelFallback
     };
     HitProvenance {
+        initial_rank: None,
+        rank: None,
         doc_id: doc_id.to_string(),
         rel_path: rel_path.to_string(),
         path: path.to_string(),
@@ -547,6 +618,7 @@ pub(crate) fn build_retrieval_explanation(
     };
     RetrievalExplanation {
         summary: truncated,
+        reason: None,
         signals,
     }
 }
@@ -871,10 +943,20 @@ impl Indexer {
             }
             return Err(err).context("record repo identity metadata");
         }
-        let file_stamps = fs::read(config.state_dir().join(INDEX_READY_FILENAME))
+        let mut generation = IndexGeneration::initial(&repo_root, &config, &index)?;
+        let mut file_stamps = None;
+        if let Some(record) = fs::read(config.state_dir().join(INDEX_READY_FILENAME))
             .ok()
             .and_then(|raw| serde_json::from_slice::<IndexReadyRecord>(&raw).ok())
-            .and_then(|record| record.files);
+        {
+            if let Some(old) = record.generation.filter(|g| generation.compatible(g)) {
+                generation = old;
+                file_stamps = record.files;
+            }
+        }
+        generation.partial |= config.state_dir().join("index.pending").exists()
+            || file_stamps.is_none()
+            || (!generation.encrypted && symbols_store.is_none());
         Ok(Self {
             repo_root,
             canonical_state_dir: config
@@ -899,6 +981,7 @@ impl Indexer {
             symbols_store,
             indexing_gate: Arc::new(IndexingGate::new()),
             reindex_job: Arc::new(Mutex::new(None)),
+            generation: Arc::new(Mutex::new(generation)),
             file_stamps: Arc::new(Mutex::new(file_stamps)),
             _lifecycle_lock: lifecycle_lock,
         })
@@ -1095,17 +1178,17 @@ impl Indexer {
     }
 
     pub fn ensure_indexed_blocking(&self) -> Result<bool> {
-        if self.index_ready_marker_exists() {
+        // Only the writer can repair an interrupted publication. A reader
+        // may still serve its committed snapshot with explicit partial status.
+        if self.is_read_only() && self.index_ready() {
+            self.generation();
             return Ok(false);
         }
-        if self.seed_index_ready_marker()? {
+        if self.index_ready_marker_exists() && !self.generation().partial {
             return Ok(false);
         }
         let _gate = self.indexing_gate.acquire()?;
-        if self.index_ready_marker_exists() {
-            return Ok(false);
-        }
-        if self.seed_index_ready_marker()? {
+        if self.index_ready_marker_exists() && !self.generation().partial {
             return Ok(false);
         }
         let _background = crate::resources::Background::enter();
@@ -1184,7 +1267,7 @@ impl Indexer {
 
     fn reindex_all_uncoordinated(&self) -> Result<()> {
         let _operation = crate::resources::Operation::enter(&self.repo_root, "full_reindex");
-        self.clear_index_ready_marker();
+        self.begin_update(true)?;
         let writer_arc = self.writer()?;
         let mut writer = writer_arc.lock();
         writer.delete_all_documents()?;
@@ -1203,7 +1286,7 @@ impl Indexer {
                         &self.config,
                     )
             })
-            .filter_map(|e| e.ok())
+            .filter_map(|e| e.map_err(|_| self.generation.lock().partial = true).ok())
             .filter(|e| e.file_type().is_file())
         {
             let path = entry.path();
@@ -1211,8 +1294,9 @@ impl Indexer {
             if !decision.should_index() {
                 continue;
             }
-            let stamp = file_stamp(path)?;
-            let ingest = self.add_document(&mut writer, path)?;
+            let mut stamp = file_stamp(path)?;
+            let ingest = self.add_document(&mut writer, path, fs::read_to_string(path))?;
+            stamp.bind(&ingest, self.config.repo_encryption().is_enabled());
             stamps.insert(ingest.rel_path.clone(), stamp);
             self.maybe_update_symbols(&ingest);
             if let Some(job) = self.reindex_job.lock().as_mut() {
@@ -1235,7 +1319,7 @@ impl Indexer {
             self.write_impact_graph(impact_edges.into_iter().collect(), impact_diagnostics)?;
         }
         *self.file_stamps.lock() = Some(stamps);
-        self.write_index_ready_marker(self.num_docs())?;
+        self.publish_generation()?;
         if let Err(err) = self.ensure_run_tests_config() {
             warn!(
                 target: "docdexd",
@@ -1371,10 +1455,10 @@ impl Indexer {
     pub(crate) fn ingest_file_blocking(&self, file: PathBuf) -> Result<FileDecision> {
         let _gate = self.indexing_gate.acquire()?;
         let _background = crate::resources::Background::enter();
-        self.ingest_file_uncoordinated(file)
+        self.ingest_file_uncoordinated(file, true)
     }
 
-    fn ingest_file_uncoordinated(&self, file: PathBuf) -> Result<FileDecision> {
+    fn ingest_file_uncoordinated(&self, file: PathBuf, publish: bool) -> Result<FileDecision> {
         let _operation = crate::resources::Operation::enter(&self.repo_root, "incremental_index");
         let path = file.canonicalize().context("resolve file")?;
         let decision = decide_file(&path, &self.repo_root, &self.config);
@@ -1383,23 +1467,40 @@ impl Indexer {
         }
         let rel = self.rel_path(&path)?;
         let stamp = file_stamp(&path)?;
-        if self
-            .file_stamps
-            .lock()
-            .as_ref()
-            .and_then(|stamps| stamps.get(&rel))
-            == Some(&stamp)
+        if publish
+            && self.indexed_stamp(&rel).is_some_and(|old| {
+                old.matches_metadata(&stamp)
+                    && (self.config.repo_encryption().is_enabled() || old.matches_content(&path))
+            })
         {
             let _cached =
                 crate::resources::Operation::enter(&self.repo_root, "unchanged_file_skipped");
             return Ok(decision);
         }
+        let content = fs::read_to_string(&path)?;
+        if publish {
+            self.begin_update(false)?;
+        }
+        self.replace_document(&path, rel, stamp, content)?;
+        if publish {
+            self.publish_generation()?;
+        }
+        Ok(decision)
+    }
+
+    fn replace_document(
+        &self,
+        path: &Path,
+        rel: String,
+        mut stamp: FileStamp,
+        content: String,
+    ) -> Result<()> {
         let writer_arc = self.writer()?;
         let mut writer = writer_arc.lock();
         let term = Term::from_field_text(self.doc_id_field, &rel);
         writer.delete_term(term);
-        let stamp = file_stamp(&path)?;
-        let ingest = self.add_document(&mut writer, &path)?;
+        let ingest = self.add_document(&mut writer, path, Ok(content))?;
+        stamp.bind(&ingest, self.config.repo_encryption().is_enabled());
         self.maybe_update_symbols(&ingest);
         writer.commit()?;
         self.reader.reload()?;
@@ -1413,8 +1514,7 @@ impl Indexer {
         if let Some(stamps) = self.file_stamps.lock().as_mut() {
             stamps.insert(rel, stamp);
         }
-        self.write_index_ready_marker(self.num_docs())?;
-        Ok(decision)
+        Ok(())
     }
 
     pub async fn delete_file(&self, file: PathBuf) -> Result<()> {
@@ -1430,15 +1530,18 @@ impl Indexer {
     pub(crate) fn delete_file_blocking(&self, file: PathBuf) -> Result<()> {
         let _gate = self.indexing_gate.acquire()?;
         let _background = crate::resources::Background::enter();
-        self.delete_file_uncoordinated(file)
+        self.delete_file_uncoordinated(file, true)
     }
 
-    fn delete_file_uncoordinated(&self, file: PathBuf) -> Result<()> {
+    fn delete_file_uncoordinated(&self, file: PathBuf, publish: bool) -> Result<()> {
         let _operation = crate::resources::Operation::enter(&self.repo_root, "incremental_delete");
         let rel = match self.rel_path(&file) {
             Ok(rel) => rel,
             Err(_) => return Ok(()),
         };
+        if publish {
+            self.begin_update(false)?;
+        }
         let writer_arc = self.writer()?;
         let mut writer = writer_arc.lock();
         let term = Term::from_field_text(self.doc_id_field, &rel);
@@ -1452,7 +1555,9 @@ impl Indexer {
         if let Some(stamps) = self.file_stamps.lock().as_mut() {
             stamps.remove(&rel);
         }
-        self.write_index_ready_marker(self.num_docs())?;
+        if publish {
+            self.publish_generation()?;
+        }
         Ok(())
     }
 
@@ -1518,7 +1623,11 @@ impl Indexer {
         limit: usize,
     ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
         let _operation = crate::resources::Operation::enter(&self.repo_root, "search");
-        self.search_with_mode(query, limit, generated::Mode::configured())
+        let ((hits, mut meta), generation) = self.observe_generation(|| {
+            self.search_with_mode(query, limit, generated::Mode::configured())
+        })?;
+        meta.generation = Some(generation);
+        Ok((hits, meta))
     }
 
     fn search_with_mode(
@@ -1529,14 +1638,16 @@ impl Indexer {
     ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
         let searcher = self.reader.searcher();
         if mode != generated::Mode::Shadow {
-            return self.lexical_search(&searcher, query, limit, mode == generated::Mode::On);
+            return self.lexical_search(&searcher, query, limit, mode == generated::Mode::On, None);
         }
         let started = Instant::now();
-        let result = self.lexical_search(&searcher, query, limit, false)?;
+        let result = self.lexical_search(&searcher, query, limit, false, None)?;
         let legacy_elapsed_us = started.elapsed().as_micros() as u64;
         // A failed experiment must never suppress the original response.
         let started = Instant::now();
-        let candidate = self.lexical_search(&searcher, query, limit, true);
+        let verified: std::collections::HashSet<_> =
+            result.0.iter().map(|h| h.doc_id.as_str()).collect();
+        let candidate = self.lexical_search(&searcher, query, limit, true, Some(&verified));
         let generated_elapsed_us = started.elapsed().as_micros() as u64;
         match candidate {
             Ok((candidate, _)) => {
@@ -1560,6 +1671,7 @@ impl Indexer {
         query: &str,
         limit: usize,
         rerank: bool,
+        shadow_verified: Option<&std::collections::HashSet<&str>>,
     ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
         let raw = query.trim();
         if raw.is_empty() {
@@ -1578,13 +1690,16 @@ impl Indexer {
             .into());
         }
         let parser = QueryParser::for_index(&self.index, self.searchable_fields()?);
-        let (tantivy_query, query_meta) = match parser.parse_query(raw) {
+        let (tantivy_query, mut query_meta) = match parser.parse_query(raw) {
             Ok(q) => (
                 q,
                 SearchQueryMeta {
                     raw: raw.to_string(),
                     effective: raw.to_string(),
                     rewrite: QueryRewrite::None,
+                    intent: intent::classify(raw).0,
+                    generation: None,
+                    omissions: Default::default(),
                 },
             ),
             Err(err) => {
@@ -1602,6 +1717,9 @@ impl Indexer {
                             raw: raw.to_string(),
                             effective: sanitized.clone(),
                             rewrite: QueryRewrite::Sanitized,
+                            intent: intent::classify(raw).0,
+                            generation: None,
+                            omissions: Default::default(),
                         },
                     ),
                     Err(err2) => {
@@ -1615,11 +1733,12 @@ impl Indexer {
                 }
             }
         };
-        let mut snippet_generator = if self.config.repo_encryption().is_enabled() {
-            None
-        } else {
-            SnippetGenerator::create(searcher, tantivy_query.as_ref(), self.body_field).ok()
-        };
+        let mut snippet_generator =
+            if shadow_verified.is_some() || self.config.repo_encryption().is_enabled() {
+                None
+            } else {
+                SnippetGenerator::create(searcher, tantivy_query.as_ref(), self.body_field).ok()
+            };
         if let Some(generator) = snippet_generator.as_mut() {
             generator.set_max_num_chars(MAX_SNIPPET_CHARS);
         }
@@ -1634,9 +1753,19 @@ impl Indexer {
         let collect = window.saturating_add(usize::from(rerank));
         let mut top_docs = searcher.search(&tantivy_query, &TopDocs::with_limit(collect))?;
         let truncated = top_docs.len() > window;
+        query_meta.omit("window_overflow_observed", usize::from(truncated));
         top_docs.truncate(window);
-        let exact = raw.replace('\\', "/");
-        let exact = exact.strip_prefix("./").unwrap_or(&exact);
+        let (kind, normalized) = intent::classify(raw);
+        let alias = if rerank && kind == "path" && self.indexed_stamp(&normalized).is_none() {
+            self.local_alias(&normalized)
+        } else {
+            None
+        };
+        let exact = if !rerank {
+            raw
+        } else {
+            alias.as_deref().unwrap_or(&normalized)
+        };
         // Use the same index snapshot and never synthesize a hit from disk.
         if rerank && (exact.contains('/') || exact.contains('.')) && is_safe_rel_path(exact) {
             let term = Term::from_field_text(self.doc_id_field, exact);
@@ -1650,6 +1779,7 @@ impl Indexer {
         }
         let mut evidence = HashMap::new();
         let mut candidate_bytes = 0usize;
+        let mut addresses = HashMap::new();
         let mut results = Vec::with_capacity(top_docs.len());
         for (score, addr) in top_docs {
             let retrieved = match searcher.doc(addr) {
@@ -1673,6 +1803,7 @@ impl Indexer {
                 .and_then(|v| v.as_text().map(|s| s.to_string()))
                 .unwrap_or_default();
             if !self.search_hit_allowed(&rel_path) {
+                query_meta.omit("ineligible", 1);
                 debug!(
                     target: "docdexd",
                     %rel_path,
@@ -1681,21 +1812,99 @@ impl Indexer {
                 continue;
             }
             let path = rel_path.clone();
-            let body_text = self.document_body_text(&retrieved, &rel_path)?;
             if rerank {
+                let body_text = self.document_body_text(&retrieved, &rel_path)?;
                 candidate_bytes = candidate_bytes.saturating_add(body_text.len());
                 evidence.insert(
                     doc_id.clone(),
-                    generated::Evidence::new(&rel_path, &body_text),
+                    generated::Evidence::new(
+                        &rel_path,
+                        &body_text,
+                        self.indexed_stamp(&rel_path).and_then(|s| s.digest),
+                    ),
                 );
             }
-            let summary = self.document_summary_text(&retrieved, &rel_path)?;
+            let summary = if shadow_verified.is_some() {
+                String::new()
+            } else {
+                self.document_summary_text(&retrieved, &rel_path)?
+            };
             let kind = self.document_kind_from_doc(&retrieved, &rel_path);
             let doc_type = document_type_for_path(&rel_path, kind);
             let token_estimate = retrieved
                 .get_first(self.token_field)
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
+            let score_breakdown = Some(build_hit_score_breakdown(score, 0.0, 0.0));
+            let provenance = Some(build_hit_provenance(&doc_id, &rel_path, &path, None, None));
+            let retrieval_explanation = Some(build_retrieval_explanation(
+                String::new(),
+                vec!["bm25_query_match".to_string()],
+            ));
+            if shadow_verified.is_none() {
+                addresses.insert(doc_id.clone(), addr);
+            }
+            results.push(Hit {
+                doc_id,
+                rel_path,
+                path,
+                kind,
+                doc_type,
+                score,
+                summary,
+                snippet: String::new(),
+                token_estimate,
+                snippet_origin: None,
+                snippet_truncated: None,
+                line_start: None,
+                line_end: None,
+                score_breakdown,
+                provenance,
+                retrieval_explanation,
+            });
+        }
+        sort_hits_deterministically(&mut results);
+        annotate_hits(&mut results);
+        if rerank {
+            generated::rank(&mut results, evidence, exact, truncated, candidate_bytes);
+            if let Some(explanation) = results
+                .iter_mut()
+                .find(|h| h.rel_path == exact)
+                .and_then(|hit| hit.retrieval_explanation.as_mut())
+            {
+                if kind == "trace" || alias.is_some() {
+                    explanation.signals.retain(|s| s != "exact_indexed_path");
+                    explanation.signals.push(
+                        if kind == "trace" {
+                            "trace_location"
+                        } else {
+                            "manifest_alias"
+                        }
+                        .into(),
+                    );
+                }
+            }
+            query_meta.omit("lexical_cutoff", results.len().saturating_sub(limit));
+            results.truncate(limit);
+            annotate_hits(&mut results);
+        }
+        let count = results.len();
+        // The discarded shadow pass compares IDs on the same searcher.
+        // Reuse the first pass's checks and verify only new winners.
+        if let Some(verified) = shadow_verified {
+            results.retain(|hit| {
+                verified.contains(hit.doc_id.as_str()) || self.evidence_current(&hit.rel_path)
+            });
+            return Ok((results, query_meta));
+        }
+        results.retain(|hit| self.evidence_current(&hit.rel_path));
+        query_meta.omit("stale_content", count - results.len());
+        // Retain only addresses across ranking, not the expanded candidate bodies.
+        for hit in &mut results {
+            let retrieved = searcher.doc(addresses[&hit.doc_id])?;
+            let rel_path = &hit.rel_path;
+            let body_text = self.document_body_text(&retrieved, rel_path)?;
+            let summary = &hit.summary;
             let (snippet, snippet_origin, snippet_truncated, line_start, line_end) =
                 if self.config.repo_encryption().is_enabled() {
                     line_safe_snippet_for_query(&body_text, raw, MAX_SNIPPET_CHARS).map(
@@ -1745,7 +1954,7 @@ impl Indexer {
                             },
                         )
                     } else {
-                        match self.preview_snippet(&rel_path, FALLBACK_PREVIEW_LINES) {
+                        match self.preview_snippet(rel_path, FALLBACK_PREVIEW_LINES) {
                             Ok(Some((text, truncated, start_line, end_line))) => {
                                 Some((
                                     text,
@@ -1777,38 +1986,23 @@ impl Indexer {
                 SearchSnippetOrigin::Preview => "preview_snippet",
                 SearchSnippetOrigin::Summary => "summary_fallback",
             };
-            let score_breakdown = Some(build_hit_score_breakdown(score, 0.0, 0.0));
-            let provenance = Some(build_hit_provenance(
-                &doc_id, &rel_path, &path, line_start, line_end,
-            ));
-            let retrieval_explanation = Some(build_retrieval_explanation(
-                format!("Ranked by lexical query relevance ({snippet_signal})."),
-                vec!["bm25_query_match".to_string(), snippet_signal.to_string()],
-            ));
-            results.push(Hit {
-                doc_id,
-                rel_path,
-                path,
-                kind,
-                doc_type,
-                score,
-                summary,
-                snippet,
-                token_estimate,
-                snippet_origin: Some(snippet_origin),
-                snippet_truncated: Some(snippet_truncated),
-                line_start,
-                line_end,
-                score_breakdown,
-                provenance,
-                retrieval_explanation,
-            });
+
+            hit.snippet = snippet;
+            hit.snippet_origin = Some(snippet_origin);
+            hit.snippet_truncated = Some(snippet_truncated);
+            hit.line_start = line_start;
+            hit.line_end = line_end;
+            let mut provenance =
+                build_hit_provenance(&hit.doc_id, rel_path, &hit.path, line_start, line_end);
+            provenance.initial_rank = hit.provenance.as_ref().and_then(|p| p.initial_rank);
+            hit.provenance = Some(provenance);
+            if let Some(explanation) = &mut hit.retrieval_explanation {
+                explanation.summary =
+                    format!("Ranked by lexical query relevance ({snippet_signal}).");
+                explanation.signals.insert(1, snippet_signal.to_string());
+            }
         }
-        sort_hits_deterministically(&mut results);
-        if rerank {
-            generated::rank(&mut results, evidence, exact, truncated, candidate_bytes);
-            results.truncate(limit);
-        }
+        annotate_hits(&mut results);
         Ok((results, query_meta))
     }
 
@@ -1899,7 +2093,7 @@ impl Indexer {
         if store.requires_reindex()? {
             return Ok(None);
         }
-        store.read_symbols(rel_path)
+        self.read_structural_evidence(rel_path, || store.read_symbols(rel_path))
     }
 
     pub fn read_ast(&self, rel_path: &str, max_nodes: usize) -> Result<Option<AstResponseV1>> {
@@ -1911,7 +2105,7 @@ impl Indexer {
         if store.requires_reindex()? {
             return Ok(None);
         }
-        store.read_ast(rel_path, max_nodes)
+        self.read_structural_evidence(rel_path, || store.read_ast(rel_path, max_nodes))
     }
 
     pub fn symbols_parser_status(&self) -> Result<SymbolsParserStatus> {
@@ -1981,7 +2175,10 @@ impl Indexer {
         if store.requires_reindex()? {
             return Ok(Vec::new());
         }
-        store.search_ast_kinds_with_mode(kinds, max_files, mode)
+        let (mut matches, generation) =
+            self.observe_generation(|| store.search_ast_kinds_with_mode(kinds, max_files, mode))?;
+        self.retain_current_matches(&mut matches, &generation, |m| &m.file);
+        Ok(matches)
     }
 
     pub fn ast_kind_counts_for_file(
@@ -2007,7 +2204,9 @@ impl Indexer {
         if store.requires_reindex()? {
             return Ok(Vec::new());
         }
-        store.query_ast(query)
+        let (mut matches, generation) = self.observe_generation(|| store.query_ast(query))?;
+        self.retain_current_matches(&mut matches, &generation, |m| &m.file);
+        Ok(matches)
     }
 
     fn ensure_code_intelligence_allowed(&self) -> Result<()> {
@@ -2036,10 +2235,19 @@ impl Indexer {
     pub fn needs_reconciliation(&self) -> Result<bool> {
         let _operation =
             crate::resources::Operation::enter(&self.repo_root, "reconciliation_check");
+        if self.generation().partial {
+            return Ok(true);
+        }
         let Some(stamps) = self.file_stamps.lock().clone() else {
             return Ok(true);
         };
-        Ok(stamps != self.scan_file_stamps()?)
+        let scanned = self.scan_file_stamps()?;
+        Ok(stamps.len() != scanned.len()
+            || scanned.iter().any(|(path, stamp)| {
+                !stamps
+                    .get(path)
+                    .is_some_and(|old| old.matches_metadata(stamp))
+            }))
     }
 
     fn scan_file_stamps(&self) -> Result<BTreeMap<String, FileStamp>> {
@@ -2079,44 +2287,45 @@ impl Indexer {
         let _gate = self.indexing_gate.acquire()?;
         let _background = crate::resources::Background::enter();
         let _operation = crate::resources::Operation::enter(&self.repo_root, "reconcile");
-        let previous = self.file_stamps.lock().clone();
-        let current = self.scan_file_stamps()?;
-        let old_paths: BTreeSet<String> = match &previous {
-            Some(stamps) => stamps.keys().cloned().collect(),
-            None => self
-                .list_docs(0, usize::MAX)?
-                .0
-                .into_iter()
-                .map(|doc| doc.rel_path)
-                .collect(),
+        if self.generation().partial {
+            return self.reindex_all_uncoordinated();
+        }
+        let Some(previous) = self.file_stamps.lock().clone() else {
+            return Err(anyhow!("missing manifest"));
         };
-        // Without per-file stamps, compare stored content once rather than trust
-        // a global timestamp that an unrelated incremental update can advance.
+        let current = self.scan_file_stamps()?;
+        if !self.config.repo_encryption().is_enabled() {
+            // An inaccessible file may be absent from a directory scan.
+            // Recheck old paths before treating absence as deletion.
+            let paths = previous
+                .keys()
+                .chain(current.keys().filter(|key| !previous.contains_key(*key)));
+            return self.apply_paths(paths.map(|key| self.repo_root.join(key)));
+        }
+        let mut changed = false;
         for (path, stamp) in &current {
-            let changed = if let Some(previous) = &previous {
-                previous.get(path) != Some(stamp)
-            } else if old_paths.contains(path) && !self.config.repo_encryption().is_enabled() {
-                let stored = self.fetch_document(path)?;
-                let body = stored
-                    .as_ref()
-                    .and_then(|doc| doc.get_first(self.body_field))
-                    .and_then(|v| v.as_text());
-                match fs::read_to_string(self.repo_root.join(path)) {
-                    Ok(current) => body != Some(current.as_str()),
-                    Err(_) => true,
-                }
-            } else {
-                true
-            };
-            if changed {
-                self.ingest_file_uncoordinated(self.repo_root.join(path))?;
+            if previous
+                .get(path)
+                .is_some_and(|old| old.matches_metadata(stamp))
+            {
+                continue;
             }
+            if !changed {
+                self.begin_update(false)?;
+                changed = true;
+            }
+            self.ingest_file_uncoordinated(self.repo_root.join(path), false)?;
         }
-        for deleted in old_paths.iter().filter(|path| !current.contains_key(*path)) {
-            self.delete_file_uncoordinated(self.repo_root.join(deleted))?;
+        for deleted in previous.keys().filter(|path| !current.contains_key(*path)) {
+            if !changed {
+                self.begin_update(false)?;
+                changed = true;
+            }
+            self.delete_file_uncoordinated(self.repo_root.join(deleted), false)?;
         }
-        *self.file_stamps.lock() = Some(current);
-        self.write_index_ready_marker(self.num_docs())?;
+        if changed {
+            self.publish_generation()?;
+        }
         Ok(())
     }
 
@@ -2139,41 +2348,6 @@ impl Indexer {
 
     fn index_ready_marker_exists(&self) -> bool {
         self.index_ready_path().exists()
-    }
-
-    fn seed_index_ready_marker(&self) -> Result<bool> {
-        if self.index_ready_marker_exists() {
-            return Ok(false);
-        }
-        let docs_indexed = self.num_docs();
-        if docs_indexed == 0 {
-            return Ok(false);
-        }
-        self.write_index_ready_marker(docs_indexed)?;
-        Ok(true)
-    }
-
-    fn clear_index_ready_marker(&self) {
-        let path = self.index_ready_path();
-        if path.exists() {
-            let _ = fs::remove_file(path);
-        }
-    }
-
-    fn write_index_ready_marker(&self, docs_indexed: u64) -> Result<()> {
-        let indexed_at_epoch_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_millis();
-        let record = IndexReadyRecord {
-            indexed_at_epoch_ms,
-            docs_indexed,
-            files: self.file_stamps.lock().clone(),
-        };
-        let payload = serde_json::to_vec(&record)?;
-        let mut file = tempfile::NamedTempFile::new_in(self.config.state_dir())?;
-        file.write_all(&payload)?;
-        file.persist(self.index_ready_path())?;
-        Ok(())
     }
 
     fn writer(&self) -> Result<Arc<Mutex<IndexWriter>>> {
@@ -2265,11 +2439,16 @@ impl Indexer {
         query: Option<&str>,
         fallback_lines: usize,
     ) -> Result<Option<(DocSnapshot, Option<SnippetResult>)>> {
+        if self.is_read_only() {
+            self.generation();
+        }
         let Some(doc) = self.fetch_document(doc_id)? else {
             return Ok(None);
         };
         let snapshot = self.snapshot_from_document(doc_id, &doc)?;
-        if !self.search_hit_allowed(&snapshot.rel_path) {
+        if !self.search_hit_allowed(&snapshot.rel_path)
+            || !self.evidence_current(&snapshot.rel_path)
+        {
             return Ok(None);
         }
         let snippet =
@@ -2322,14 +2501,19 @@ impl Indexer {
         Ok((snapshots, total_live))
     }
 
-    fn add_document(&self, writer: &mut IndexWriter, path: &Path) -> Result<DocumentIngest> {
+    fn add_document(
+        &self,
+        writer: &mut IndexWriter,
+        path: &Path,
+        source: io::Result<String>,
+    ) -> Result<DocumentIngest> {
         let rel = self.rel_path(path)?;
         let rel_for_return = rel.clone();
-        let (content, read_error) = match fs::read_to_string(path) {
+        let (content, read_error) = match source {
             Ok(content) => (content, None),
             Err(err) => (String::new(), Some(err.to_string())),
         };
-        let content_for_symbols = if self.symbols_store.is_some() {
+        let content_for_symbols = if !self.config.repo_encryption().is_enabled() {
             content.clone()
         } else {
             String::new()

@@ -589,6 +589,53 @@ mod search_result_correctness_tests {
     }
 
     #[test]
+    fn selection_snapshots_preserve_old_hit_contract() {
+        for (signal, reason) in [
+            ("bm25_query_match", "lexical"),
+            ("path_query_match", "exact_path"),
+            ("exact_indexed_path", "exact_path"),
+            ("symbol_match_boost", "symbol"),
+            ("ast_match_boost", "ast"),
+            ("rerank_applied", "rerank"),
+            ("trace_location", "trace"),
+            ("library", "library"),
+        ] {
+            let mut hit = make_hit("src/example.rs", 1.0);
+            if reason == "library" {
+                hit.doc_id = "libs:example".into();
+            }
+            hit.provenance = Some(crate::index::build_hit_provenance(
+                &hit.doc_id,
+                &hit.rel_path,
+                &hit.path,
+                Some(1),
+                Some(2),
+            ));
+            hit.retrieval_explanation = Some(crate::index::build_retrieval_explanation(
+                "example",
+                vec![signal.to_string()],
+            ));
+            let mut hits = vec![hit.clone(), hit];
+            crate::index::annotate_hits(&mut hits);
+            hits.remove(0);
+            crate::index::annotate_hits(&mut hits);
+            let mut wire = serde_json::to_value(&hits[0]).unwrap();
+            assert_eq!(wire["provenance"]["rank"], 1);
+            assert_eq!(wire["provenance"]["initial_rank"], 2);
+            assert_eq!(wire["retrieval_explanation"]["reason"], reason);
+            for key in ["rank", "initial_rank"] {
+                wire["provenance"].as_object_mut().unwrap().remove(key);
+            }
+            wire["retrieval_explanation"]
+                .as_object_mut()
+                .unwrap()
+                .remove("reason");
+            let legacy: Hit = serde_json::from_value(wire).unwrap();
+            assert_eq!(legacy.provenance.unwrap().rank, None);
+        }
+    }
+
+    #[test]
     fn reopened_index_excludes_stored_paths_and_structural_hits() -> anyhow::Result<()> {
         let repo = TempDir::new()?;
         let state = TempDir::new()?;
@@ -689,6 +736,18 @@ mod rerank_contract_tests {
     }
 
     #[test]
+    fn repeated_rerank_preserves_originating_rank() {
+        let low_match = make_hit("src/low.rs", "unrelated text", 1.0);
+        let high_match = make_hit("src/high.rs", "contains alpha token", 1.0);
+        let reranked = rerank_hits("alpha", vec![low_match, high_match], 2);
+        let again = rerank_hits("alpha", reranked, 2);
+        assert_eq!(again[0].rel_path, "src/high.rs");
+        let p = again[0].provenance.as_ref().unwrap();
+        assert_eq!(p.initial_rank, Some(2));
+        assert_eq!(p.rank, Some(1));
+    }
+
+    #[test]
     fn rerank_truncates_to_limit() {
         let hits = vec![
             make_hit("src/a.rs", "alpha", 1.0),
@@ -728,7 +787,17 @@ mod path_lookup_tests {
         indexer.reindex_all().await?;
 
         let hit = path_hit_for_query(&indexer, "openapi/spec.yaml", DEFAULT_SNIPPET_WINDOW)?;
-        assert!(hit.is_some(), "expected open-by-path hit for yaml");
+        let (_, generation) = hit.expect("expected open-by-path hit for yaml");
+        assert!(!generation.partial);
+        let (_, observed) = indexer.observe_generation(|| {
+            let snapshot = indexer.snapshot_with_snippet("openapi/spec.yaml", None, 3)?;
+            assert!(snapshot.is_some());
+            indexer.reindex_all_blocking()?;
+            Ok(())
+        })?;
+        assert!(observed.partial);
+        assert_eq!(observed.id, generation.id);
+        assert_ne!(observed.id, indexer.generation().id);
         Ok(())
     }
 }

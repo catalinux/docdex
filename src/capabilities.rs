@@ -29,6 +29,7 @@ pub struct ManagedClientCapabilities {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RetrievalCapabilities {
+    pub selection_reasons: bool,
     pub score_breakdown: bool,
     pub rerank: bool,
     pub snippet_provenance: bool,
@@ -80,6 +81,7 @@ pub fn current_capabilities_with_config(
         },
         contract_version: CAPABILITY_CONTRACT_VERSION,
         retrieval: RetrievalCapabilities {
+            selection_reasons: true,
             score_breakdown: true,
             rerank: true,
             snippet_provenance: true,

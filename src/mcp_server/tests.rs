@@ -219,7 +219,7 @@ async fn compact_search_preserves_evidence_and_default_compatibility(
     let state_root = temp.path().join("state");
     fs::create_dir_all(&repo_root)?;
     fs::create_dir_all(&state_root)?;
-    fs::write(repo_root.join("README.md"), "# Needle\nneedle evidence\n")?;
+    fs::write(repo_root.join("README.md"), "plain text\nneedle evidence\n")?;
     let config_path = temp.path().join("config.toml");
     let escaped_state_root = state_root.to_string_lossy().replace('\\', "\\\\");
     fs::write(
@@ -286,6 +286,11 @@ async fn compact_search_preserves_evidence_and_default_compatibility(
         );
         let payload: Value = serde_json::from_str(text)?;
         assert!(!payload["hits"].as_array().expect("hits").is_empty());
+        assert_eq!(payload["hits"][0]["provenance"]["rank"], 1);
+        assert_eq!(
+            payload["hits"][0]["retrieval_explanation"]["reason"],
+            "lexical"
+        );
         assert!(payload.get("meta").is_some());
         assert!(payload.get("project_root").is_some());
         if let Some(hits) = &baseline_hits {
