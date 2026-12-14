@@ -49,11 +49,29 @@ impl Indexer {
         self.file_stamps.lock().as_ref()?.get(path).cloned()
     }
     pub(super) fn evidence_current(&self, path: &str) -> bool {
+        self.verify_evidence(path).is_some()
+    }
+
+    // None preserves the existing stale/unreadable-content filter.
+    pub(super) fn verify_evidence(&self, path: &str) -> Option<ContentVerification> {
         if self.config.repo_encryption().is_enabled() {
-            return true;
+            return Some(ContentVerification::unverified(
+                VerificationReason::EncryptedSnapshot,
+            ));
         }
-        self.indexed_stamp(path)
-            .is_none_or(|stamp| stamp.matches_content(&self.repo_root.join(path)))
+        let Some(stamp) = self.indexed_stamp(path) else {
+            return Some(ContentVerification::unverified(
+                VerificationReason::MissingStamp,
+            ));
+        };
+        #[cfg(test)]
+        if stamp.digest.is_some() {
+            self.evidence_hashes
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        stamp
+            .matches_content(&self.repo_root.join(path))
+            .then_some(ContentVerification::Verified)
     }
 
     // SQLite records carry no generation identifier. Only return them
@@ -245,8 +263,8 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn same_timestamp_and_size_are_verified_without_watcher() -> Result<()> {
+    #[tokio::test]
+    async fn same_timestamp_and_size_are_verified_without_watcher() -> Result<()> {
         let repo = tempfile::tempdir()?;
         let state = tempfile::tempdir()?;
         let path = repo.path().join("one.rs");
@@ -271,7 +289,14 @@ mod tests {
             .set_times(fs::FileTimes::new().set_modified(time))?;
         let index = open()?;
         assert!(!index.needs_reconciliation()?);
-        assert!(index.search("alpha", 2)?.is_empty());
+        let (hits, mut query) = index.search_with_query_meta("alpha", 2)?;
+        query.observe_freshness(&index, true).await;
+        assert_eq!(
+            serde_json::to_value(query.freshness)?["worktree"]["status"],
+            "metadata_match"
+        );
+        assert!(hits.is_empty());
+        assert_eq!(query.omissions.get("stale_content"), Some(&1));
         assert!(index.snapshot_with_snippet("one.rs", None, 2)?.is_none());
         assert!(index.read_symbols("one.rs")?.is_none());
         assert!(index.read_ast("one.rs", 100)?.is_none());
@@ -280,7 +305,26 @@ mod tests {
             .iter()
             .all(|m| m.file != "one.rs"));
         index.reconcile_all_blocking()?;
-        assert_eq!(index.search("bravo", 2)?.len(), 1);
+        let hits = index.search("bravo", 2)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].content_verification, ContentVerification::Verified);
+        let stamp = index
+            .file_stamps
+            .lock()
+            .as_mut()
+            .unwrap()
+            .remove("one.rs")
+            .unwrap();
+        assert_eq!(
+            index.search("bravo", 2)?[0].content_verification,
+            ContentVerification::unverified(VerificationReason::MissingStamp)
+        );
+        index
+            .file_stamps
+            .lock()
+            .as_mut()
+            .unwrap()
+            .insert("one.rs".to_owned(), stamp);
         assert!(index
             .read_symbols("one.rs")?
             .unwrap()

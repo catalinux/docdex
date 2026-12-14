@@ -491,6 +491,13 @@ paths:
             items:
               type: string
           description: Optional edge kind/type filter (e.g. import/include/require). When provided, only matching edges are returned.
+        - name: includeTextualReferences
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: Look up bounded literal file references as hints, separate from dependency edges.
       responses:
         "200":
           description: Impact graph
@@ -507,9 +514,12 @@ paths:
                   - edges
                   - truncated
                   - appliedLimits
+                  - coverage
                 properties:
                   schema: &a18
                     $ref: "#/components/schemas/DocdexSchemaInfo"
+                  repoId:
+                    $ref: "#/components/schemas/RepoId"
                   repo_id:
                     $ref: "#/components/schemas/RepoId"
                   source:
@@ -575,6 +585,54 @@ paths:
                           type: string
                   diagnostics:
                     $ref: "#/components/schemas/ImpactGraphDiagnostics"
+                  coverage:
+                    type: object
+                    required: [sourceOutboundParserSupported, edgeObservation, modeledCategories, unsupportedCategories, diagnosticsScope]
+                    properties:
+                      sourceOutboundParserSupported:
+                        type: boolean
+                        description: Whether the requested file type has an outbound edge extractor.
+                      edgeObservation:
+                        type: string
+                        enum: [observed, none_observed]
+                        description: Observation for edges returned within the applied controls.
+                      modeledCategories:
+                        type: array
+                        items: {type: string}
+                      unsupportedCategories:
+                        type: array
+                        items: {type: string}
+                      diagnosticsScope:
+                        type: string
+                        enum: [source_outbound_imports]
+                  textualReferences:
+                    type: object
+                    required: [status, scope, evidence, matches, limitations]
+                    properties:
+                      status:
+                        type: string
+                        enum: [searched, limited, unavailable]
+                      scope:
+                        type: string
+                        enum: [indexed_repository_text]
+                      evidence:
+                        type: string
+                        enum: [literal_hint]
+                      matches:
+                        type: array
+                        maxItems: 50
+                        items:
+                          type: object
+                          required: [file, line, matchKind]
+                          properties:
+                            file: {type: string}
+                            line: {type: integer, minimum: 1}
+                            matchKind:
+                              type: string
+                              enum: [repo_relative_path, basename]
+                      limitations:
+                        type: array
+                        items: {type: string}
         "400":
           description: Bad request
           content:

@@ -4,6 +4,8 @@ use super::*;
 pub(super) struct SearchArgs {
     #[serde(default)]
     pub(super) compact: bool,
+    #[serde(default)]
+    pub(super) check_worktree: bool,
     pub(super) query: String,
     #[serde(default)]
     pub(super) limit: Option<usize>,
@@ -227,6 +229,8 @@ pub(super) struct ImpactDiagnosticsArgs {
 #[derive(Deserialize)]
 pub(super) struct ImpactGraphArgs {
     pub(super) file: String,
+    #[serde(default)]
+    pub(super) include_textual_references: bool,
     #[serde(default)]
     pub(super) max_edges: Option<usize>,
     #[serde(default)]

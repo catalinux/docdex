@@ -310,6 +310,144 @@ fn impact_enforces_max_edges_and_sets_truncated() -> Result<(), Box<dyn Error>> 
 }
 
 #[test]
+fn resource_references_stay_separate_from_graph_edges_in_http_and_cli() -> Result<(), Box<dyn Error>>
+{
+    let repo = setup_repo()?;
+    let state = TempDir::new()?;
+    let repo_root = repo.path();
+    for (name, body) in [
+        (
+            "client-a.js",
+            "import './b.ts';\nopen(path.join(root, 'demo.sqlite'));\n",
+        ),
+        ("client-b.js", "open(path.resolve(root, 'demo.sqlite'));\n"),
+        ("client-c.js", "open('data/demo.sqlite');\n"),
+        ("computed.js", "open(['de', 'mo', '.sqlite'].join(''));\n"),
+        ("similar.js", "open('old-demo.sqlite.bak');\n"),
+    ] {
+        std::fs::write(repo_root.join(name), body)?;
+    }
+    std::fs::create_dir(repo_root.join("data"))?;
+    std::fs::write(repo_root.join("data/demo.sqlite"), b"SQLite format 3\0")?;
+    std::fs::write(
+        repo_root.join("data/settings.json"),
+        "{\"application\":\"docdex\"}\n",
+    )?;
+    std::fs::create_dir(repo_root.join("node_modules"))?;
+    std::fs::write(
+        repo_root.join("node_modules/hidden.js"),
+        "open('demo.sqlite');",
+    )?;
+    let repo_arg = repo_root.to_str().ok_or("invalid repo path")?;
+    let indexed = run_docdex(state.path(), ["index", "--repo", repo_arg])?;
+    assert!(
+        indexed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&indexed.stderr)
+    );
+
+    let read_cli = |file, include| -> Result<Value, Box<dyn Error>> {
+        let mut args = vec!["impact-graph", "--repo", repo_arg, "--file", file];
+        if include {
+            args.push("--include-textual-references");
+        }
+        let output = run_docdex(state.path(), args)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let without = read_cli("data/demo.sqlite", false)?;
+    assert!(without.get("textualReferences").is_none());
+    let resource = read_cli("data/demo.sqlite", true)?;
+    assert_eq!(resource["schema"]["version"], 2);
+    assert_eq!(resource["coverage"]["edgeObservation"], "none_observed");
+    assert_eq!(resource["coverage"]["sourceOutboundParserSupported"], false);
+    assert_eq!(resource["edges"], serde_json::json!([]));
+    assert_eq!(
+        resource["textualReferences"]["matches"],
+        serde_json::json!([
+            {"file":"client-a.js","line":2,"matchKind":"basename"},
+            {"file":"client-b.js","line":1,"matchKind":"basename"},
+            {"file":"client-c.js","line":1,"matchKind":"repo_relative_path"}
+        ])
+    );
+    let importer = read_cli("client-a.js", true)?;
+    assert_eq!(importer["coverage"]["edgeObservation"], "observed");
+    assert_eq!(importer["outbound"], serde_json::json!(["b.ts"]));
+    assert_eq!(importer["edges"], read_cli("client-a.js", false)?["edges"]);
+
+    let host = "127.0.0.1";
+    if let Some((mut server, port)) = start_server_with_health(state.path(), repo_root, host)? {
+        let checks = (|| -> Result<(), Box<dyn Error>> {
+            let client = Client::builder().timeout(Duration::from_secs(8)).build()?;
+            let base = format!("http://{host}:{port}");
+            let result: Value = client
+                .get(format!("{base}/v1/graph/impact"))
+                .query(&[
+                    ("file", "data/demo.sqlite"),
+                    ("includeTextualReferences", "true"),
+                ])
+                .send()?
+                .error_for_status()?
+                .json()?;
+            assert_eq!(result["textualReferences"], resource["textualReferences"]);
+            assert_eq!(result["coverage"], resource["coverage"]);
+
+            let graph_url = format!("{base}/v1/graph/impact");
+            for file in ["client-a.js", "./client-a.js", ".\\client-a.js"] {
+                let result: Value = client
+                    .get(&graph_url)
+                    .query(&[("file", file), ("includeTextualReferences", "true")])
+                    .send()?
+                    .error_for_status()?
+                    .json()?;
+                assert_eq!(result["source"], "client-a.js");
+                assert_eq!(result["edges"], importer["edges"]);
+                assert_eq!(result["coverage"], importer["coverage"]);
+                assert_eq!(result["textualReferences"], importer["textualReferences"]);
+            }
+            for file in ["../client-a.js", "..\\client-a.js"] {
+                let response = client.get(&graph_url).query(&[("file", file)]).send()?;
+                assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+                let response: Value = response.json()?;
+                assert_eq!(response["error"]["message"], "file must be repo-relative");
+            }
+
+            let search: Value = client
+                .get(format!("{base}/search"))
+                .query(&[("q", "data/settings.json"), ("check_worktree", "true")])
+                .send()?
+                .error_for_status()?
+                .json()?;
+            assert_eq!(
+                search["meta"]["query"]["freshness"]["worktree"]["status"],
+                "metadata_match"
+            );
+            assert_eq!(
+                search["hits"][0]["content_verification"]["status"],
+                "verified"
+            );
+            let batch: Value = client.post(format!("{base}/v1/search/batch"))
+                .json(&serde_json::json!({"queries":["client-a.js", "demo.sqlite"], "include_libs":false}))
+                .send()?.error_for_status()?.json()?;
+            for result in batch["results"].as_array().expect("batch results") {
+                assert!(
+                    result["response"]["meta"]["query"]["freshness"]["head"]["status"].is_string()
+                );
+            }
+            Ok(())
+        })();
+        server.kill().ok();
+        server.wait().ok();
+        checks?;
+    }
+    Ok(())
+}
+
+#[test]
 fn impact_max_edges_zero_returns_empty_and_truncated() -> Result<(), Box<dyn Error>> {
     let repo = setup_repo()?;
     let state_root = TempDir::new()?;

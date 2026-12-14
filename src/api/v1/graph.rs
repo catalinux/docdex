@@ -113,7 +113,7 @@ fn parse_i64_param(
 fn parse_impact_graph_query(
     raw_query: Option<&str>,
 ) -> std::result::Result<
-    (String, crate::impact::ImpactQueryControls),
+    (String, crate::impact::ImpactQueryControls, bool),
     crate::impact::InvalidArgumentError,
 > {
     let mut issues: Vec<crate::impact::InvalidFieldIssue> = Vec::new();
@@ -122,6 +122,7 @@ fn parse_impact_graph_query(
     let mut max_depth: Option<i64> = None;
     let mut edge_types: Vec<String> = Vec::new();
     let mut edge_types_seen = false;
+    let mut include_textual_references = false;
 
     let pairs = match raw_query {
         None => Vec::new(),
@@ -147,6 +148,15 @@ fn parse_impact_graph_query(
             "file" => file = Some(value),
             "maxEdges" => max_edges = parse_i64_param(&mut issues, "maxEdges", &value),
             "maxDepth" => max_depth = parse_i64_param(&mut issues, "maxDepth", &value),
+            "includeTextualReferences" => match value.parse::<bool>() {
+                Ok(enabled) => include_textual_references = enabled,
+                Err(_) => push_issue(
+                    &mut issues,
+                    "includeTextualReferences",
+                    "must_be_boolean",
+                    "includeTextualReferences must be true or false",
+                ),
+            },
             "edgeTypes" => {
                 edge_types_seen = true;
                 for item in value.split(',') {
@@ -167,16 +177,16 @@ fn parse_impact_graph_query(
         }
     }
 
-    let source = file.unwrap_or_default();
-    let source_trimmed = source.trim();
-    if source_trimmed.is_empty() {
-        push_issue(
-            &mut issues,
-            "file",
-            "must_be_non_empty",
-            "file must not be empty",
-        );
-    }
+    let source = file.as_deref().unwrap_or_default().trim();
+    let source = normalize_rel_path(source).unwrap_or_else(|| {
+        let (reason, message) = if source.is_empty() {
+            ("must_be_non_empty", "file must not be empty")
+        } else {
+            ("must_be_repo_relative", "file must be repo-relative")
+        };
+        push_issue(&mut issues, "file", reason, message);
+        String::new()
+    });
 
     if !issues.is_empty() {
         return Err(crate::impact::InvalidArgumentError {
@@ -195,7 +205,7 @@ fn parse_impact_graph_query(
     };
     let controls = raw_controls.validate()?;
 
-    Ok((source_trimmed.to_string(), controls))
+    Ok((source, controls, include_textual_references))
 }
 
 pub(crate) async fn impact_graph_handler(
@@ -204,18 +214,20 @@ pub(crate) async fn impact_graph_handler(
     Query(repo_id): Query<RepoIdQuery>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let (source, controls) = match parse_impact_graph_query(raw.as_deref()) {
-        Ok(value) => value,
-        Err(err) => {
-            let message =
-                if err.details.issues.len() == 1 && err.details.field_errors.contains_key("file") {
-                    "file must not be empty"
+    let (source, controls, include_textual_references) =
+        match parse_impact_graph_query(raw.as_deref()) {
+            Ok(value) => value,
+            Err(err) => {
+                let message = if err.details.issues.len() == 1
+                    && err.details.field_errors.contains_key("file")
+                {
+                    err.details.issues[0].message.as_str()
                 } else {
                     "invalid query parameters"
                 };
-            return invalid_argument_response(message, err.details);
-        }
-    };
+                return invalid_argument_response(message.to_owned(), err.details);
+            }
+        };
 
     let repo = match super::shared::resolve_repo_with_index(
         &state,
@@ -292,8 +304,13 @@ pub(crate) async fn impact_graph_handler(
             None
         }
     };
-    let response =
+    let mut response =
         crate::impact::build_impact_response(&repo_id, &source, traversal, &controls, diagnostics);
+    if include_textual_references {
+        response
+            .include_textual_references(repo.indexer.clone())
+            .await;
+    }
     Json(response).into_response()
 }
 
@@ -429,5 +446,5 @@ pub(crate) async fn impact_diagnostics_handler(
 }
 
 fn normalize_rel_path(input: &str) -> Option<String> {
-    crate::path_utils::normalize_repo_relative_string(input)
+    crate::path_utils::normalize_repo_relative_string(&input.replace('\\', "/"))
 }

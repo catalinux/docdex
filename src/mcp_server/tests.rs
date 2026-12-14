@@ -274,6 +274,9 @@ async fn compact_search_preserves_evidence_and_default_compatibility(
         if let Some(compact) = compact {
             arguments["compact"] = json!(compact);
         }
+        if compact == Some(true) {
+            arguments["check_worktree"] = json!(true);
+        }
         let response = service.handle_json_for_session("compact", json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"docdex_search","arguments":arguments}})).await?.expect("search response");
         assert!(response.get("error").is_none(), "{response}");
         let text = response
@@ -287,6 +290,23 @@ async fn compact_search_preserves_evidence_and_default_compatibility(
         let payload: Value = serde_json::from_str(text)?;
         assert!(!payload["hits"].as_array().expect("hits").is_empty());
         assert_eq!(payload["hits"][0]["provenance"]["rank"], 1);
+        assert_eq!(
+            payload["hits"][0]["content_verification"]["status"],
+            "verified"
+        );
+        assert_eq!(
+            payload["meta"]["query"]["freshness"]["head"]["status"],
+            "unknown"
+        );
+        let expected_worktree = if compact == Some(true) {
+            "metadata_match"
+        } else {
+            "unknown"
+        };
+        assert_eq!(
+            payload["meta"]["query"]["freshness"]["worktree"]["status"],
+            expected_worktree
+        );
         assert_eq!(
             payload["hits"][0]["retrieval_explanation"]["reason"],
             "lexical"
@@ -306,6 +326,53 @@ async fn compact_search_preserves_evidence_and_default_compatibility(
             assert_eq!(payload["hits"], payload["results"]);
             assert_eq!(payload["top_score"], payload["topScore"]);
             assert!(payload.get("state_dir").is_some());
+        }
+    }
+    let response = service.handle_json_for_session("compact", json!({
+        "jsonrpc":"2.0", "id":5, "method":"tools/call",
+        "params":{"name":"docdex_batch_search", "arguments":{"queries":["needle", "evidence"], "include_libs":false}}
+    })).await?.expect("batch response");
+    let payload: Value = serde_json::from_str(
+        response
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .expect("JSON batch content"),
+    )?;
+    let results = payload["results"].as_array().expect("batch responses");
+    assert_eq!(results.len(), 2);
+    for result in results {
+        assert_eq!(
+            result["response"]["meta"]["query"]["freshness"]["worktree"]["status"],
+            "metadata_match"
+        );
+        assert_eq!(
+            result["response"]["hits"][0]["content_verification"]["status"],
+            "verified"
+        );
+    }
+    for (id, include) in [(6, false), (7, true)] {
+        let response = service.handle_json_for_session("compact", json!({
+            "jsonrpc":"2.0", "id":id, "method":"tools/call",
+            "params":{"name":"docdex_impact_graph", "arguments":{"file":"needle.sqlite", "include_textual_references":include}}
+        })).await?.expect("impact response");
+        let payload: Value = serde_json::from_str(
+            response
+                .pointer("/result/content/0/text")
+                .and_then(Value::as_str)
+                .expect("JSON graph content"),
+        )?;
+        assert_eq!(payload["coverage"]["edgeObservation"], "none_observed");
+        assert_eq!(payload.get("textualReferences").is_some(), include);
+        assert_eq!(
+            service
+                .server_template
+                .indexer
+                .reference_scans
+                .load(std::sync::atomic::Ordering::Relaxed),
+            usize::from(include)
+        );
+        if include {
+            assert_eq!(payload["textualReferences"]["evidence"], "literal_hint");
         }
     }
     Ok(())

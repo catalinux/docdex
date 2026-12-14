@@ -76,6 +76,7 @@ Query params:
 - `snippets`
 - `max_tokens`
 - `include_libs`
+- `check_worktree` (default `false`, compare eligible worktree file metadata to the search generation)
 - `force_web`
 - `async_web`
 - `skip_local_search`
@@ -120,6 +121,36 @@ When `selection_reasons` is enabled, HTTP and MCP expose optional fields on sear
 - `meta.query.intent` classifies the query. `meta.query.omissions` contains nonzero counters by stage, including `stale_content` and `token_budget`. `window_overflow_observed` is an indicator that another candidate existed. Counters do not estimate the number of matches outside the search window.
 - `meta.query.generation` identifies the repository snapshot. A partial generation means that the index layers could not be confirmed as a coherent set. Retry after indexing completes for a consistent result. The generation is also available on index status and MCP `docdex_stats`. Git revision and dirty state are observations at publication and can be null.
 
+Freshness and content verification are available in HTTP search, MCP `docdex_search` (including `compact`) and the per-query results of HTTP and MCP batch search. A web-only HTTP request with `skip_local_search=true` has no local query generation or freshness observation.
+
+| Field | How to interpret it |
+| --- | --- |
+| `meta.query.freshness.head` | `same` and `different` compare the published revision with the observed HEAD SHA. `different` covers any distinct SHA, including a commit that changed only Git metadata. `unknown` means the comparison is unavailable. The reason distinguishes an unavailable Git directory, a failed or timed-out HEAD read, a missing published revision, or an encrypted snapshot. |
+| `meta.query.freshness.worktree` | `metadata_match` means the metadata collected during the scan matched the eligible paths, sizes and modification times recorded for `generation_id`. `observed_at_epoch_ms` records when the scan finished. `changes_detected` means these metadata differed. `unknown` means there is no usable comparison. This can occur with no recent observation, a partial or changed generation, an encrypted snapshot, or a failed check. |
+| `hits[].content_verification` | `verified` means the indexed body matched the file bytes during the search for a stable generation. `unverified` comes with a reason such as `missing_stamp`, `encrypted_snapshot`, `library_snapshot` or `partial_generation`. A candidate that fails the existing content check can be omitted from the results. |
+
+HEAD observations and failures are shared across concurrent searches for the same repo and cached for five seconds. The HEAD probe has a 500 ms timeout. The worktree observation is cached for five seconds per generation. Request the scan explicitly with `/search?q=needle&check_worktree=true` or MCP `docdex_search` arguments `{"query":"needle","compact":true,"check_worktree":true}`. Batch searches and default searches reuse a recent worktree observation when available.
+
+For example, `head.status: different` can accompany `content_verification.status: verified` after a commit with the same file bytes already indexed. An equal-size, same-mtime edit can produce `worktree.status: metadata_match` while the old hit is omitted and `meta.query.omissions.stale_content` increases. Use the per-hit result for claims about a returned document and the repository observations for claims about the search scope.
+
+This excerpt can come from either a compact MCP response or an HTTP response for the same query. The repo has no usable Git HEAD, and an eligible file changed without a size or mtime change.
+
+```json
+{
+  "hits": [],
+  "meta": {
+    "query": {
+      "generation": {"id": "index-generation-id", "revision": null, "partial": false},
+      "freshness": {
+        "head": {"status": "unknown", "revision": null, "observed_at_epoch_ms": 1700000000000, "reason": "git_directory_unavailable"},
+        "worktree": {"status": "metadata_match", "generation_id": "index-generation-id", "observed_at_epoch_ms": 1700000000001}
+      },
+      "omissions": {"stale_content": 1}
+    }
+  }
+}
+```
+
 Existing clients can ignore these additions. Clients sending older hits for reranking may omit the extra fields.
 
 ### Rerank
@@ -147,6 +178,8 @@ Response fields:
 - `input_count`
 - `limit`
 - `truncated`
+
+Reranking accepts caller-supplied hits. Their content verification is `unverified` with reason `not_checked` in the rerank response.
 
 Notes:
 - `candidates` is required and must be non-empty.
@@ -543,11 +576,22 @@ Notes:
 `GET /v1/graph/impact`
 
 Query params:
-- `file`
+- `file` (repo-relative path; `./` and backslash separators are normalized)
 - `repo_id`
 - `maxEdges`
 - `maxDepth`
 - `edgeTypes`
+- `includeTextualReferences` (default `false`)
+
+`coverage.edgeObservation` describes edges returned under the applied filters and limits. `none_observed` is an empty traversal result. `coverage.sourceOutboundParserSupported` indicates whether the source path has an outbound extractor. The model covers import, require, include, explicit import maps and supplied runtime import traces. Arbitrary runtime resource access is outside this coverage. Diagnostics attached to the requested file describe unresolved outbound imports.
+
+To look for literal references to a resource, request `/v1/graph/impact?file=data/demo.sqlite&includeTextualReferences=true`. In MCP use `docdex_impact_graph` with `{"file":"data/demo.sqlite","include_textual_references":true}`. The CLI equivalent is `docdexd impact-graph --file data/demo.sqlite --include-textual-references`.
+
+`textualReferences` looks for literal path or basename matches in current files selected by the repository's lexical index. Its `evidence` is `literal_hint`, and each match reports `file`, a one-based `line`, and `matchKind` (`repo_relative_path` or `basename`). An ambiguous basename or a filename built entirely from fragments can affect the results. `searched` describes the bounded candidate search. `limited` or `unavailable` includes reasons in `limitations`. A response can contain `edges: []` and still contain textual matches. Graph traversal and textual references have independent limits.
+
+If the file-handle isolation mechanism is unavailable, such as when Linux cannot access `/proc/self/fd`, the lookup returns `unavailable` with `isolation_unavailable`. The graph is still returned. An individual open, verification or read failure is reported as `candidate_unreadable`.
+
+The lookup considers up to 64 lexical candidates and reports up to 50 matches. The 256 KiB per-file and 4 MiB total budgets count bytes read from current worktree files, including bytes returned before a read error. A failed open or handle check consumes zero bytes. Candidate selection and decoding indexed documents to retrieve their paths are outside these byte budgets.
 
 ### DAG export
 

@@ -469,6 +469,7 @@ mod search_result_correctness_tests {
 
     fn make_hit(path: &str, score: f32) -> Hit {
         Hit {
+            content_verification: Default::default(),
             doc_id: format!("doc-{path}"),
             rel_path: path.to_string(),
             path: path.to_string(),
@@ -697,6 +698,7 @@ mod rerank_contract_tests {
 
     fn make_hit(path: &str, summary: &str, score: f32) -> Hit {
         Hit {
+            content_verification: Default::default(),
             doc_id: format!("doc-{path}"),
             rel_path: path.to_string(),
             path: path.to_string(),

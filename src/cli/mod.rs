@@ -885,6 +885,11 @@ pub(crate) enum Command {
             help = "Comma-separated edge type filter (e.g. import,require)"
         )]
         edge_types: Option<String>,
+        #[arg(
+            long,
+            help = "Look up literal resource references separately from dependency edges"
+        )]
+        include_textual_references: bool,
     },
     /// Read a file slice from the repo (similar to docdex_open).
     Open {

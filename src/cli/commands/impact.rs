@@ -100,6 +100,7 @@ pub async fn run_graph(
     max_edges: Option<i64>,
     max_depth: Option<i64>,
     edge_types: Option<String>,
+    include_textual_references: bool,
 ) -> Result<()> {
     let trimmed = file.trim();
     if trimmed.is_empty() {
@@ -110,7 +111,15 @@ pub async fn run_graph(
         None => anyhow::bail!("file must be repo-relative"),
     };
     if !crate::cli::cli_local_mode() {
-        return run_graph_via_http(repo, file, max_edges, max_depth, edge_types).await;
+        return run_graph_via_http(
+            repo,
+            file,
+            max_edges,
+            max_depth,
+            edge_types,
+            include_textual_references,
+        )
+        .await;
     }
 
     let repo_root = repo.repo_root();
@@ -146,8 +155,20 @@ pub async fn run_graph(
             None
         }
     };
-    let response =
+    let mut response =
         crate::impact::build_impact_response(&repo_id, &file, traversal, &controls, diagnostics);
+    if include_textual_references {
+        match index::Indexer::with_config_read_only(repo_root, index_config) {
+            Ok(indexer) => {
+                response
+                    .include_textual_references(std::sync::Arc::new(indexer))
+                    .await
+            }
+            Err(_) => {
+                response.textual_references = Some(crate::impact::TextualReferences::unavailable())
+            }
+        }
+    }
     println!("{}", serde_json::to_string_pretty(&response)?);
     Ok(())
 }
@@ -200,6 +221,7 @@ async fn run_graph_via_http(
     max_edges: Option<i64>,
     max_depth: Option<i64>,
     edge_types: Option<String>,
+    include_textual_references: bool,
 ) -> Result<()> {
     let repo_root = repo.repo_root();
     let client = CliHttpClient::new()?;
@@ -214,6 +236,9 @@ async fn run_graph_via_http(
     }
     if let Some(edge_types) = edge_types {
         params.push(("edgeTypes", edge_types));
+    }
+    if include_textual_references {
+        params.push(("includeTextualReferences", "true".to_owned()));
     }
     req = req.query(&params);
     req = client.with_repo(req, &repo_root)?;

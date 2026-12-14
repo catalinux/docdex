@@ -2287,6 +2287,8 @@ struct SearchParams {
     max_tokens: Option<u64>,
     include_libs: Option<bool>,
     #[serde(default)]
+    check_worktree: bool,
+    #[serde(default)]
     force_web: Option<bool>,
     #[serde(default, alias = "asyncWeb")]
     async_web: Option<bool>,
@@ -2455,8 +2457,11 @@ pub async fn run_query(
     limit: usize,
     surface: RankingSurface,
 ) -> Result<SearchResponse> {
-    let (mut hits, query_meta) =
+    let (mut hits, mut query_meta) =
         search_with_optional_libs(indexer, libs_indexer, query, limit, surface)?;
+    if surface == RankingSurface::Search {
+        query_meta.observe_freshness(indexer, false).await;
+    }
     crate::index::annotate_hits(&mut hits);
     let top_score = hits.first().map(|hit| hit.score);
     let top_score_normalized = top_score.map(normalize_score);
@@ -2489,6 +2494,9 @@ fn search_with_optional_libs(
             if !generation.partial {
                 apply_ranking_deltas(indexer, &mut repo_hits, query, limit, surface)?;
                 generation.partial |= *generation != indexer.generation();
+            }
+            for hit in &mut repo_hits {
+                hit.content_verification = hit.content_verification.with_generation(generation);
             }
         }
     }
@@ -2889,6 +2897,7 @@ fn build_symbol_hit(
         vec!["symbol_match_boost".to_string(), snippet_signal.to_string()],
     ));
     Ok(Some(Hit {
+        content_verification: snapshot.content_verification,
         doc_id: snapshot.doc_id.clone(),
         rel_path: snapshot.rel_path.clone(),
         path: snapshot.rel_path.clone(),
@@ -2965,6 +2974,7 @@ fn build_ast_hit(
         vec!["ast_match_boost".to_string(), snippet_signal.to_string()],
     ));
     Ok(Some(Hit {
+        content_verification: snapshot.content_verification,
         doc_id: snapshot.doc_id.clone(),
         rel_path: snapshot.rel_path.clone(),
         path: snapshot.rel_path.clone(),
@@ -3252,6 +3262,7 @@ fn hit_from_snapshot(snapshot: DocSnapshot, snippet: Option<SnippetResult>) -> H
     ));
 
     Hit {
+        content_verification: snapshot.content_verification,
         doc_id,
         rel_path: rel_path.clone(),
         path: rel_path,
@@ -3284,7 +3295,10 @@ fn path_hit_for_query(
     }
     let (snapshot, generation) =
         indexer.observe_generation(|| indexer.snapshot_with_snippet(&rel_path, None, window))?;
-    Ok(snapshot.map(|(doc, snippet)| (hit_from_snapshot(doc, snippet), generation)))
+    Ok(snapshot.map(|(mut doc, snippet)| {
+        doc.content_verification = doc.content_verification.with_generation(&generation);
+        (hit_from_snapshot(doc, snippet), generation)
+    }))
 }
 
 fn merge_hits(repo_hits: Vec<Hit>, libs_hits: Vec<Hit>, limit: usize) -> Vec<Hit> {
@@ -3361,6 +3375,8 @@ fn query_overlap_ratio(tokens: &[String], text: &str) -> f32 {
 pub(crate) fn rerank_hits(query: &str, mut candidates: Vec<Hit>, limit: usize) -> Vec<Hit> {
     let tokens = extract_query_tokens(query);
     for (i, hit) in candidates.iter_mut().enumerate() {
+        // Rerank inputs are supplied by the caller and have no worktree check here.
+        hit.content_verification = Default::default();
         let summary_overlap = query_overlap_ratio(&tokens, &hit.summary);
         let snippet_overlap = query_overlap_ratio(&tokens, &hit.snippet);
         let path_overlap = query_overlap_ratio(&tokens, &hit.rel_path);
@@ -3840,14 +3856,18 @@ async fn search_handler(
             Ok(Some((hit, generation))) => {
                 let mut hits = vec![hit];
                 crate::index::annotate_hits(&mut hits);
-                let query_meta = Some(SearchQueryMeta {
+                let mut query_meta = SearchQueryMeta {
                     intent: crate::index::intent::classify(query).0,
                     generation: Some(generation),
+                    freshness: None,
                     omissions: Default::default(),
                     raw: query.to_string(),
                     effective: query.to_string(),
                     rewrite: QueryRewrite::None,
-                });
+                };
+                query_meta
+                    .observe_freshness(&repo.indexer, params.check_worktree)
+                    .await;
                 let max_tokens = params.max_tokens;
                 let snippet_policy = if state.security.disable_snippet_text {
                     SnippetPolicy::Disabled
@@ -3912,7 +3932,7 @@ async fn search_handler(
                     selected_sources,
                 };
                 let meta =
-                    build_search_meta(&repo.indexer, query_meta, Some(context_assembly)).ok();
+                    build_search_meta(&repo.indexer, Some(query_meta), Some(context_assembly)).ok();
                 let top_score_normalized = top_score.map(normalize_score);
                 let response = SearchResponse {
                     hits,
@@ -4033,7 +4053,12 @@ async fn search_handler(
         Ok(waterfall_result) => {
             let mut response = waterfall_result.search_response;
             let mut hits = std::mem::take(&mut response.hits);
-            let query_meta = response.meta.as_ref().and_then(|meta| meta.query.clone());
+            let mut query_meta = response.meta.as_ref().and_then(|meta| meta.query.clone());
+            if params.check_worktree {
+                if let Some(query) = &mut query_meta {
+                    query.observe_freshness(&repo.indexer, true).await;
+                }
+            }
             let max_tokens = params.max_tokens;
             let snippet_policy = if state.security.disable_snippet_text {
                 SnippetPolicy::Disabled

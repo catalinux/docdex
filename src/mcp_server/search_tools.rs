@@ -41,6 +41,7 @@ impl McpServer {
     ) -> Result<serde_json::Value> {
         let SearchArgs {
             compact,
+            check_worktree,
             query,
             limit,
             force_web: force_web_arg,
@@ -161,6 +162,11 @@ impl McpServer {
             }),
         );
         let mut response = waterfall.search_response;
+        if check_worktree {
+            if let Some(query) = response.meta.as_mut().and_then(|meta| meta.query.as_mut()) {
+                query.observe_freshness(&self.indexer, true).await;
+            }
+        }
         response.web_discovery = Some(waterfall.tier2.status.clone());
         response.impact_context = waterfall.impact_context;
         response.memory_context = waterfall.memory_context;

@@ -197,6 +197,7 @@ async fn revocation_blocks_capture_and_delivery_for_json_and_stream(
 #[test]
 fn diff_context_ordering_and_budgeting() {
     let hits = vec![Hit {
+        content_verification: Default::default(),
         doc_id: "doc-1".to_string(),
         rel_path: "docs/readme.md".to_string(),
         path: "docs/readme.md".to_string(),
@@ -296,6 +297,7 @@ fn diff_context_ordering_and_budgeting() {
 #[test]
 fn profile_context_ordering_and_budgeting() {
     let hits = vec![Hit {
+        content_verification: Default::default(),
         doc_id: "doc-1".to_string(),
         rel_path: "docs/readme.md".to_string(),
         path: "docs/readme.md".to_string(),
@@ -411,6 +413,7 @@ fn profile_context_ordering_and_budgeting() {
 #[test]
 fn personal_preferences_context_precedes_profile_and_memory() {
     let hits = vec![Hit {
+        content_verification: Default::default(),
         doc_id: "doc-1".to_string(),
         rel_path: "docs/readme.md".to_string(),
         path: "docs/readme.md".to_string(),
@@ -586,6 +589,7 @@ fn history_budget_reuses_repo_unused_tokens() {
 #[test]
 fn automatic_memory_route_precedes_core_memory_sections() {
     let hits = vec![Hit {
+        content_verification: Default::default(),
         doc_id: "doc-1".to_string(),
         rel_path: "docs/readme.md".to_string(),
         path: "docs/readme.md".to_string(),

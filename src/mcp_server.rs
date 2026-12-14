@@ -5462,6 +5462,7 @@ impl McpServer {
                     "properties": {
                         "query": { "type": "string", "minLength": 1, "description": "Concise search query (will be rejected if empty)" },
                         "compact": { "type": "boolean", "default": false, "description": "Omit duplicate result aliases and internal state_dir; keep evidence, repo identity, freshness and diagnostics" },
+                        "check_worktree": { "type": "boolean", "default": false, "description": "Compare eligible worktree file metadata to the search generation; may scan the worktree" },
                         "limit": { "type": "integer", "minimum": 1, "maximum": self.max_results as i64, "default": self.max_results, "description": "Max results to return (clamped to server max)" },
                         "force_web": { "type": "boolean", "description": "When true, bypasses the Tier 2 gate and runs web research" },
                         "async_web": { "type": "boolean", "description": "When true, return local results immediately and defer web research to a background task" },
@@ -5727,6 +5728,7 @@ impl McpServer {
                     "properties": {
                         "file": { "type": "string", "minLength": 1, "description": "Repo-relative file path to analyze" },
                         "max_edges": { "type": "integer", "minimum": 0, "description": "Optional max edges to return (default 1000)" },
+                        "include_textual_references": { "type": "boolean", "default": false, "description": "Look up bounded literal file references as hints, separate from dependency edges" },
                         "max_depth": { "type": "integer", "minimum": 0, "description": "Optional max traversal depth (default 10)" },
                         "edge_types": { "type": "array", "items": { "type": "string" }, "description": "Optional list of edge types to include" },
                         "project_root": { "type": "string", "description": "Repo root; must match the MCP server repo (required unless initialize set a default)" },

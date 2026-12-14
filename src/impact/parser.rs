@@ -21,38 +21,36 @@ pub(crate) fn extract_import_edges(
     rel_path: &str,
     content: &str,
 ) -> ImpactEdgeBuildResult {
-    let Some(language) = language_for_path(rel_path) else {
+    let Some((language, extract)) = impact_extractor(rel_path) else {
         return ImpactEdgeBuildResult {
             edges: Vec::new(),
             diagnostics: None,
         };
     };
-    match language {
-        SourceLanguage::Markdown
-        | SourceLanguage::Vue
-        | SourceLanguage::Java
-        | SourceLanguage::CSharp
-        | SourceLanguage::C
-        | SourceLanguage::Cpp
-        | SourceLanguage::Php
-        | SourceLanguage::Kotlin
-        | SourceLanguage::Swift
-        | SourceLanguage::Ruby
-        | SourceLanguage::Lua
-        | SourceLanguage::Dart => ImpactEdgeBuildResult {
-            edges: Vec::new(),
-            diagnostics: None,
-        },
-        SourceLanguage::Rust => extract_rust_import_edges(repo_root, rel_path, content),
+    extract(repo_root, state_dir, rel_path, content, language)
+}
+
+type ImpactExtractor = fn(&Path, &Path, &str, &str, SourceLanguage) -> ImpactEdgeBuildResult;
+
+fn impact_extractor(rel_path: &str) -> Option<(SourceLanguage, ImpactExtractor)> {
+    let language = language_for_path(rel_path)?;
+    let extract: ImpactExtractor = match language {
+        SourceLanguage::Rust => {
+            |root, _, path, text, _| extract_rust_import_edges(root, path, text)
+        }
         SourceLanguage::Python => {
-            extract_python_import_edges(repo_root, state_dir, rel_path, content)
+            |root, state, path, text, _| extract_python_import_edges(root, state, path, text)
         }
-        SourceLanguage::JavaScript | SourceLanguage::TypeScript => {
-            extract_js_ts_import_edges(repo_root, state_dir, rel_path, content, language)
+        SourceLanguage::JavaScript | SourceLanguage::TypeScript => extract_js_ts_import_edges,
+        SourceLanguage::Scss => {
+            |root, state, path, text, _| extract_scss_import_edges(root, state, path, text)
         }
-        SourceLanguage::Scss => extract_scss_import_edges(repo_root, state_dir, rel_path, content),
-        SourceLanguage::Go => extract_go_import_edges(repo_root, state_dir, rel_path, content),
-    }
+        SourceLanguage::Go => {
+            |root, state, path, text, _| extract_go_import_edges(root, state, path, text)
+        }
+        _ => return None,
+    };
+    Some((language, extract))
 }
 
 #[derive(Debug, Clone)]
@@ -3100,6 +3098,24 @@ pub fn build_impact_response(
         edge_types,
     };
 
+    let coverage = ImpactCoverage {
+        source_outbound_parser_supported: impact_extractor(source).is_some(),
+        edge_observation: if traversal.edges.is_empty() {
+            EdgeObservation::NoneObserved
+        } else {
+            EdgeObservation::Observed
+        },
+        modeled_categories: [
+            "import",
+            "require",
+            "include",
+            "explicit_import_map",
+            "supplied_runtime_import_trace",
+        ],
+        unsupported_categories: ["arbitrary_runtime_resource_access"],
+        diagnostics_scope: "source_outbound_imports",
+    };
+
     ImpactGraphResponseV1 {
         schema: default_impact_schema(),
         repo_id: repo_id.to_string(),
@@ -3110,6 +3126,8 @@ pub fn build_impact_response(
         truncated: traversal.truncated,
         applied: applied_controls.clone(),
         applied_limits: applied_controls,
+        coverage,
+        textual_references: None,
         diagnostics,
     }
 }

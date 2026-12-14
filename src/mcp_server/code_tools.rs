@@ -157,13 +157,18 @@ impl McpServer {
         let all_edges = store.read_edges()?;
         let traversal = crate::impact::traverse_impact(&file, &all_edges, &controls);
         let diagnostics = store.read_diagnostics(&file).ok().flatten();
-        let response = crate::impact::build_impact_response(
+        let mut response = crate::impact::build_impact_response(
             &repo_id,
             &file,
             traversal,
             &controls,
             diagnostics,
         );
+        if args.include_textual_references {
+            response
+                .include_textual_references(self.indexer.clone())
+                .await;
+        }
         Ok(serde_json::to_value(response).context("serialize impact graph")?)
     }
 

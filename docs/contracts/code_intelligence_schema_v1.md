@@ -132,7 +132,7 @@ Impact graph responses represent **directed** dependency edges between repo file
 ```json
 {
   "schema": { "name": "docdex.impact_graph", "version": 2, "compatible": { "min": 2, "max": 2 } },
-  "repo_id": "<sha256 fingerprint>",
+  "repoId": "<sha256 fingerprint>",
   "source": "path/relative/to/repo.ext",
   "inbound": [],
   "outbound": [],
@@ -164,6 +164,14 @@ For a request where `source = F`:
 ```
 
 Diagnostics are best-effort and omitted when no unresolved imports are recorded.
+
+### Analysis coverage and literal hints
+
+- `coverage.edgeObservation` is `observed` or `none_observed` for the edges returned by the current traversal. Read this alongside `appliedLimits` and `truncated`.
+- `coverage.sourceOutboundParserSupported` reports whether the requested path has an extractor for outbound edges. It does not describe inbound coverage or prove the file was successfully parsed. `coverage.diagnosticsScope` is `source_outbound_imports`.
+- `coverage.modeledCategories` lists the types of evidence the graph can use. Configured import maps and supplied runtime import traces contribute when available. `coverage.unsupportedCategories` includes `arbitrary_runtime_resource_access`.
+- `textualReferences` is present when requested. Its `evidence: literal_hint` and `scope: indexed_repository_text` describe bounded literal matches in current files selected through the repo's lexical index. Each row has a repo-relative `file`, a one-based `line` and a `matchKind` of `repo_relative_path` or `basename`. `searched`, `limited` and `unavailable` describe this lookup, with any reasons in `limitations`. Textual matches have no effect on the traversal or dependency arrays.
+- The lookup checks each opened file against the selected repository path before reading its content. An individual failure is reported as `candidate_unreadable`. If the isolation mechanism itself is unavailable, the lookup reports `unavailable` with `isolation_unavailable`. The byte budgets count only bytes read from current files. The lexical candidate query and retrieval of indexed paths have a separate candidate count limit.
 
 ### Impact graph storage and migrations
 

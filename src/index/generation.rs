@@ -1,5 +1,144 @@
 use super::*;
 
+const FRESHNESS_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+const HEAD_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+const HEAD_ARGS: [&str; 3] = ["rev-parse", "--verify", "HEAD"];
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SearchFreshness {
+    pub head: HeadFreshness,
+    pub worktree: WorktreeFreshness,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HeadFreshness {
+    pub status: HeadStatus,
+    pub revision: Option<String>,
+    pub observed_at_epoch_ms: Option<u128>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeadStatus {
+    Same,
+    Different,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct WorktreeFreshness {
+    pub status: WorktreeStatus,
+    pub generation_id: Option<String>,
+    pub observed_at_epoch_ms: Option<u128>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeStatus {
+    MetadataMatch,
+    ChangesDetected,
+    #[default]
+    Unknown,
+}
+
+#[derive(Default)]
+pub(super) struct FreshnessCache {
+    head: tokio::sync::Mutex<Option<Observation<std::result::Result<String, &'static str>>>>,
+    worktree: Mutex<Option<Observation<WorktreeFreshness>>>,
+    worktree_refresh: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    worktree_scans: std::sync::atomic::AtomicUsize,
+}
+
+struct Observation<T> {
+    completed: Instant,
+    at_epoch_ms: u128,
+    value: T,
+}
+
+impl<T> Observation<T> {
+    fn new(value: T) -> Self {
+        Self {
+            completed: Instant::now(),
+            at_epoch_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+            value,
+        }
+    }
+
+    fn fresh(&self) -> bool {
+        self.completed.elapsed() < FRESHNESS_TTL
+    }
+}
+
+fn git_command(root: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command
+        .current_dir(root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .args(["--no-optional-locks", "-c", "core.fsmonitor=false"]);
+    command
+}
+
+async fn observe_head(root: &Path) -> std::result::Result<String, &'static str> {
+    if tokio::fs::metadata(root.join(".git")).await.is_err() {
+        return Err("git_directory_unavailable");
+    }
+    let mut command = tokio::process::Command::from(git_command(root));
+    command.kill_on_drop(true).args(HEAD_ARGS);
+    let output = command.output().await.map_err(|_| "head_read_failed")?;
+    if !output.status.success() {
+        return Err("head_read_failed");
+    }
+    let revision = std::str::from_utf8(&output.stdout)
+        .map_err(|_| "head_read_failed")?
+        .trim();
+    (!revision.is_empty())
+        .then(|| revision.to_owned())
+        .ok_or("head_read_failed")
+}
+
+impl FreshnessCache {
+    async fn cached_head(
+        &self,
+        probe: impl std::future::Future<Output = std::result::Result<String, &'static str>>,
+    ) -> (Option<String>, Option<u128>, Option<&'static str>) {
+        let mut cached = self.head.lock().await;
+        let observation = match cached.as_ref() {
+            Some(observation) if observation.fresh() => observation,
+            _ => {
+                let result = tokio::time::timeout(HEAD_TIMEOUT, probe)
+                    .await
+                    .unwrap_or(Err("head_timeout"));
+                cached.insert(Observation::new(result))
+            }
+        };
+        let (revision, reason) = match &observation.value {
+            Ok(revision) => (Some(revision.clone()), None),
+            Err(reason) => (None, Some(*reason)),
+        };
+        (revision, Some(observation.at_epoch_ms), reason)
+    }
+}
+
+impl WorktreeFreshness {
+    fn unknown(reason: &'static str) -> Self {
+        Self {
+            reason: Some(reason),
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct IndexGeneration {
     pub id: String,
@@ -50,19 +189,14 @@ impl IndexGeneration {
             return;
         }
         let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .current_dir(root)
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .env_remove("GIT_INDEX_FILE")
-                .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
+            git_command(root)
                 .args(args)
                 .output()
                 .ok()
                 .filter(|o| o.status.success())
                 .map(|o| o.stdout)
         };
-        self.revision = git(&["rev-parse", "--verify", "HEAD"])
+        self.revision = git(&HEAD_ARGS)
             .and_then(|b| String::from_utf8(b).ok())
             .map(|s| s.trim().to_owned());
         self.dirty = git(&[
@@ -76,6 +210,92 @@ impl IndexGeneration {
 }
 
 impl Indexer {
+    pub(crate) async fn search_freshness(
+        &self,
+        generation: &IndexGeneration,
+        check_worktree: bool,
+    ) -> SearchFreshness {
+        let (revision, observed_at_epoch_ms, reason) = if generation.encrypted {
+            (None, None, Some("encrypted_snapshot"))
+        } else {
+            self.freshness
+                .cached_head(observe_head(&self.repo_root))
+                .await
+        };
+        let status = match (&generation.revision, &revision) {
+            (Some(published), Some(observed)) if published == observed => HeadStatus::Same,
+            (Some(_), Some(_)) => HeadStatus::Different,
+            _ => HeadStatus::Unknown,
+        };
+        let reason = reason.or_else(|| {
+            generation
+                .revision
+                .is_none()
+                .then_some("published_revision_unavailable")
+        });
+        let worktree = if generation.encrypted {
+            WorktreeFreshness::unknown("encrypted_snapshot")
+        } else if generation.partial {
+            WorktreeFreshness::unknown("partial_generation")
+        } else if check_worktree {
+            let refresh = self.freshness.worktree_refresh.clone().lock_owned().await;
+            let cached = cached_worktree(&self.freshness.worktree.lock(), generation);
+            if let Some(value) = cached {
+                value
+            } else {
+                let indexer = self.clone();
+                let generation = generation.clone();
+                tokio::task::spawn_blocking(move || {
+                    // Keep the scan single-flight even if its request is cancelled.
+                    let _refresh = refresh;
+                    indexer.check_worktree(&generation)
+                })
+                .await
+                .unwrap_or_else(|_| WorktreeFreshness::unknown("check_failed"))
+            }
+        } else {
+            cached_worktree(&self.freshness.worktree.lock(), generation)
+                .unwrap_or_else(|| WorktreeFreshness::unknown("no_recent_observation"))
+        };
+        SearchFreshness {
+            head: HeadFreshness {
+                status,
+                revision,
+                observed_at_epoch_ms,
+                reason,
+            },
+            worktree,
+        }
+    }
+
+    fn check_worktree(&self, generation: &IndexGeneration) -> WorktreeFreshness {
+        if self.generation() != *generation {
+            return WorktreeFreshness::unknown("generation_changed");
+        }
+        #[cfg(test)]
+        self.freshness
+            .worktree_scans
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let status = match self.needs_reconciliation() {
+            Ok(true) => WorktreeStatus::ChangesDetected,
+            Ok(false) => WorktreeStatus::MetadataMatch,
+            Err(_) => WorktreeStatus::Unknown,
+        };
+        if self.generation() != *generation {
+            return WorktreeFreshness::unknown("generation_changed");
+        }
+        let mut observation = Observation::new(WorktreeFreshness {
+            status,
+            generation_id: Some(generation.id.clone()),
+            observed_at_epoch_ms: None,
+            reason: (status == WorktreeStatus::Unknown).then_some("check_failed"),
+        });
+        observation.value.observed_at_epoch_ms = Some(observation.at_epoch_ms);
+        let result = observation.value.clone();
+        *self.freshness.worktree.lock() = Some(observation);
+        result
+    }
+
     pub fn generation(&self) -> IndexGeneration {
         let mut current = self.generation.lock();
         if self.pending_path().exists() {
@@ -168,9 +388,137 @@ impl Indexer {
     }
 }
 
+fn cached_worktree(
+    cached: &Option<Observation<WorktreeFreshness>>,
+    generation: &IndexGeneration,
+) -> Option<WorktreeFreshness> {
+    let observation = cached.as_ref()?;
+    (observation.fresh()
+        && observation.value.generation_id.as_deref() == Some(generation.id.as_str()))
+    .then(|| observation.value.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn search_freshness_observes_head_after_publication() -> Result<()> {
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let git = |args: &[&str]| -> Result<String> {
+            let output = git_command(repo.path())
+                .args([
+                    "-c",
+                    "user.name=Docdex",
+                    "-c",
+                    "user.email=test@example.com",
+                ])
+                .args(args)
+                .output()?;
+            anyhow::ensure!(
+                output.status.success(),
+                "git: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+        };
+        git(&["init", "-q"])?;
+        fs::write(repo.path().join("one.rs"), "pub fn old_body() {}\n")?;
+        git(&["add", "one.rs"])?;
+        git(&["commit", "-qm", "First"])?;
+        let first = git(&["rev-parse", "HEAD"])?;
+        fs::write(repo.path().join("one.rs"), "pub fn current_body() {}\n")?;
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_path_buf()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(repo.path().to_path_buf(), config)?;
+        index.reindex_all_blocking()?;
+        git(&["add", "one.rs"])?;
+        git(&["commit", "-qm", "Second"])?;
+        let second = git(&["rev-parse", "HEAD"])?;
+
+        let (hits, mut query) = index.search_with_query_meta("current_body", 2)?;
+        assert_eq!(hits[0].content_verification, ContentVerification::Verified);
+        assert_eq!(index.evidence_hashes.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            query.generation.as_ref().unwrap().revision.as_deref(),
+            Some(first.as_str())
+        );
+        query.observe_freshness(&index, false).await;
+        assert_eq!(index.evidence_hashes.load(Ordering::Relaxed), 1);
+        let freshness = query.freshness.unwrap();
+        assert_eq!(freshness.head.status, HeadStatus::Different);
+        assert_eq!(freshness.head.revision.as_deref(), Some(second.as_str()));
+        assert_eq!(freshness.worktree.reason, Some("no_recent_observation"));
+        assert_eq!(index.freshness.worktree_scans.load(Ordering::Relaxed), 0);
+
+        let generation = index.generation();
+        let checks =
+            futures::future::join_all((0..24).map(|_| index.search_freshness(&generation, true)))
+                .await;
+        assert!(checks
+            .iter()
+            .all(|result| result.worktree.status == WorktreeStatus::MetadataMatch));
+        assert_eq!(index.freshness.worktree_scans.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            index
+                .search_freshness(&generation, false)
+                .await
+                .worktree
+                .status,
+            WorktreeStatus::MetadataMatch
+        );
+        fs::write(repo.path().join("new.rs"), "pub fn new_file() {}")?;
+        index.freshness.worktree.lock().as_mut().unwrap().completed -= FRESHNESS_TTL;
+        assert_eq!(
+            index
+                .search_freshness(&generation, true)
+                .await
+                .worktree
+                .status,
+            WorktreeStatus::ChangesDetected
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn head_timeout_is_shared_within_one_repo_and_independent_across_repos() {
+        let slow = FreshnessCache::default();
+        let fast_repos: Vec<_> = (0..16).map(|_| FreshnessCache::default()).collect();
+        let probes = AtomicUsize::new(0);
+        let slow_requests = futures::future::join_all((0..32).map(|_| {
+            slow.cached_head(async {
+                probes.fetch_add(1, Ordering::Relaxed);
+                std::future::pending().await
+            })
+        }));
+        let fast_requests = async {
+            // The slow probe already holds its own repo lock.
+            assert_eq!(probes.load(Ordering::Relaxed), 1);
+            tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                futures::future::join_all(fast_repos.iter().enumerate().map(|(index, repo)| {
+                    repo.cached_head(async move { Ok(format!("head-{index}")) })
+                })),
+            )
+            .await
+            .unwrap()
+        };
+        let (slow_results, fast_results) = tokio::join!(biased; slow_requests, fast_requests);
+        for (index, (head, _, reason)) in fast_results.into_iter().enumerate() {
+            assert_eq!(head, Some(format!("head-{index}")));
+            assert_eq!(reason, None);
+        }
+        assert_eq!(probes.load(Ordering::Relaxed), 1);
+        assert!(slow_results.iter().all(|result| result == &slow_results[0]));
+        assert_eq!(slow_results[0].2, Some("head_timeout"));
+    }
     #[test]
     fn interrupted_gitless_generation_stays_partial_until_rebuilt() -> Result<()> {
         let repo = tempfile::tempdir()?;
@@ -197,6 +545,10 @@ mod tests {
         assert!(!reader.ensure_indexed_blocking()?);
         let (hits, meta) = reader.search_with_query_meta("alpha", 1)?;
         assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].content_verification,
+            ContentVerification::unverified(VerificationReason::PartialGeneration)
+        );
         assert!(meta.generation.unwrap().partial);
         drop(reader);
         assert!(

@@ -1,7 +1,7 @@
 use crate::error::{AppError, ERR_BACKOFF_REQUIRED};
 use crate::index::{
-    DocSnapshot, Hit, QueryRewrite, SearchError, SearchQueryMeta, SearchSnippetOrigin,
-    SnippetOrigin, SnippetResult,
+    ContentVerification, DocSnapshot, Hit, QueryRewrite, SearchError, SearchQueryMeta,
+    SearchSnippetOrigin, SnippetOrigin, SnippetResult, VerificationReason,
 };
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
@@ -269,6 +269,7 @@ impl LibsIndexer {
                     rewrite: QueryRewrite::None,
                     intent: super::intent::classify(raw).0,
                     generation: None,
+                    freshness: None,
                     omissions: Default::default(),
                 },
             ),
@@ -289,6 +290,7 @@ impl LibsIndexer {
                             rewrite: QueryRewrite::Sanitized,
                             intent: super::intent::classify(raw).0,
                             generation: None,
+                            freshness: None,
                             omissions: Default::default(),
                         },
                     ),
@@ -386,6 +388,9 @@ impl LibsIndexer {
                 SearchSnippetOrigin::Summary => "snippet_origin_summary",
             };
             results.push(Hit {
+                content_verification: ContentVerification::unverified(
+                    VerificationReason::LibrarySnapshot,
+                ),
                 doc_id: doc_id.clone(),
                 rel_path: rel_path.clone(),
                 path: path.clone(),
@@ -464,6 +469,9 @@ impl LibsIndexer {
         let kind = crate::index::DocumentKind::Doc;
         let doc_type = super::document_type_for_path(&rel_path, kind);
         DocSnapshot {
+            content_verification: ContentVerification::unverified(
+                VerificationReason::LibrarySnapshot,
+            ),
             doc_id: doc_id.to_string(),
             rel_path,
             kind,

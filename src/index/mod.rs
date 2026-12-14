@@ -2,7 +2,8 @@ mod content;
 mod generated;
 mod generation;
 pub(crate) mod intent;
-pub use generation::IndexGeneration;
+mod references;
+pub use generation::{IndexGeneration, SearchFreshness};
 mod ignore_rules;
 mod impact;
 pub(crate) mod libs;
@@ -283,6 +284,11 @@ pub struct Indexer {
     indexing_gate: Arc<IndexingGate>,
     reindex_job: Arc<Mutex<Option<ReindexJobStatus>>>,
     generation: Arc<Mutex<IndexGeneration>>,
+    freshness: Arc<generation::FreshnessCache>,
+    #[cfg(test)]
+    evidence_hashes: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    pub(crate) reference_scans: Arc<std::sync::atomic::AtomicUsize>,
     file_stamps: Arc<Mutex<Option<BTreeMap<String, FileStamp>>>>,
     _lifecycle_lock: Arc<File>,
 }
@@ -480,6 +486,8 @@ pub(crate) fn annotate_hits(hits: &mut [Hit]) {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Hit {
+    #[serde(default)]
+    pub content_verification: ContentVerification,
     pub doc_id: String,
     pub rel_path: String,
     // Stable search contract alias for `rel_path` (preferred by downstream clients).
@@ -507,6 +515,43 @@ pub struct Hit {
     pub retrieval_explanation: Option<RetrievalExplanation>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ContentVerification {
+    Verified,
+    Unverified { reason: VerificationReason },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationReason {
+    NotChecked,
+    EncryptedSnapshot,
+    MissingStamp,
+    LibrarySnapshot,
+    PartialGeneration,
+}
+
+impl Default for ContentVerification {
+    fn default() -> Self {
+        Self::unverified(VerificationReason::NotChecked)
+    }
+}
+
+impl ContentVerification {
+    pub(crate) fn unverified(reason: VerificationReason) -> Self {
+        Self::Unverified { reason }
+    }
+
+    pub(crate) fn with_generation(self, generation: &IndexGeneration) -> Self {
+        if self == Self::Verified && generation.partial {
+            Self::unverified(VerificationReason::PartialGeneration)
+        } else {
+            self
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchSnippetOrigin {
@@ -527,6 +572,8 @@ pub struct SearchQueryMeta {
     pub intent: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation: Option<IndexGeneration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freshness: Option<SearchFreshness>,
     pub raw: String,
     pub effective: String,
     pub rewrite: QueryRewrite,
@@ -535,6 +582,12 @@ pub struct SearchQueryMeta {
 }
 
 impl SearchQueryMeta {
+    pub(crate) async fn observe_freshness(&mut self, indexer: &Indexer, check_worktree: bool) {
+        if let Some(generation) = &self.generation {
+            self.freshness = Some(indexer.search_freshness(generation, check_worktree).await);
+        }
+    }
+
     pub(crate) fn omit(&mut self, reason: &'static str, count: usize) {
         if count > 0 {
             *self.omissions.entry(reason).or_default() += count;
@@ -625,6 +678,8 @@ pub(crate) fn build_retrieval_explanation(
 
 #[derive(Debug, serde::Serialize)]
 pub struct DocSnapshot {
+    #[serde(skip)]
+    pub(crate) content_verification: ContentVerification,
     pub doc_id: String,
     pub rel_path: String,
     pub kind: DocumentKind,
@@ -982,6 +1037,11 @@ impl Indexer {
             indexing_gate: Arc::new(IndexingGate::new()),
             reindex_job: Arc::new(Mutex::new(None)),
             generation: Arc::new(Mutex::new(generation)),
+            freshness: Arc::default(),
+            #[cfg(test)]
+            evidence_hashes: Arc::default(),
+            #[cfg(test)]
+            reference_scans: Arc::default(),
             file_stamps: Arc::new(Mutex::new(file_stamps)),
             _lifecycle_lock: lifecycle_lock,
         })
@@ -1623,9 +1683,12 @@ impl Indexer {
         limit: usize,
     ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
         let _operation = crate::resources::Operation::enter(&self.repo_root, "search");
-        let ((hits, mut meta), generation) = self.observe_generation(|| {
+        let ((mut hits, mut meta), generation) = self.observe_generation(|| {
             self.search_with_mode(query, limit, generated::Mode::configured())
         })?;
+        for hit in &mut hits {
+            hit.content_verification = hit.content_verification.with_generation(&generation);
+        }
         meta.generation = Some(generation);
         Ok((hits, meta))
     }
@@ -1699,6 +1762,7 @@ impl Indexer {
                     rewrite: QueryRewrite::None,
                     intent: intent::classify(raw).0,
                     generation: None,
+                    freshness: None,
                     omissions: Default::default(),
                 },
             ),
@@ -1719,6 +1783,7 @@ impl Indexer {
                             rewrite: QueryRewrite::Sanitized,
                             intent: intent::classify(raw).0,
                             generation: None,
+                            freshness: None,
                             omissions: Default::default(),
                         },
                     ),
@@ -1845,6 +1910,7 @@ impl Indexer {
                 addresses.insert(doc_id.clone(), addr);
             }
             results.push(Hit {
+                content_verification: ContentVerification::default(),
                 doc_id,
                 rel_path,
                 path,
@@ -1897,7 +1963,13 @@ impl Indexer {
             });
             return Ok((results, query_meta));
         }
-        results.retain(|hit| self.evidence_current(&hit.rel_path));
+        results.retain_mut(|hit| {
+            let Some(verification) = self.verify_evidence(&hit.rel_path) else {
+                return false;
+            };
+            hit.content_verification = verification;
+            true
+        });
         query_meta.omit("stale_content", count - results.len());
         // Retain only addresses across ranking, not the expanded candidate bodies.
         for hit in &mut results {
@@ -1951,6 +2023,12 @@ impl Indexer {
                                     Some(start_line),
                                     Some(end_line),
                                 )
+                            },
+                        )
+                    } else if hit.content_verification == ContentVerification::Verified {
+                        preview_snippet_from_indexed_body(&body_text, FALLBACK_PREVIEW_LINES).map(
+                            |(text, truncated, start_line, end_line)| {
+                                (text, SearchSnippetOrigin::Preview, truncated, Some(start_line), Some(end_line))
                             },
                         )
                     } else {
@@ -2439,21 +2517,32 @@ impl Indexer {
         query: Option<&str>,
         fallback_lines: usize,
     ) -> Result<Option<(DocSnapshot, Option<SnippetResult>)>> {
-        if self.is_read_only() {
-            self.generation();
-        }
-        let Some(doc) = self.fetch_document(doc_id)? else {
-            return Ok(None);
-        };
-        let snapshot = self.snapshot_from_document(doc_id, &doc)?;
-        if !self.search_hit_allowed(&snapshot.rel_path)
-            || !self.evidence_current(&snapshot.rel_path)
-        {
-            return Ok(None);
-        }
-        let snippet =
-            self.snippet_from_document(&doc, Some(&snapshot.rel_path), query, fallback_lines)?;
-        Ok(Some((snapshot, snippet)))
+        let (result, generation) = self.observe_generation(|| {
+            let Some(doc) = self.fetch_document(doc_id)? else {
+                return Ok(None);
+            };
+            let mut snapshot = self.snapshot_from_document(doc_id, &doc)?;
+            if !self.search_hit_allowed(&snapshot.rel_path) {
+                return Ok(None);
+            }
+            let Some(verification) = self.verify_evidence(&snapshot.rel_path) else {
+                return Ok(None);
+            };
+            snapshot.content_verification = verification;
+            let snippet = self.snippet_from_document(
+                &doc,
+                Some(&snapshot.rel_path),
+                query,
+                fallback_lines,
+                verification,
+            )?;
+            Ok(Some((snapshot, snippet)))
+        })?;
+        Ok(result.map(|(mut snapshot, snippet)| {
+            snapshot.content_verification =
+                snapshot.content_verification.with_generation(&generation);
+            (snapshot, snippet)
+        }))
     }
 
     pub fn list_docs(&self, offset: usize, limit: usize) -> Result<(Vec<DocSnapshot>, u64)> {
@@ -2623,6 +2712,7 @@ impl Indexer {
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
         Ok(DocSnapshot {
+            content_verification: ContentVerification::default(),
             doc_id: doc_id.to_string(),
             rel_path,
             kind,
@@ -2697,6 +2787,7 @@ impl Indexer {
         rel_path_hint: Option<&str>,
         query: Option<&str>,
         fallback_lines: usize,
+        verification: ContentVerification,
     ) -> Result<Option<SnippetResult>> {
         let searcher = self.reader.searcher();
         if let Some(query) = query.and_then(|q| {
@@ -2780,6 +2871,12 @@ impl Indexer {
             let snippet = if self.config.repo_encryption().is_enabled() {
                 let body_text = self.document_body_text(doc, &rel_path)?;
                 line_safe_snippet_preview_from_text(&body_text, MAX_SNIPPET_CHARS)
+            } else if verification == ContentVerification::Verified {
+                let body = doc
+                    .get_first(self.body_field)
+                    .and_then(|v| v.as_text())
+                    .unwrap_or_default();
+                preview_snippet_from_indexed_body(body, fallback_lines)
             } else {
                 self.preview_snippet(&rel_path, fallback_lines)?
             };
@@ -3995,6 +4092,26 @@ fn truncate_to_limit(text: &str, max_chars: usize) -> (String, bool) {
     (truncated, true)
 }
 
+fn preview_snippet_from_indexed_body(
+    body: &str,
+    max_lines: usize,
+) -> Option<(String, bool, usize, usize)> {
+    let mut lines = body.lines().enumerate();
+    let preview: Vec<_> = lines
+        .by_ref()
+        .take(max_lines)
+        .filter_map(|(index, line)| {
+            let line = line.trim();
+            (!line.is_empty()).then(|| (index + 1, line.to_owned()))
+        })
+        .collect();
+    let has_more = lines.next().is_some();
+    let (text, truncated, start, end) = line_safe_snippet_from_lines(&preview, MAX_SNIPPET_CHARS);
+    start
+        .zip(end)
+        .map(|(start, end)| (text, truncated || has_more, start, end))
+}
+
 fn line_safe_snippet_from_lines(
     lines: &[(usize, String)],
     max_chars: usize,
@@ -4268,6 +4385,7 @@ mod tests {
 
     fn hit(doc_id: &str, rel_path: &str, score: f32) -> Hit {
         Hit {
+            content_verification: Default::default(),
             doc_id: doc_id.to_string(),
             rel_path: rel_path.to_string(),
             path: rel_path.to_string(),
@@ -4900,6 +5018,12 @@ mod repo_encryption_index_tests {
             ] {
                 let (hits, _) = index.search_with_mode(SECRET_PHRASE, 3, mode)?;
                 assert_eq!(hits.len(), 1);
+                assert_eq!(
+                    hits[0].content_verification,
+                    super::ContentVerification::unverified(
+                        super::VerificationReason::EncryptedSnapshot
+                    )
+                );
                 assert!(hits[0].snippet.contains(SECRET_PHRASE));
             }
             assert!(index

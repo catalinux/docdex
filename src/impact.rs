@@ -402,8 +402,119 @@ pub struct ImpactGraphResponseV1 {
     pub truncated: bool,
     pub applied: AppliedImpactControls,
     pub applied_limits: AppliedImpactControls,
+    pub coverage: ImpactCoverage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub textual_references: Option<TextualReferences>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<ImpactDiagnostics>,
+}
+
+impl ImpactGraphResponseV1 {
+    pub(crate) async fn include_textual_references(
+        &mut self,
+        indexer: std::sync::Arc<crate::index::Indexer>,
+    ) {
+        let source = self.source.clone();
+        let references = tokio::task::spawn_blocking(move || indexer.textual_references(&source))
+            .await
+            .unwrap_or_else(|_| TextualReferences::unavailable());
+        self.textual_references = Some(references);
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactCoverage {
+    pub source_outbound_parser_supported: bool,
+    pub edge_observation: EdgeObservation,
+    pub modeled_categories: [&'static str; 5],
+    pub unsupported_categories: [&'static str; 1],
+    pub diagnostics_scope: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeObservation {
+    Observed,
+    NoneObserved,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextualReferences {
+    pub status: ReferenceSearchStatus,
+    pub scope: &'static str,
+    pub evidence: &'static str,
+    pub matches: Vec<TextualReference>,
+    pub limitations: Vec<ReferenceLimitation>,
+}
+
+impl TextualReferences {
+    pub(crate) fn new() -> Self {
+        Self {
+            status: ReferenceSearchStatus::Searched,
+            scope: "indexed_repository_text",
+            evidence: "literal_hint",
+            matches: Vec::new(),
+            limitations: Vec::new(),
+        }
+    }
+
+    pub(crate) fn limited(&mut self, reason: ReferenceLimitation) {
+        self.status = ReferenceSearchStatus::Limited;
+        if !self.limitations.contains(&reason) {
+            self.limitations.push(reason);
+        }
+    }
+
+    pub(crate) fn unavailable() -> Self {
+        Self::unavailable_for(ReferenceLimitation::LexicalIndexUnavailable)
+    }
+
+    pub(crate) fn unavailable_for(reason: ReferenceLimitation) -> Self {
+        Self {
+            status: ReferenceSearchStatus::Unavailable,
+            limitations: vec![reason],
+            ..Self::new()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceSearchStatus {
+    Searched,
+    Limited,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceLimitation {
+    CandidateLimit,
+    FileByteLimit,
+    TotalByteLimit,
+    MatchLimit,
+    CandidateUnreadable,
+    LexicalIndexUnavailable,
+    IsolationUnavailable,
+    NoSearchableTokens,
+    InvalidSourcePath,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextualReference {
+    pub file: String,
+    pub line: usize,
+    pub match_kind: ReferenceMatchKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceMatchKind {
+    RepoRelativePath,
+    Basename,
 }
 
 #[derive(Debug, Clone, Serialize)]

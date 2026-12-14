@@ -229,7 +229,18 @@ pub(crate) async fn dispatch(command: super::Command) -> Result<()> {
             max_edges,
             max_depth,
             edge_types,
-        } => impact::run_graph(repo, file, max_edges, max_depth, edge_types).await,
+            include_textual_references,
+        } => {
+            impact::run_graph(
+                repo,
+                file,
+                max_edges,
+                max_depth,
+                edge_types,
+                include_textual_references,
+            )
+            .await
+        }
         super::Command::Tree {
             repo,
             path,
