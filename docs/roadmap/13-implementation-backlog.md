@@ -100,4 +100,12 @@ P0 acopera etapele 0 si 1. P1 acopera etapele 2–5. T43–T46 sunt obligatorii 
 | T51 | T32, T34, T42 | 4-8 | **Risc predictiv** · Git + runner | Compara risc istoric calibrat cu regula simpla de ownership. Mentine sugestiile separate de reguli aprobate. | Raporteaza precizie pe praguri, calibrare si drift pe interval separat. Nu bloca CI. |
 | T52 | T44 | 3-6 | **Legaturi cross-repo** · auth + impact | Doar dupa opt-in bilateral proiecteaza referinte la contracte publicate, fara index comun implicit. | Revocarea oricarei parti elimina imediat referinta inclusiv din cache. Opreste daca nu exista caz autorizat. |
 
+## Datorie tehnică
+
+- **Validarea spațiului temporar PDF pe Linux.** Rulează în CI Linux testul
+  `pdf_workspace_is_created_with_owner_only_permissions` din commitul `73cca74` sau dintr-o
+  revizie care îl include. Închide punctul când testul confirmă modul `0700` la crearea
+  directorului. Verificarea pe Windows a acoperit anularea cererilor și integrarea PDF/OCR.
+  [Testul Rust](../../src/index/pdf_text.rs) · [Workflow-ul CI](../../.github/workflows/vue-windows.yml)
+
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)
