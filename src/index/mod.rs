@@ -36,7 +36,7 @@ use std::sync::{Arc, Condvar, Mutex as StdMutex, Once};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tantivy::collector::TopDocs;
 use tantivy::directory::{Directory, MmapDirectory, INDEX_WRITER_LOCK};
-use tantivy::query::QueryParser;
+use tantivy::query::{BooleanQuery, Occur, QueryParser};
 use tantivy::schema::{Schema, TextOptions, FAST, STORED, STRING, TEXT};
 use tantivy::DocAddress;
 use tantivy::{
@@ -529,6 +529,17 @@ pub struct Hit {
 }
 
 impl Hit {
+    pub(crate) fn is_conjunctive_table_match(&self) -> bool {
+        self.retrieval_explanation
+            .as_ref()
+            .is_some_and(|explanation| {
+                explanation
+                    .signals
+                    .iter()
+                    .any(|signal| signal == CONJUNCTIVE_TABLE_MATCH)
+            })
+    }
+
     pub fn clear_snippet(&mut self) {
         self.snippet.clear();
         if let Some(p) = &mut self.provenance {
@@ -538,6 +549,8 @@ impl Hit {
         }
     }
 }
+
+const CONJUNCTIVE_TABLE_MATCH: &str = "table_conjunction_match";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -1827,6 +1840,19 @@ impl Indexer {
                 }
             }
         };
+        // Only the original parsed query can prove that each required clause matched.
+        let is_conjunction = matches!(query_meta.rewrite, QueryRewrite::None)
+            && tantivy_query
+                .downcast_ref::<BooleanQuery>()
+                .is_some_and(|query| {
+                    query
+                        .clauses()
+                        .iter()
+                        .filter(|(occur, _)| *occur == Occur::Must)
+                        .take(2)
+                        .count()
+                        == 2
+                });
         let snippet_generator = if shadow_verified.is_none() {
             self.make_snippet_generator(searcher, tantivy_query.as_ref())
         } else {
@@ -1857,6 +1883,7 @@ impl Indexer {
             alias.as_deref().unwrap_or(&normalized)
         };
         // Use the same index snapshot and never synthesize a hit from disk.
+        let mut injected_path_match = None;
         if rerank && (exact.contains('/') || exact.contains('.')) && is_safe_rel_path(exact) {
             let term = Term::from_field_text(self.doc_id_field, exact);
             let lookup =
@@ -1864,6 +1891,7 @@ impl Indexer {
             if let Some((_, addr)) = searcher.search(&lookup, &TopDocs::with_limit(1))?.pop() {
                 if !top_docs.iter().any(|(_, doc)| *doc == addr) {
                     top_docs.push((0.0, addr));
+                    injected_path_match = Some(addr);
                 }
             }
         }
@@ -2007,7 +2035,8 @@ impl Indexer {
         // Retain only addresses across ranking, not the expanded candidate bodies.
         let mut table_headers = HashMap::new();
         for hit in &mut results {
-            let retrieved = searcher.doc(addresses[&hit.doc_id])?;
+            let address = addresses[&hit.doc_id];
+            let retrieved = searcher.doc(address)?;
             let rel_path = &hit.rel_path;
             let body_text = self.document_body_text(&retrieved, rel_path)?;
             if let Some(row) = table::Row::from_id(&hit.doc_id, rel_path) {
@@ -2022,6 +2051,11 @@ impl Indexer {
                     }
                 };
                 row.attach(hit, &body_text, headers, snippet_generator.as_ref())?;
+                if is_conjunction && Some(address) != injected_path_match {
+                    if let Some(explanation) = &mut hit.retrieval_explanation {
+                        explanation.signals.push(CONJUNCTIVE_TABLE_MATCH.into());
+                    }
+                }
                 continue;
             }
             let summary = &hit.summary;

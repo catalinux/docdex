@@ -12,6 +12,44 @@ from daemon import serve
 
 @unittest.skipUnless(os.environ.get("DOCDEX_TEST_BINARY"), "requires a compiled daemon")
 class RetrievalContract(unittest.TestCase):
+    def test_table_and_search_keeps_full_row_matches_on_all_surfaces(self):
+        terms = ("needlealpha", "needlebravo", "needlecharlie")
+        query = " AND ".join(terms)
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root).resolve() / "repo"
+            repo.mkdir()
+            row = "001\t" + "pad " * 98 + terms[0] + " " * 20 + terms[1] + " " * 500 + terms[2]
+            (repo / "catalog.tsv").write_text(
+                f"id\tnote\n{row}\n002\t{terms[0]} {terms[1]}\n003\t{terms[2]}\n",
+                encoding="utf-8",
+            )
+            with serve(Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo, "on") as client:
+                body = dict(queries=[query], limit=10)
+                batch = client.request("/v1/search/batch", 10, json.dumps(body).encode())
+                batch_response = batch["results"][0]["response"]
+                expected, = batch_response["hits"]
+                # Exercise the overlap filter, not its high-score shortcut.
+                self.assertLess(batch_response["top_score_normalized"], 0.7)
+                self.assertEqual(sum(term in expected["snippet"] for term in terms), 1)
+                self.assertFalse(any(term in expected["summary"] for term in terms))
+                for surface, hits in (
+                    ("http batch", batch_response["hits"]),
+                    ("http", client.request("/search?" + urlencode({"q": query}), 10)["hits"]),
+                    ("mcp", client.tool("docdex_search", {"query": query}, 10)["hits"]),
+                    ("mcp batch", client.tool("docdex_batch_search", body, 10)["results"][0]["response"]["hits"]),
+                ):
+                    with self.subTest(surface=surface):
+                        hit, = hits
+                        self.assertEqual(hit["doc_id"], expected["doc_id"])
+                        self.assertEqual(hit["path"], "catalog.tsv")
+                        self.assertEqual((hit["line_start"], hit["line_end"]), (2, 2))
+                        self.assertEqual(hit["provenance"]["record_number"], 1)
+
+                # Disjunctions still use the existing overlap filter for single search.
+                any_term = " OR ".join(terms)
+                response = client.tool("docdex_search", {"query": any_term}, 10)
+                self.assertEqual([hit["provenance"]["record_number"] for hit in response["hits"]], [2])
+
     def test_long_table_snippets_include_late_matches_and_keep_record_coordinates(self):
         with tempfile.TemporaryDirectory() as root:
             repo = Path(root).resolve() / "repo"

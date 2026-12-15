@@ -1444,6 +1444,11 @@ pub(crate) async fn filter_local_hits_with_llm(
         .iter()
         .position(|hit| exact_indexed_path(query, hit))
         .map(|index| hits.remove(index));
+    // The index checked the full table row. Excerpts and an optional LLM
+    // can see only part of that record.
+    let confirmed: Vec<_> = hits
+        .extract_if(.., |hit| hit.is_conjunctive_table_match())
+        .collect();
     let mut filtered = filter_local_content(
         query,
         intent,
@@ -1454,6 +1459,17 @@ pub(crate) async fn filter_local_hits_with_llm(
         llm_agent,
     )
     .await;
+    let rank = |hit: &Hit| hit.provenance.as_ref().and_then(|p| p.rank);
+    for hit in confirmed {
+        let insertion = rank(&hit)
+            .and_then(|original_rank| {
+                filtered
+                    .iter()
+                    .position(|other| rank(other).is_some_and(|rank| rank > original_rank))
+            })
+            .unwrap_or(filtered.len());
+        filtered.insert(insertion, hit);
+    }
     if let Some(hit) = exact {
         filtered.insert(0, hit);
     }
@@ -4304,6 +4320,13 @@ pub(crate) fn local_match_ratio(query: &str, hits: &[Hit]) -> Option<f32> {
     if hits
         .first()
         .is_some_and(|hit| exact_indexed_path(query, hit))
+    {
+        return Some(1.0);
+    }
+    if hits
+        .iter()
+        .take(MAX_MATCH_HITS)
+        .any(Hit::is_conjunctive_table_match)
     {
         return Some(1.0);
     }
