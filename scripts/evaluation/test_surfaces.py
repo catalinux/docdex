@@ -24,31 +24,42 @@ class RetrievalContract(unittest.TestCase):
                 encoding="utf-8",
             )
             with serve(Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo, "on") as client:
-                body = dict(queries=[query], limit=10)
-                batch = client.request("/v1/search/batch", 10, json.dumps(body).encode())
-                batch_response = batch["results"][0]["response"]
-                expected, = batch_response["hits"]
-                # Exercise the overlap filter, not its high-score shortcut.
-                self.assertLess(batch_response["top_score_normalized"], 0.7)
-                self.assertEqual(sum(term in expected["snippet"] for term in terms), 1)
-                self.assertFalse(any(term in expected["summary"] for term in terms))
-                for surface, hits in (
-                    ("http batch", batch_response["hits"]),
-                    ("http", client.request("/search?" + urlencode({"q": query}), 10)["hits"]),
-                    ("mcp", client.tool("docdex_search", {"query": query}, 10)["hits"]),
-                    ("mcp batch", client.tool("docdex_batch_search", body, 10)["results"][0]["response"]["hits"]),
-                ):
-                    with self.subTest(surface=surface):
-                        hit, = hits
-                        self.assertEqual(hit["doc_id"], expected["doc_id"])
-                        self.assertEqual(hit["path"], "catalog.tsv")
-                        self.assertEqual((hit["line_start"], hit["line_end"]), (2, 2))
-                        self.assertEqual(hit["provenance"]["record_number"], 1)
+                previous_score = None
+                for expression in (query, f"({query})^0.5", f"(({query})^0.5)^0.5"):
+                    with self.subTest(expression=expression):
+                        body = dict(queries=[expression], limit=10)
+                        batch = client.request("/v1/search/batch", 10, json.dumps(body).encode())
+                        batch_response = batch["results"][0]["response"]
+                        expected, = batch_response["hits"]
+                        # Exercise the overlap filter, not its high-score shortcut.
+                        self.assertLess(batch_response["top_score_normalized"], 0.7)
+                        self.assertEqual(sum(term in expected["snippet"] for term in terms), 1)
+                        self.assertFalse(any(term in expected["summary"] for term in terms))
+                        if previous_score is not None:
+                            self.assertLess(expected["score"], previous_score)
+                        previous_score = expected["score"]
+                        http = client.request("/search?" + urlencode({"q": expression}), 10)
+                        mcp = client.tool("docdex_search", {"query": expression}, 10)
+                        mcp_batch = client.tool("docdex_batch_search", body, 10)["results"][0]["response"]
+                        for surface, hits in (
+                            ("http batch", batch_response["hits"]),
+                            ("http", http["hits"]),
+                            ("mcp", mcp["hits"]),
+                            ("mcp batch", mcp_batch["hits"]),
+                        ):
+                            with self.subTest(surface=surface):
+                                hit, = hits
+                                self.assertEqual(hit["doc_id"], expected["doc_id"])
+                                self.assertEqual(hit["path"], "catalog.tsv")
+                                self.assertEqual((hit["line_start"], hit["line_end"]), (2, 2))
+                                self.assertEqual(hit["provenance"]["record_number"], 1)
 
                 # Disjunctions still use the existing overlap filter for single search.
                 any_term = " OR ".join(terms)
-                response = client.tool("docdex_search", {"query": any_term}, 10)
-                self.assertEqual([hit["provenance"]["record_number"] for hit in response["hits"]], [2])
+                for expression in (any_term, f"({any_term})^0.5"):
+                    with self.subTest(expression=expression):
+                        response = client.tool("docdex_search", {"query": expression}, 10)
+                        self.assertEqual([hit["provenance"]["record_number"] for hit in response["hits"]], [2])
 
     def test_long_table_snippets_include_late_matches_and_keep_record_coordinates(self):
         with tempfile.TemporaryDirectory() as root:

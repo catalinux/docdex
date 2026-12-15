@@ -36,7 +36,8 @@ use std::sync::{Arc, Condvar, Mutex as StdMutex, Once};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tantivy::collector::TopDocs;
 use tantivy::directory::{Directory, MmapDirectory, INDEX_WRITER_LOCK};
-use tantivy::query::{BooleanQuery, Occur, QueryParser};
+use tantivy::query::{BooleanQuery, BoostQuery, Occur, Query, QueryParser};
+use tantivy::query_grammar::{self, UserInputAst};
 use tantivy::schema::{Schema, TextOptions, FAST, STORED, STRING, TEXT};
 use tantivy::DocAddress;
 use tantivy::{
@@ -1842,17 +1843,7 @@ impl Indexer {
         };
         // Only the original parsed query can prove that each required clause matched.
         let is_conjunction = matches!(query_meta.rewrite, QueryRewrite::None)
-            && tantivy_query
-                .downcast_ref::<BooleanQuery>()
-                .is_some_and(|query| {
-                    query
-                        .clauses()
-                        .iter()
-                        .filter(|(occur, _)| *occur == Occur::Must)
-                        .take(2)
-                        .count()
-                        == 2
-                });
+            && is_conjunctive_query(&parser, raw, tantivy_query.as_ref());
         let snippet_generator = if shadow_verified.is_none() {
             self.make_snippet_generator(searcher, tantivy_query.as_ref())
         } else {
@@ -4441,6 +4432,36 @@ fn is_safe_rel_path(rel_path: &str) -> bool {
     }
     path.components()
         .all(|component| matches!(component, Component::CurDir | Component::Normal(_)))
+}
+
+fn is_conjunctive_query(parser: &QueryParser, raw: &str, query: &dyn Query) -> bool {
+    let unboosted;
+    let query = if query.is::<BoostQuery>() {
+        // BoostQuery changes scoring only and exposes no inner query. Inspect
+        // a separate unboosted query built with the same parser and fields.
+        let Ok(mut ast) = query_grammar::parse_query(raw) else {
+            return false;
+        };
+        while let UserInputAst::Boost(inner, _) = ast {
+            ast = *inner;
+        }
+        let Ok(probe) = parser.build_query_from_user_input_ast(ast) else {
+            return false;
+        };
+        unboosted = probe;
+        unboosted.as_ref()
+    } else {
+        query
+    };
+    query.downcast_ref::<BooleanQuery>().is_some_and(|query| {
+        query
+            .clauses()
+            .iter()
+            .filter(|(occur, _)| *occur == Occur::Must)
+            .take(2)
+            .count()
+            == 2
+    })
 }
 
 fn sanitize_query(input: &str) -> String {
