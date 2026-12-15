@@ -455,6 +455,87 @@ Notes:
 - `x-docdex-dag-session` overrides `docdex.dag_session_id`.
 - Non-streaming responses can include `reasoning_trace` with `behavioral_truth` and `technical_truth`.
 
+### Exact response budgets
+
+Use `docdex.token_budget` with `docdex.compress_results: true` to return a
+budgeted packet of local search fragments. For example:
+
+```json
+{
+  "messages": [{ "role": "user", "content": "Where is the retry logic?" }],
+  "docdex": {
+    "compress_results": true,
+    "max_web_results": 0,
+    "token_budget": 2000,
+    "strict": true,
+    "counter": "cl100k_base"
+  }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `docdex.token_budget` | Optional nonnegative integer. Limits the complete successful response body in the units of `counter`; zero is accepted as input but cannot fit the mandatory envelope. Requires `compress_results: true`. |
+| `docdex.counter` | Exact counter from the table below. Defaults to `utf8_bytes` when a budget is supplied and `strict` is false. |
+| `docdex.strict` | Defaults to false. With a budget, true requires an explicit supported counter; no estimated counter is substituted. |
+
+| Counter | Exact unit |
+| --- | --- |
+| `utf8_bytes` | UTF-8 bytes of the serialized response. |
+| `unicode_scalars` | Unicode scalar values of the serialized response. |
+| `cl100k_base` | Ordinary BPE tokens using the real cl100k_base encoding from pinned `tiktoken-rs` 0.12.1. |
+| `o200k_base` | Ordinary BPE tokens using the real o200k_base encoding from pinned `tiktoken-rs` 0.12.1. |
+
+Byte and scalar counts do not represent a model's BPE token count. Both BPE
+vocabularies are included locally; counting requires no model or network call.
+Without `token_budget`, the existing compressed or generated response format is
+retained, and `strict`/`counter` do not activate budgeting.
+
+For `stream: false`, the limit covers the entire serialized OpenAI-compatible
+JSON response, including the escaped packet in `choices[0].message.content`,
+metadata and `usage`. For `stream: true`, it covers the concatenation of all
+serialized SSE frames, including frame metadata and `data: [DONE]\n\n`.
+HTTP headers are excluded. The response is prepared before delivery; SSE frames
+are serialized into a complete body rather than emitted during model generation.
+
+The packet contains `budget`, `evidence` and `dropped`. Overlapping fragments of
+the same document with matching source lines are merged and ordered stably.
+Budget fitting preserves complete lines and UTF-8 boundaries. Evidence includes
+`path`, `text`, `truncated` and, when its source coordinates are valid, an inclusive
+`lines` range. `dropped` counts merged windows omitted entirely. A fitting packet
+may have no evidence if individual source lines cannot fit; selection does not
+guarantee maximum context retention.
+
+The packet's `budget.counter` and `budget.limit` identify the requested units and
+limit. Its legacy `budget.used` field exists only for byte/scalar counters and
+counts the inner packet, not the complete response. BPE packets omit that field.
+The outer `usage` fields retain the historical whitespace-based estimates; they
+are not the exact BPE measurement that enforces the limit.
+
+Budget validation failures return HTTP 400 with this error shape:
+
+```json
+{
+  "error": {
+    "message": "The complete response envelope exceeds token_budget",
+    "type": "invalid_request_error",
+    "code": "budget_too_small"
+  }
+}
+```
+
+| Error code | Trigger |
+| --- | --- |
+| `invalid_token_budget` | A budget is supplied with `compress_results: false` or omitted, whose default is false. |
+| `unsupported_counter` | With a budget, `counter` is unknown, or `strict: true` has no explicit counter. |
+| `budget_too_small` | The mandatory packet or final JSON/SSE envelope cannot fit, including budgets zero and one. |
+
+These errors are returned as JSON before successful JSON/SSE delivery and are
+outside the requested success-body budget. Their message may distinguish an
+inner-packet failure from a complete-response envelope failure. Malformed field
+types or negative integers are rejected during request deserialization before
+these budget-specific branches.
+
 ## Conversation memory
 
 These endpoints are available when `[memory.conversations].enabled = true`.
