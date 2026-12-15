@@ -282,11 +282,13 @@ the daemon environment and install PyMuPDF in the selected Python environment.
 For a virtual environment, use its interpreter path and keep it outside the
 repository checkout.
 
-Docdex reads a private temporary copy of the local PDF. The original, rendered
-pages and text stay on the machine. The operation returns its output directly
-and is separate from lexical indexing. Limits are 128 MiB per source PDF,
-16,384 characters per page, two simultaneous extraction jobs and 90 seconds of
-local processing. A page shortened to the output limit sets `truncated: true`.
+Docdex reads a private temporary copy of the local PDF. On Unix, the workspace
+is created with owner-only permissions (`0700`). The original, rendered pages
+and text stay on the machine. The operation returns its output directly and is
+separate from lexical indexing. Limits are 128 MiB per source PDF, 16,384
+characters per page, two simultaneous extraction jobs and 90 seconds of local
+processing. A job keeps its slot until it finishes, even if its client
+disconnects. A page shortened to the output limit sets `truncated: true`.
 
 ### Selection and freshness
 

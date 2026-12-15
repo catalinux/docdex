@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::env;
 use std::fs::File;
+use std::future::Future;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -91,16 +92,36 @@ impl Indexer {
             ));
         }
         let relative = validate_request(&request)?;
-        let _slot = PDF_JOBS
-            .try_acquire()
-            .map_err(|_| AppError::new(ERR_RATE_LIMITED, "PDF workers are busy. Retry later."))?;
+        let root = self.repo_root().to_path_buf();
         let indexer = self.clone();
-        let source = relative.clone();
-        let snapshot = tokio::task::spawn_blocking(move || snapshot_source(&indexer, &source))
-            .await
-            .map_err(|_| AppError::new(ERR_INTERNAL_ERROR, "PDF source read was interrupted"))??;
-        extract_pdf(self.repo_root(), request, relative, snapshot).await
+        run_pdf_job(&PDF_JOBS, async move {
+            let source = relative.clone();
+            let snapshot = tokio::task::spawn_blocking(move || snapshot_source(&indexer, &source))
+                .await
+                .map_err(|_| {
+                    AppError::new(ERR_INTERNAL_ERROR, "PDF source read was interrupted")
+                })??;
+            extract_pdf(&root, request, relative, snapshot).await
+        })
+        .await
     }
+}
+
+async fn run_pdf_job<T: Send + 'static>(
+    jobs: &'static Semaphore,
+    job: impl Future<Output = Result<T, AppError>> + Send + 'static,
+) -> Result<T, AppError> {
+    let slot = jobs
+        .try_acquire()
+        .map_err(|_| AppError::new(ERR_RATE_LIMITED, "PDF workers are busy. Retry later."))?;
+    // Dropping the request detaches the task. The task retains the slot through
+    // source copying, extraction and workspace cleanup.
+    tokio::spawn(async move {
+        let _slot = slot;
+        job.await
+    })
+    .await
+    .map_err(|_| AppError::new(ERR_INTERNAL_ERROR, "PDF processing job was interrupted"))?
 }
 
 fn validate_request(request: &PdfTextRequest) -> Result<String, AppError> {
@@ -180,7 +201,7 @@ fn snapshot_source(indexer: &Indexer, relative: &str) -> Result<PdfSnapshot, App
         ));
     }
     let workspace_error = |_| AppError::new(ERR_INTERNAL_ERROR, "could not write PDF workspace");
-    let dir = tempfile::tempdir().map_err(workspace_error)?;
+    let dir = private_workspace().map_err(workspace_error)?;
     let mut snapshot = File::create(dir.path().join("source.pdf")).map_err(workspace_error)?;
     let mut digest = Sha256::new();
     let mut buffer = vec![0; 64 * 1024];
@@ -204,6 +225,20 @@ fn snapshot_source(indexer: &Indexer, relative: &str) -> Result<PdfSnapshot, App
         dir,
         source_sha256: hex::encode(digest.finalize()),
     })
+}
+
+#[cfg(unix)]
+fn private_workspace() -> std::io::Result<TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+}
+
+#[cfg(not(unix))]
+fn private_workspace() -> std::io::Result<TempDir> {
+    tempfile::tempdir()
 }
 
 fn source_too_large() -> AppError {
@@ -425,6 +460,78 @@ async fn run_command(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn pdf_workspace_is_created_with_owner_only_permissions() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let workspace = private_workspace()?;
+        assert_eq!(
+            workspace.path().metadata()?.permissions().mode() & 0o777,
+            0o700
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelled_requests_keep_slots_during_copy_and_extraction() -> anyhow::Result<()> {
+        use tokio::sync::oneshot;
+        use tokio::time::timeout;
+
+        static SLOTS: Semaphore = Semaphore::const_new(2);
+        let wait = Duration::from_secs(10);
+        let mut requests = Vec::new();
+        let mut copy_releases = Vec::new();
+        let mut extraction_started = Vec::new();
+        let mut extraction_releases = Vec::new();
+
+        for _ in 0..2 {
+            let (copy_started, wait_for_copy) = oneshot::channel();
+            let (release_copy, copy_release) = oneshot::channel();
+            let (started, wait_for_extraction) = oneshot::channel();
+            let (release_extraction, extraction_release) = oneshot::channel();
+            requests.push(tokio::spawn(run_pdf_job(&SLOTS, async move {
+                tokio::task::spawn_blocking(move || {
+                    let _ = copy_started.send(());
+                    let _ = copy_release.blocking_recv();
+                })
+                .await
+                .expect("copy task finishes");
+                let _ = started.send(());
+                let _ = extraction_release.await;
+                Ok(())
+            })));
+            timeout(wait, wait_for_copy).await??;
+            copy_releases.push(release_copy);
+            extraction_started.push(wait_for_extraction);
+            extraction_releases.push(release_extraction);
+        }
+
+        for request in requests {
+            request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+        }
+        let refused = run_pdf_job(&SLOTS, async { Ok(()) }).await.unwrap_err();
+        assert_eq!(refused.code, ERR_RATE_LIMITED);
+
+        for release in copy_releases {
+            release.send(()).expect("copy continues after cancellation");
+        }
+        for started in extraction_started {
+            timeout(wait, started).await??;
+        }
+        let refused = run_pdf_job(&SLOTS, async { Ok(()) }).await.unwrap_err();
+        assert_eq!(refused.code, ERR_RATE_LIMITED);
+
+        for release in extraction_releases {
+            release
+                .send(())
+                .expect("extraction continues after cancellation");
+        }
+        let _slots = timeout(wait, SLOTS.acquire_many(2)).await??;
+        Ok(())
+    }
 
     #[test]
     fn pdf_request_defaults_to_native_text_on_page_one() -> anyhow::Result<()> {
