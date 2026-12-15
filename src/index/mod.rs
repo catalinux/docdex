@@ -4,6 +4,7 @@ pub use documents::DocumentLinks;
 mod generated;
 mod generation;
 pub(crate) mod intent;
+pub(crate) mod pdf_text;
 mod references;
 pub use generation::{IndexGeneration, SearchFreshness};
 mod ignore_rules;
@@ -59,7 +60,7 @@ const DOC_EXTENSIONS: &[&str] = &[".md", ".markdown", ".mdx", ".txt", ".yaml", "
 const CODE_EXTENSIONS: &[&str] = &[
     ".rs", ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".go",
     ".java", ".cs", ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx", ".php", ".kt",
-    ".kts", ".swift", ".rb", ".lua", ".dart", ".gradle", ".vue", ".scss",
+    ".kts", ".swift", ".rb", ".lua", ".dart", ".gradle", ".vue", ".scss", ".css",
 ];
 const DEFAULT_EXTENSIONS: &[&str] = &[
     ".md",
@@ -109,6 +110,7 @@ const DEFAULT_EXTENSIONS: &[&str] = &[
     ".gradle",
     ".vue",
     ".scss",
+    ".css",
 ];
 const DEFAULT_EXCLUDED_DIR_NAMES: &[&str] = &[
     // Core VCS / tooling
@@ -2040,13 +2042,7 @@ impl Indexer {
         let mut document_lookup = if results.is_empty() {
             None
         } else {
-            match documents::Lookup::load(self) {
-                Ok(lookup) => lookup,
-                Err(error) => {
-                    warn!(target: "docdexd", %error, "document relationship manifest unavailable");
-                    None
-                }
-            }
+            self.document_lookup()
         };
         for hit in &mut results {
             let address = addresses[&hit.doc_id];
@@ -2184,6 +2180,22 @@ impl Indexer {
         }
         annotate_hits(&mut results);
         Ok((results, query_meta))
+    }
+
+    fn document_lookup(&self) -> Option<documents::Lookup<'_>> {
+        match documents::Lookup::load(self) {
+            Ok(lookup) => lookup,
+            Err(error) => {
+                warn!(target: "docdexd", %error, "document relationship manifest unavailable");
+                None
+            }
+        }
+    }
+
+    pub(crate) fn attach_document_links(&self, hit: &mut Hit) {
+        if let Some(mut lookup) = self.document_lookup() {
+            lookup.attach(hit, None);
+        }
     }
 
     fn snippet_body_field(&self) -> Option<tantivy::schema::Field> {

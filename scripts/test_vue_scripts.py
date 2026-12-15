@@ -1,4 +1,4 @@
-"""Verify Vue script symbols and AST through an isolated native MCP server."""
+"""Verify Vue scripts and mixed CSS/SCSS support through an isolated MCP server."""
 import json
 import os
 from pathlib import Path
@@ -27,6 +27,11 @@ with tempfile.TemporaryDirectory(prefix="docdex-vue-mcp-") as directory:
         "<style scoped>.request-detail-placeholder { color: red; }</style>\r\n"
     )
     (repo / "Navigation.vue").write_text(navigation_source, encoding="utf-8", newline="")
+    (repo / "navigation.css").write_text(
+        ".request-detail-placeholder { --accent: red; }\n"
+        ".other { color: green; }\n",
+        encoding="utf-8",
+    )
     (repo / "_request.scss").write_text(
         '/* .request-detail-placeholder { color: red; } */\n'
         '[data-value=".request-detail-placeholder"] { content: ".request-detail-placeholder"; }\n'
@@ -106,6 +111,28 @@ with tempfile.TemporaryDirectory(prefix="docdex-vue-mcp-") as directory:
                     "path": "Navigation.vue", "line": 2, "column": column,
                 })
 
+            css_symbols = tool(23, "docdex_symbols", {"path": "navigation.css"})
+            scss_symbols = tool(24, "docdex_symbols", {"path": "_request.scss"})
+            assert css_symbols["outcome"]["status"] == "ok", css_symbols
+            assert scss_symbols["outcome"]["status"] == "ok", scss_symbols
+            css_by_name = {item["name"]: item for item in css_symbols["symbols"]}
+            assert css_by_name[".request-detail-placeholder"]["kind"] == "selector", css_symbols
+            assert css_by_name[".other"]["kind"] == "selector", css_symbols
+            assert css_by_name["--accent"]["kind"] == "variable", css_symbols
+            assert any(item["name"] == "request-detail-placeholder"
+                       and item["kind"] == "scss_class_selector"
+                       for item in scss_symbols["symbols"]), scss_symbols
+            assert all(item["kind"] == "scss_class_selector"
+                       for item in scss_symbols["symbols"]), scss_symbols
+            css_ast = tool(25, "docdex_ast", {"path": "navigation.css", "max_nodes": 500})
+            scss_ast = tool(26, "docdex_ast", {"path": "_request.scss", "max_nodes": 500})
+            assert css_ast["language"] == "css" and css_ast["outcome"]["status"] == "ok", css_ast
+            assert any(node["kind"] == "rule_set" for node in css_ast["nodes"]), css_ast
+            assert scss_ast["language"] == "scss", scss_ast
+            assert scss_ast["outcome"]["status"] == "skipped", scss_ast
+            assert scss_ast["outcome"]["reason"] == "text_only" and scss_ast["nodes"] == [], scss_ast
+
+            # Identical CSS class names must not add SCSS navigation candidates.
             definition = at(20, "request-detail-placeholder")
             assert definition["status"] == "resolved", definition
             assert definition["class"] == "request-detail-placeholder", definition
@@ -119,6 +146,8 @@ with tempfile.TemporaryDirectory(prefix="docdex-vue-mcp-") as directory:
             assert [item["selector"] for item in ambiguous["definitions"]] == [
                 ".one .other", ".two .other",
             ], ambiguous
+            assert all(item["path"] == "_request.scss"
+                       for item in ambiguous["definitions"]), ambiguous
             dynamic = at(22, "dynamic")
             assert dynamic["status"] == "no_class_at_position", dynamic
 
@@ -160,6 +189,7 @@ with tempfile.TemporaryDirectory(prefix="docdex-vue-mcp-") as directory:
             result = {
                 "server": initialized["serverInfo"],
                 "mcp_search": "passed",
+                "css_scss_separation": "passed",
                 "vue_class_definition": definition,
                 "matched_path": hit["path"],
                 "kind": hit["kind"],

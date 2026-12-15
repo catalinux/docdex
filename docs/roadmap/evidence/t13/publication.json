@@ -1,0 +1,23 @@
+{
+  "issue_url": "https://github.com/catalinux/docdex/issues/2",
+  "pr_url": "https://github.com/catalinux/docdex/pull/3",
+  "draft": true,
+  "base_commit": "bf73bf2d42b9b8238df3f4ffc5c1b98b8b7ec866",
+  "snapshot_parent": "6a758310898ac0ede8234cc8f1b1d8cf2d100cb2",
+  "runtime_commit": "d22620608d28f2c5038fbe108a08df5d0f1a716e",
+  "http_docs_commit": "0d5a030c8fdd2dbb1a7ccb16c98fb547da9e21b0",
+  "archives": {
+    "T13-terminal-lines-evidence.zip": {
+      "sha256": "042cee84200e6585e58dc3ebdcfbc52e3649eabfe78176abbccb30b1fb33e7a8",
+      "bytes": 148740
+    },
+    "T13-closeout-evidence.zip": {
+      "sha256": "312fcd5b2bb69ad3aa6b0689172e84658a1d63d58bb9ce86c952e87618f01007",
+      "bytes": 226831
+    }
+  },
+  "issues_enabled_to_fulfill_request": true,
+  "deployed": false,
+  "merged": false,
+  "validation_scope": "T13 focused Rust 29 pass; docs Red/Green/verify; separate recorded BPE benchmark. No full Rust-suite claim."
+}

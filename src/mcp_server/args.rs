@@ -175,6 +175,15 @@ pub(super) struct OpenArgs {
 }
 
 #[derive(Deserialize)]
+pub(super) struct PdfTextArgs {
+    pub(super) project_root: Option<PathBuf>,
+    #[serde(alias = "repoPath")]
+    pub(super) repo_path: Option<PathBuf>,
+    #[serde(flatten)]
+    pub(super) input: crate::index::pdf_text::PdfTextRequest,
+}
+
+#[derive(Deserialize)]
 pub(super) struct TreeArgs {
     #[serde(default)]
     pub(super) path: Option<String>,

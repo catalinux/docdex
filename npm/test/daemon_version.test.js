@@ -3,6 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const { execFile } = require("node:child_process");
 const os = require("node:os");
 const path = require("node:path");
 
@@ -57,7 +58,11 @@ test("probeDocdexdVersion reads version from a fake binary", async (t) => {
     await fs.promises.chmod(binaryPath, 0o755);
   }
 
-  const result = await probeDocdexdVersion({ binaryPath, timeoutMs: 2000 });
+  // This fixture is a batch script on Windows; the installed daemon is native.
+  const execFileFn = isWin32
+    ? (file, args, options, callback) => execFile(`"${file}"`, args, { ...options, shell: true }, callback)
+    : execFile;
+  const result = await probeDocdexdVersion({ binaryPath, timeoutMs: 2000, execFileFn });
   assert.equal(result.status, "installed");
   assert.equal(result.version, "9.8.7");
 });

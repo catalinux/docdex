@@ -1,17 +1,116 @@
 """Wire-level retrieval contract. Set DOCDEX_TEST_BINARY to a local docdexd."""
+import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 
 from daemon import serve
 
 
+PDF_BACKEND = importlib.util.find_spec("pymupdf") is not None
+TESSERACT = shutil.which("tesseract")
+
+
+def write_pdf_fixture(repo):
+    import pymupdf
+
+    repo.mkdir()
+    pdf = repo / "Register 1895.pdf"
+    with pymupdf.open() as document, pymupdf.open() as raster_source:
+        document.new_page().insert_text((64, 100), "REGISTER FIRST PAGE")
+        scan = document.new_page()
+        image_page = raster_source.new_page()
+        image_page.insert_text((64, 100), "ARCHIVE SCAN 1842", fontsize=30)
+        image = image_page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False)
+        scan.insert_image(scan.rect, pixmap=image)
+        document.new_page().insert_text((64, 100), "REGISTER THIRD PAGE")
+        document.save(pdf)
+    return pdf
+
+
 @unittest.skipUnless(os.environ.get("DOCDEX_TEST_BINARY"), "requires a compiled daemon")
 class RetrievalContract(unittest.TestCase):
+    @unittest.skipUnless(PDF_BACKEND, "requires PyMuPDF in the test Python installation")
+    def test_pdf_native_text_and_page_provenance_match_http_and_mcp(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root).resolve() / "repo"
+            pdf = write_pdf_fixture(repo)
+            (repo / ".docdexignore").write_text("excluded.pdf\n", encoding="utf-8")
+            shutil.copyfile(pdf, repo / "excluded.pdf")
+            (repo / "pointer.pdf").write_text(
+                "version https://git-lfs.github.com/spec/v1\n"
+                f"oid sha256:{'ab' * 32}\nsize 1250\n",
+                encoding="utf-8",
+            )
+            # Native pages must still work when OCR is requested with no usable engine.
+            with serve(
+                Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo,
+                pdf_python=sys.executable, tesseract=Path(root) / "missing-tesseract",
+            ) as client:
+                body = {"path": pdf.name, "pages": [3, 1, 2]}
+                http = client.request("/v1/documents/pdf-text", 30, json.dumps(body).encode())
+                mcp = client.tool("docdex_pdf_text", body, 30)
+                self.assertEqual(http, mcp)
+                self.assertEqual(http["path"], pdf.name)
+                self.assertEqual(http["source_sha256"], hashlib.sha256(pdf.read_bytes()).hexdigest())
+                self.assertEqual(http["page_count"], 3)
+                self.assertEqual([page["page"] for page in http["pages"]], [3, 1, 2])
+                self.assertEqual([page["text"] for page in http["pages"]], [
+                    "REGISTER THIRD PAGE", "REGISTER FIRST PAGE", "",
+                ])
+                for page in http["pages"][:2]:
+                    self.assertEqual(page["status"], "extracted")
+                    self.assertEqual(page["method"], "native_text")
+                    self.assertEqual(page["stage"], "extracted_text")
+                self.assertEqual(http["pages"][2]["status"], "no_text")
+                self.assertNotIn("stage", http["pages"][2])
+
+                implicit_first = client.tool("docdex_pdf_text", {"path": pdf.name, "ocr": True}, 30)
+                self.assertEqual(implicit_first["pages"], [http["pages"][1]])
+                for invalid in (
+                    {"path": pdf.name, "pages": [0]},
+                    {"path": pdf.name, "pages": [1, 1]},
+                    {"path": pdf.name, "pages": [4]},
+                    {"path": "../" + pdf.name},
+                    {"path": "excluded.pdf"},
+                    {"path": "pointer.pdf"},
+                ):
+                    with self.subTest(invalid=invalid):
+                        with self.assertRaises(HTTPError) as error:
+                            client.request("/v1/documents/pdf-text", 30, json.dumps(invalid).encode())
+                        self.assertEqual(error.exception.code, 400)
+
+    @unittest.skipUnless(PDF_BACKEND and TESSERACT, "requires PyMuPDF and local Tesseract")
+    def test_pdf_ocr_is_opt_in_and_keeps_scan_page_provenance(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root).resolve() / "repo"
+            pdf = write_pdf_fixture(repo)
+            with serve(
+                Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo,
+                pdf_python=sys.executable, tesseract=TESSERACT,
+            ) as client:
+                request = {"path": pdf.name, "pages": [2, 3], "ocr": True, "language": "eng"}
+                extracted = client.tool("docdex_pdf_text", request, 60)
+                scan, native = extracted["pages"]
+                self.assertEqual(extracted["path"], pdf.name)
+                self.assertEqual(extracted["source_sha256"], hashlib.sha256(pdf.read_bytes()).hexdigest())
+                self.assertEqual(scan["page"], 2)
+                self.assertEqual(scan["method"], "ocr")
+                self.assertEqual(scan["stage"], "extracted_text")
+                self.assertEqual(scan["status"], "extracted")
+                self.assertIn("ARCHIVE SCAN 1842", " ".join(scan["text"].split()))
+                self.assertEqual(native["page"], 3)
+                self.assertEqual(native["method"], "native_text")
+                self.assertEqual(native["text"], "REGISTER THIRD PAGE")
+
     def test_archive_metadata_links_years_pages_and_local_lfs_assets(self):
         with tempfile.TemporaryDirectory() as root:
             repo = Path(root).resolve() / "repo"
@@ -31,6 +130,13 @@ class RetrievalContract(unittest.TestCase):
             )
             (repo / "1895" / "scan.pdf").write_text(pointer, encoding="utf-8")
             (repo / "1895" / "transcript.txt").write_text(pointer, encoding="utf-8")
+            legacy_pointer = pointer.replace("git-lfs.github.com", "hawser.github.com")
+            (repo / "1895" / "legacy.txt").write_text(legacy_pointer, encoding="utf-8")
+            invalid_pointer = legacy_pointer.replace(
+                "\noid ", "\next-0-example corruptlfsmarker\noid "
+            )
+            (repo / "1895" / "invalid.txt").write_text(invalid_pointer, encoding="utf-8")
+            (repo / "1895" / "record.yaml").write_text("value: archiveyamlneedle\n", encoding="utf-8")
             (repo / "1895" / "record_IDX.txt").write_text("archiveidxneedle\n", encoding="utf-8")
             (repo / "1895" / "research.md").write_text("research evidence\n", encoding="utf-8")
             (repo / "1895" / "private.pdf").write_bytes(b"private original")
@@ -55,6 +161,9 @@ assets = [
   {{ path = "1895/record_IDX.txt", role = "index_text", stage = "raw_index", pages = [{{ path = "1895/scan.pdf", number = 7, label = "7r" }}] }},
   {{ path = "1895/scan.pdf", role = "scan" }},
   {{ path = "1895/transcript.txt", role = "transcription", stage = "extracted_text" }},
+  {{ path = "1895/legacy.txt", role = "legacy_transcription" }},
+  {{ path = "1895/invalid.txt", role = "invalid_transcription" }},
+  {{ path = "1895/record.yaml", role = "metadata", pages = [{{ path = "1895/scan.pdf", number = 7 }}] }},
   {{ path = "1895/page-007.jpg", role = "page_image" }},
   {{ path = "1895/research.md", role = "research_note", stage = "evaluated_evidence" }},
   {{ path = "1895/private.pdf", role = "scan_private" }},
@@ -93,6 +202,10 @@ assets = [{{ path = "1912/scan.pdf", role = "scan" }}]
                     self.assertNotIn("1895/private.pdf", assets)
                     self.assertEqual(assets["1895/scan.pdf"]["availability"],
                                      {"status": "lfs_pointer", "oid": f"sha256:{oid}", "size_bytes": 1250})
+                    self.assertEqual(assets["1895/legacy.txt"]["availability"],
+                                     assets["1895/scan.pdf"]["availability"])
+                    self.assertEqual(assets["1895/invalid.txt"]["availability"],
+                                     {"status": "invalid_lfs_pointer"})
                     self.assertEqual(assets["1895/page-007.jpg"]["availability"], {"status": "missing"})
                     self.assertEqual(assets["1895/research.md"]["stage"], "evaluated_evidence")
                     self.assertEqual(by_year[1912]["assets"][0]["availability"], {"status": "available"})
@@ -105,7 +218,29 @@ assets = [{{ path = "1912/scan.pdf", role = "scan" }}]
                 self.assertEqual(summary["source_pages"], [{"path": "1895/scan.pdf", "number": 7, "label": "7r"}])
                 safe = client.request(route + "&snippets=false", 10)["hits"][0]
                 self.assertNotIn("document_links", safe["provenance"])
-                self.assertEqual(client.request("/search?q=sha256", 10)["hits"], [])
+                for hits in (
+                    client.request("/search?q=sha256", 10)["hits"],
+                    client.tool("docdex_search", {"query": "sha256"}, 10)["hits"],
+                ):
+                    self.assertEqual([hit["rel_path"] for hit in hits], ["1895/invalid.txt"])
+
+                relative_path = "1895/record.yaml"
+                route_by_path = "/search?" + urlencode({"q": relative_path})
+                path_hit, = client.request(route_by_path, 10)["hits"]
+                word_hit, = client.request("/search?q=archiveyamlneedle", 10)["hits"]
+                self.assertEqual(path_hit["retrieval_explanation"]["reason"], "exact_path")
+                self.assertEqual(attachment(path_hit)["source_role"], "metadata")
+                self.assertEqual(attachment(path_hit), attachment(word_hit))
+                path_batch = {"queries": [relative_path], "limit": 10}
+                for hits in (
+                    client.tool("docdex_search", {"query": relative_path}, 10)["hits"],
+                    client.request("/v1/search/batch", 10, json.dumps(path_batch).encode())["results"][0]["response"]["hits"],
+                    client.tool("docdex_batch_search", path_batch, 10)["results"][0]["response"]["hits"],
+                ):
+                    matched, = (hit for hit in hits if hit["rel_path"] == relative_path)
+                    self.assertEqual(attachment(path_hit), attachment(matched))
+                hidden_path_hit, = client.request(route_by_path + "&snippets=false", 10)["hits"]
+                self.assertNotIn("document_links", hidden_path_hit["provenance"])
 
                 (repo / "1895" / "scan.pdf").write_bytes(b"%PDF-1.7\nhydrated local file")
                 assets = attachment(client.request(route, 10)["hits"][0])["assets"]
@@ -123,6 +258,71 @@ assets = [{{ path = "1912/scan.pdf", role = "scan" }}]
                 manifest.write_text(configuration.replace('"1895/scan.pdf"', '"../outside.pdf"'), encoding="utf-8")
                 hit, = client.request(route, 10)["hits"]
                 self.assertNotIn("document_links", hit["provenance"])
+
+    def test_archive_exact_text_paths_and_damaged_lfs_header_with_default_ranking(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root).resolve() / "repo"
+            (repo / ".docdex").mkdir(parents=True)
+            (repo / "1895").mkdir()
+            sources = (
+                ("1895/Scanned register_IDX.txt", "index_text", "archivetextneedle"),
+                ("1895/Research note.md", "research_note", "archivemdneedle"),
+                ("1895/Research details.markdown", "research_details", "archivemarkdownneedle"),
+            )
+            for path, _, token in sources:
+                (repo / path).write_text(token + "\n", encoding="utf-8")
+            (repo / "1895/scan.pdf").write_text(
+                "version https://git-lfs.github.com/spec/v1 \n"
+                f"oid sha256:{'ab' * 32}\nsize 1250\n",
+                encoding="utf-8",
+            )
+            (repo / "1895/scan-bom.pdf").write_text(
+                "version https://git-lfs.github.com/spec/v1\n"
+                f"oid sha256:{'ab' * 32}\nsize 1250\n",
+                encoding="utf-8-sig",
+            )
+            (repo / "1895/reference.pdf").write_bytes(b"%PDF-1.7\nsynthetic reference")
+            (repo / ".docdex/documents.toml").write_text(
+                """version = 1
+[[documents]]
+reference = "archive-default"
+year = 1895
+assets = [
+  { path = "1895/Scanned register_IDX.txt", role = "index_text" },
+  { path = "1895/Research note.md", role = "research_note" },
+  { path = "1895/Research details.markdown", role = "research_details" },
+  { path = "1895/scan.pdf", role = "scan" },
+  { path = "1895/scan-bom.pdf", role = "scan_bom" },
+  { path = "1895/reference.pdf", role = "reference" },
+]
+""",
+                encoding="utf-8",
+            )
+            with serve(Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo) as client:
+                for path, role, token in sources:
+                    with self.subTest(path=path):
+                        route = "/search?" + urlencode({"q": path})
+                        path_hit, = client.request(route, 10)["hits"]
+                        self.assertEqual(path_hit["rel_path"], path)
+                        self.assertEqual(path_hit["retrieval_explanation"]["reason"], "exact_path")
+                        match, = path_hit["provenance"]["document_links"]["matches"]
+                        self.assertEqual(match["source_role"], role)
+                        self.assertEqual(match["year"], 1895)
+                        assets = {asset["role"]: asset["availability"] for asset in match["assets"]}
+                        self.assertEqual(assets["scan"], {"status": "invalid_lfs_pointer"})
+                        self.assertEqual(assets["scan_bom"], {"status": "invalid_lfs_pointer"})
+                        self.assertEqual(assets["reference"], {"status": "available"})
+                        empty = client.request(route + "&limit=0", 10)
+                        self.assertEqual(empty["hits"], [])
+                        word_hit, = client.request("/search?q=" + token, 10)["hits"]
+                        self.assertEqual(
+                            path_hit["provenance"]["document_links"],
+                            word_hit["provenance"]["document_links"],
+                        )
+                route = "/search?" + urlencode({"q": sources[0][0], "diff_mode": "range"})
+                with self.assertRaises(HTTPError) as error:
+                    client.request(route, 10)
+                self.assertEqual(error.exception.code, 400)
 
     def test_table_and_search_keeps_full_row_matches_on_all_surfaces(self):
         terms = ("needlealpha", "needlebravo", "needlecharlie")

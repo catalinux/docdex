@@ -51,7 +51,8 @@ test("installer failure reports rollback/cleanup and preserves prior docdexd", a
       if (failPromoteOnce && to === distDir) {
         failPromoteOnce = false;
         const err = new Error("injected rename failure");
-        err.code = "EACCES";
+        // Inject a permanent I/O failure: EACCES is retried on Windows.
+        err.code = "EIO";
         throw err;
       }
       return fs.promises.rename(from, to);

@@ -16,6 +16,7 @@ pub mod libs;
 pub mod llm;
 pub mod memory_layers;
 pub mod open;
+pub(crate) mod pdf_text;
 pub mod personal_preferences;
 pub mod profile;
 pub(crate) mod shared;

@@ -11,7 +11,10 @@ permissions: {}
 
 jobs:
   test:
-    runs-on: [self-hosted, Linux, X64, wodo-ci]
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
     permissions:
       contents: read
     steps:
@@ -33,16 +36,34 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-        if: ${{ runner.os != 'Linux' }}
 
       - name: Format check
         run: cargo fmt --all -- --check
 
+      - name: Python offline contracts
+        run: python -B -m unittest discover -s scripts/evaluation -v
+
       - name: Tests
         run: cargo test --locked --all
 
+      - name: Build CLI for HTTP and MCP contracts
+        run: cargo build --locked --bin docdexd
+
+      - name: Install PDF integration tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr
+          python -m pip install PyMuPDF==1.26.7
+          python -m pip freeze
+          tesseract --version
+
+      - name: HTTP and MCP contracts including PDF and OCR
+        env:
+          DOCDEX_TEST_BINARY: ${{ github.workspace }}/target/debug/docdexd
+        run: python -B -m unittest discover -s scripts/evaluation -p test_surfaces.py -v
+
   npm-installer-e2e:
-    runs-on: [self-hosted, Linux, X64, wodo-ci]
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -88,9 +109,12 @@ jobs:
           node-version: 20
           package-manager-cache: false
 
-      - name: Npm smoke (Windows)
+      - name: Npm tests (Windows)
         shell: pwsh
-        run: |
-          cd npm
-          node --test
-          node .\bin\docdex.js doctor
+        working-directory: npm
+        run: node --test
+
+      - name: Npm doctor (Windows)
+        shell: pwsh
+        working-directory: npm
+        run: node .\bin\docdex.js doctor

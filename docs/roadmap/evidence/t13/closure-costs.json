@@ -1,0 +1,91 @@
+{
+  "phases": {
+    "red": {
+      "command": "C:/Users/Catalin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe",
+      "args": [
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "scripts/evaluation",
+        "-p",
+        "test_chat_docs.py",
+        "-v"
+      ],
+      "cwd": "//?/D:/work/docdex",
+      "duration_ms": 829,
+      "exit_code": 1
+    },
+    "green": {
+      "command": "C:/Users/Catalin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe",
+      "args": [
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "scripts/evaluation",
+        "-p",
+        "test_chat_docs.py",
+        "-v"
+      ],
+      "cwd": "//?/D:/work/docdex",
+      "duration_ms": 576,
+      "exit_code": 0
+    },
+    "verify": {
+      "command": "C:/Users/Catalin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe",
+      "args": [
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "scripts/evaluation",
+        "-p",
+        "test_chat_docs.py",
+        "-v"
+      ],
+      "cwd": "//?/D:/work/docdex",
+      "duration_ms": 1264,
+      "exit_code": 0
+    },
+    "runtime-verify": {
+      "command": "D:/work/docdex/target/t13-audit/terminal-benchmark-tests.exe",
+      "args": [
+        "api::v1::chat::tests",
+        "orchestrator::budget",
+        "--nocapture"
+      ],
+      "cwd": "//?/D:/work/docdex",
+      "duration_ms": 12975,
+      "exit_code": 0
+    },
+    "worktree-verify": {
+      "command": "C:/Users/Catalin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe",
+      "args": [
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "scripts/evaluation",
+        "-p",
+        "test_chat_docs.py",
+        "-v"
+      ],
+      "cwd": "//?/C:/Users/Catalin/.codex/worktrees/t13-closeout/docdex",
+      "duration_ms": 555,
+      "exit_code": 0
+    }
+  },
+  "closure_test_duration_ms": 16199,
+  "previous_functional_stage_duration_ms": 1919549,
+  "monetary_cost_usd": null,
+  "assistant_billable_tokens": null,
+  "duration_scope": "Recorded runner wall time, not CPU or total conversation time",
+  "preflight_failure": "Initial shell launch failed with HRESULT 0x80070020; retry succeeded. Not Red/Green.",
+  "publication_failure": "GitHub create issue initially returned HTTP 410, Issues disabled. Enabled Issues and retried successfully.",
+  "scope": "red/green/verify are documentation stages; runtime-verify and worktree-verify are publication checks"
+}

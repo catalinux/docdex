@@ -32,6 +32,7 @@ test("npm tarball excludes native docdexd binaries", () => {
       execFileSync(cmd, args.concat(["pack", "--dry-run", "--json", "--ignore-scripts"]), {
         cwd: pkgRoot,
         encoding: "utf8",
+        shell: process.platform === "win32" && cmd === "npm.cmd",
         stdio: ["ignore", "pipe", "pipe"],
         env: {
           ...process.env,

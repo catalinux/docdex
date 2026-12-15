@@ -177,6 +177,36 @@ startup_timeout_sec = 300
 
 After changing Codex MCP config, restart Codex or open a new Codex session. Running Codex sessions do not hot-reload MCP server URLs.
 
+### Configure document relationships for MCP agents
+
+1. In the repository you are searching, create `.docdex/documents.toml` with
+   `version = 1`. Define each document by its exact `reference` and numeric
+   `year`. List the repository-relative asset paths and their roles. Page
+   references use one-based numbers and point to assets of the same document.
+2. To link CSV or TSV hits, add a `[[tables]]` entry naming the table path and
+   its reference and year columns. An optional page binding names the page
+   column and the role of the target asset. Use the actual header names.
+3. Call `docdex_search` with the repository's `project_root` and a term from a
+   known indexed note or table row. Inspect
+   `hits[].provenance.document_links.matches` for the expected reference, year,
+   related assets, and page. With `docdex_batch_search`, look under each
+   `results[].response.hits` entry.
+
+If a known hit has no links, check the exact reference, year, paths and
+configuration. Invalid manifests produce a warning in the daemon log and leave
+search available. Encrypted snapshot searches omit the links. The
+[document relationships reference](http_api.md#repository-document-relationships)
+has a complete manifest, the evidence stages, and Git LFS status values.
+
+### Read PDF pages from MCP
+
+Use `docdex_pdf_text` with the PDF's repository-relative path and the one-based
+page numbers you want to inspect. Set `ocr: true` to recognize text on the
+requested pages that have no native text. Cite the response path and page
+number and keep the `extracted_text` stage while reviewing the evidence.
+See the [PDF text reference](http_api.md#extract-pdf-page-text) for installation,
+request examples and limits.
+
 ## HTTP API
 
 Core endpoints:

@@ -63,6 +63,7 @@ pub(crate) const MCP_TOOL_POLICIES: &[(&str, RepoOperation)] = &[
     ("docdex_memory_save", RepoOperation::Admin),
     ("docdex_memory_store", RepoOperation::Admin),
     ("docdex_open", RepoOperation::Open),
+    ("docdex_pdf_text", RepoOperation::Open),
     (
         "docdex_personal_preferences_categories",
         RepoOperation::Admin,

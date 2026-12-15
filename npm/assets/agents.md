@@ -70,6 +70,16 @@ Standard retrieval. The daemon automatically handles the waterfall (Local -> Web
 | docdex_search | Search code, docs, and ingested libraries. Returns ranked snippets. |
 | docdex_web_research | Explicitly trigger Tier 2 web discovery (configured provider + Headless Chrome). Use when you need external docs not present locally. |
 
+For repositories with archival documents, use `.docdex/documents.toml` at the
+repository root. Set `version = 1`, group assets by the exact `reference` and
+numeric `year`, and declare their repository-relative paths, roles and optional
+one-based page references. For CSV/TSV records, bind the actual reference and year
+headers in `[[tables]]` and add a page-column binding if applicable. To verify the
+configuration, use `docdex_search` with the repository's `project_root` and a known
+term, then inspect `hits[].provenance.document_links.matches`. Check the daemon log
+for an invalid-manifest warning if links are missing from an expected hit.
+See the [manifest example and field reference](https://github.com/bekirdag/docdex/blob/catalinux/docs/http_api.md#repository-document-relationships).
+
 When `DOCDEX_WEB_DISCOVERY_PROVIDER=mswarm` or `[web].discovery_provider = "mswarm"`, Docdex's runtime web-discovery adapter sends `POST {base_url}/v1/swarm/web/search` using `[integrations.mswarm].base_url`, adds the `x-api-key` header from `[integrations.mswarm].api_key`, and sends JSON shaped like `{ "query": "<search query>", "tool_id": "docdex" }`. Treat this as a runtime integration detail: agents should normally configure and invoke Docdex search/web tools rather than calling the raw mswarm endpoint directly unless they are debugging the integration itself.
 
 With the default `duckduckgo_lite` provider, Docdex uses a free-first discovery chain: local DuckDuckGo/Chromium, configured SearXNG JSON endpoints, then API providers with Brave last unless it was explicitly selected. Configure SearXNG through `[web].searxng_urls` or `DOCDEX_WEB_SEARXNG_URLS` (`DOCDEX_SEARXNG_URLS` remains a compatibility alias).

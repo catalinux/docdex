@@ -1,3 +1,4 @@
+mod css;
 mod scss;
 mod vue;
 
@@ -277,6 +278,7 @@ pub enum AstSearchMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceLanguage {
+    Css,
     Markdown,
     Rust,
     Python,
@@ -300,6 +302,7 @@ pub enum SourceLanguage {
 impl SourceLanguage {
     pub fn as_str(&self) -> &'static str {
         match self {
+            SourceLanguage::Css => "css",
             SourceLanguage::Markdown => "markdown",
             SourceLanguage::Rust => "rust",
             SourceLanguage::Python => "python",
@@ -324,6 +327,9 @@ impl SourceLanguage {
 
 pub fn language_for_path(rel_path: &str) -> Option<SourceLanguage> {
     let lower = rel_path.to_lowercase();
+    if lower.ends_with(".css") {
+        return Some(SourceLanguage::Css);
+    }
     if lower.ends_with(".md") || lower.ends_with(".markdown") || lower.ends_with(".mdx") {
         return Some(SourceLanguage::Markdown);
     }
@@ -1681,6 +1687,8 @@ fn unique_legacy_path(base: &Path) -> PathBuf {
 pub(crate) fn current_parser_versions() -> serde_json::Value {
     serde_json::json!({
         "tree_sitter": TREE_SITTER_VERSION,
+        "tree_sitter_css": "0.23.2",
+        "css_symbol_extractor": "1",
         "tree_sitter_html": "0.23.2",
         "vue_script_extractor": vue::VERSION,
         "scss_class_selector_extractor": "1",
@@ -1909,6 +1917,7 @@ pub fn extract_symbols_best_effort(
     language: SourceLanguage,
 ) -> Result<Vec<SymbolItem>> {
     let mut symbols = match language {
+        SourceLanguage::Css => extract_tree_sitter_symbols(repo_id, rel_path, content, language),
         SourceLanguage::Markdown => extract_markdown_symbols(repo_id, rel_path, content),
         SourceLanguage::Vue => vue::extract_symbols(repo_id, rel_path, content),
         SourceLanguage::Scss => Ok(scss::extract(repo_id, rel_path, content)),
@@ -1957,8 +1966,13 @@ pub fn extract_ast_nodes_best_effort(
     parser
         .set_language(&ts_language)
         .map_err(|err| anyhow!("tree-sitter language init failed: {err}"))?;
+    let source = if language == SourceLanguage::Css {
+        css::parse_source(content)
+    } else {
+        std::borrow::Cow::Borrowed(content)
+    };
     let tree = parser
-        .parse(content, None)
+        .parse(source.as_ref(), None)
         .ok_or_else(|| anyhow!("tree-sitter parse failed"))?;
     let mut nodes = Vec::new();
     let mut next_id: u32 = 0;
@@ -2093,8 +2107,13 @@ fn extract_tree_sitter_symbols(
     parser
         .set_language(&ts_language)
         .map_err(|err| anyhow!("tree-sitter language init failed: {err}"))?;
+    let source = if language == SourceLanguage::Css {
+        css::parse_source(content)
+    } else {
+        std::borrow::Cow::Borrowed(content)
+    };
     let tree = parser
-        .parse(content, None)
+        .parse(source.as_ref(), None)
         .ok_or_else(|| anyhow!("tree-sitter parse failed"))?;
     let mut symbols = Vec::new();
     collect_tree_sitter_symbols(
@@ -2110,6 +2129,10 @@ fn extract_tree_sitter_symbols(
 
 pub(crate) fn tree_sitter_language(language: SourceLanguage, rel_path: &str) -> Option<Language> {
     match language {
+        // The pinned CSS grammar exports a static ABI-14 language, like JavaScript.
+        SourceLanguage::Css => {
+            Some(unsafe { Language::from_raw(tree_sitter_css::LANGUAGE.into_raw()().cast()) })
+        }
         SourceLanguage::Rust => Some(ts_rust::language()),
         SourceLanguage::Python => Some(ts_python::language()),
         SourceLanguage::JavaScript => {
@@ -2170,6 +2193,7 @@ fn symbol_from_node(
     node: Node,
 ) -> Option<SymbolItem> {
     match language {
+        SourceLanguage::Css => css::symbol_from_node(repo_id, rel_path, content, node),
         SourceLanguage::Rust => match node.kind() {
             "function_item" => symbol_from_named_node(
                 repo_id,
@@ -2699,6 +2723,7 @@ fn collect_ast_nodes<'a>(
     total_nodes: &mut usize,
     truncated: &mut bool,
 ) {
+    let css_tree = node.kind() == "stylesheet";
     struct AstStackItem<'a> {
         node: Node<'a>,
         parent_id: Option<u32>,
@@ -2721,7 +2746,11 @@ fn collect_ast_nodes<'a>(
         *total_nodes = (*total_nodes).saturating_add(1);
         if nodes.len() < AST_NODE_STORE_LIMIT {
             let (start_line, start_col, end_line, end_col) = node_range(node);
-            let name = node_name_value(content, node);
+            let name = if css_tree {
+                css::node_name(content, node)
+            } else {
+                node_name_value(content, node)
+            };
             nodes.push(AstNode {
                 id,
                 parent_id,

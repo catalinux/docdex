@@ -214,7 +214,9 @@ and the matched document has exactly one asset with the target role. An
 absent or ambiguous column leaves that reference unresolved.
 
 HTTP and MCP lexical search, including batch search, return associations in
-`hits[].provenance.document_links.matches`. Each match gives the identity, the
+`hits[].provenance.document_links.matches`. HTTP exact-path search also returns
+associations for matching indexed JSON, YAML, TXT, and Markdown (`.md` and
+`.markdown`) assets. Each match gives the identity, the
 source role and stage, the source page references, and the related assets.
 This enriches existing search hits. Open the relative asset path in your
 local viewer to inspect the cited page. Asset visibility follows repository
@@ -225,8 +227,10 @@ additional entries. The catalog is read when searching, so metadata edits
 and LFS hydration are visible without rebuilding the catalog.
 
 Availability distinguishes `available`, `missing`, `unavailable`,
-`lfs_pointer`, and `invalid_lfs_pointer`. A valid Git LFS pointer includes
-its declared SHA-256 `oid` and original `size_bytes`. Docdex reads pointer
+`lfs_pointer`, and `invalid_lfs_pointer`. A valid Git LFS pointer, including
+one with a legacy Git LFS version URL, exposes its declared SHA-256 `oid` and
+original `size_bytes`. A recognizable pointer with a damaged version line
+reports `invalid_lfs_pointer`. Docdex reads pointer
 metadata locally without downloading the blob. An otherwise indexable LFS
 placeholder can have a path entry, with its pointer text excluded from search.
 `available` means the file is present locally. Reindex an older index to
@@ -235,6 +239,56 @@ remove pointer text that was indexed before this support was introduced.
 The manifest is optional and limited to 2 MiB. Invalid manifests leave lexical
 search available and generate a local daemon warning. Relationships are omitted
 from encrypted snapshot searches and when the response suppresses snippets.
+
+### Extract PDF page text
+
+Use HTTP `POST /v1/documents/pdf-text` or MCP `docdex_pdf_text` to read text
+from an eligible PDF in a plaintext repository checkout. Both accept the same
+page options. HTTP accepts the standard repository header or `repo_id` in the
+body. MCP uses the bound repository or a `project_root` argument.
+
+```json
+{ "path": "1895/scan.pdf", "pages": [7], "ocr": true, "language": "ron+eng" }
+```
+
+Use a repository-relative `path` and up to eight distinct, one-based physical
+page numbers. Omit `pages` to read page 1. The response preserves the order
+of the requested pages and identifies the original by its relative path and
+SHA-256. A request outside the document's page range fails as a whole.
+
+```json
+{
+  "path": "1895/scan.pdf",
+  "source_sha256": "<hexadecimal SHA-256>",
+  "page_count": 41,
+  "pages": [
+    { "page": 7, "text": "…", "method": "ocr", "status": "extracted", "stage": "extracted_text", "truncated": false }
+  ]
+}
+```
+
+Each extracted page has stage `extracted_text`. Evidence evaluation is a
+separate step. A page with no extracted text reports `status: "no_text"`. With
+`ocr: true`, Docdex rasterizes only requested pages that have no native text
+and runs Tesseract locally. Native text takes precedence on pages with a text
+layer. OCR language defaults to `eng`. Use installed language codes such as
+`ron+eng`.
+
+The daemon needs Python 3 with [PyMuPDF](https://pymupdf.readthedocs.io/en/latest/installation.html).
+For OCR, install [Tesseract and the desired language files](https://tesseract-ocr.github.io/tessdoc/Installation.html).
+Executables can be found on the daemon's absolute `PATH` entries or supplied
+as absolute paths with `DOCDEX_PDF_PYTHON` and `DOCDEX_TESSERACT`. Set these in
+the daemon environment and install PyMuPDF in the selected Python environment.
+For a virtual environment, use its interpreter path and keep it outside the
+repository checkout.
+
+Docdex reads a private temporary copy of the local PDF. On Unix, the workspace
+is created with owner-only permissions (`0700`). The original, rendered pages
+and text stay on the machine. The operation returns its output directly and is
+separate from lexical indexing. Limits are 128 MiB per source PDF, 16,384
+characters per page, two simultaneous extraction jobs and 90 seconds of local
+processing. A job keeps its slot until it finishes, even if its client
+disconnects. A page shortened to the output limit sets `truncated: true`.
 
 ### Selection and freshness
 
@@ -400,6 +454,87 @@ Notes:
 - `x-docdex-agent-id` overrides `docdex.agent_id`.
 - `x-docdex-dag-session` overrides `docdex.dag_session_id`.
 - Non-streaming responses can include `reasoning_trace` with `behavioral_truth` and `technical_truth`.
+
+### Exact response budgets
+
+Use `docdex.token_budget` with `docdex.compress_results: true` to return a
+budgeted packet of local search fragments. For example:
+
+```json
+{
+  "messages": [{ "role": "user", "content": "Where is the retry logic?" }],
+  "docdex": {
+    "compress_results": true,
+    "max_web_results": 0,
+    "token_budget": 2000,
+    "strict": true,
+    "counter": "cl100k_base"
+  }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `docdex.token_budget` | Optional nonnegative integer. Limits the complete successful response body in the units of `counter`; zero is accepted as input but cannot fit the mandatory envelope. Requires `compress_results: true`. |
+| `docdex.counter` | Exact counter from the table below. Defaults to `utf8_bytes` when a budget is supplied and `strict` is false. |
+| `docdex.strict` | Defaults to false. With a budget, true requires an explicit supported counter; no estimated counter is substituted. |
+
+| Counter | Exact unit |
+| --- | --- |
+| `utf8_bytes` | UTF-8 bytes of the serialized response. |
+| `unicode_scalars` | Unicode scalar values of the serialized response. |
+| `cl100k_base` | Ordinary BPE tokens using the real cl100k_base encoding from pinned `tiktoken-rs` 0.12.1. |
+| `o200k_base` | Ordinary BPE tokens using the real o200k_base encoding from pinned `tiktoken-rs` 0.12.1. |
+
+Byte and scalar counts do not represent a model's BPE token count. Both BPE
+vocabularies are included locally; counting requires no model or network call.
+Without `token_budget`, the existing compressed or generated response format is
+retained, and `strict`/`counter` do not activate budgeting.
+
+For `stream: false`, the limit covers the entire serialized OpenAI-compatible
+JSON response, including the escaped packet in `choices[0].message.content`,
+metadata and `usage`. For `stream: true`, it covers the concatenation of all
+serialized SSE frames, including frame metadata and `data: [DONE]\n\n`.
+HTTP headers are excluded. The response is prepared before delivery; SSE frames
+are serialized into a complete body rather than emitted during model generation.
+
+The packet contains `budget`, `evidence` and `dropped`. Overlapping fragments of
+the same document with matching source lines are merged and ordered stably.
+Budget fitting preserves complete lines and UTF-8 boundaries. Evidence includes
+`path`, `text`, `truncated` and, when its source coordinates are valid, an inclusive
+`lines` range. `dropped` counts merged windows omitted entirely. A fitting packet
+may have no evidence if individual source lines cannot fit; selection does not
+guarantee maximum context retention.
+
+The packet's `budget.counter` and `budget.limit` identify the requested units and
+limit. Its legacy `budget.used` field exists only for byte/scalar counters and
+counts the inner packet, not the complete response. BPE packets omit that field.
+The outer `usage` fields retain the historical whitespace-based estimates; they
+are not the exact BPE measurement that enforces the limit.
+
+Budget validation failures return HTTP 400 with this error shape:
+
+```json
+{
+  "error": {
+    "message": "The complete response envelope exceeds token_budget",
+    "type": "invalid_request_error",
+    "code": "budget_too_small"
+  }
+}
+```
+
+| Error code | Trigger |
+| --- | --- |
+| `invalid_token_budget` | A budget is supplied with `compress_results: false` or omitted, whose default is false. |
+| `unsupported_counter` | With a budget, `counter` is unknown, or `strict: true` has no explicit counter. |
+| `budget_too_small` | The mandatory packet or final JSON/SSE envelope cannot fit, including budgets zero and one. |
+
+These errors are returned as JSON before successful JSON/SSE delivery and are
+outside the requested success-body budget. Their message may distinguish an
+inner-packet failure from a complete-response envelope failure. Malformed field
+types or negative integers are rejected during request deserialization before
+these budget-specific branches.
 
 ## Conversation memory
 

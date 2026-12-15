@@ -1811,6 +1811,41 @@ impl McpServer {
                             }
                         }
                     }
+                    "docdex_pdf_text" | "docdex.pdf_text" => {
+                        let args = match serde_json::from_value::<PdfTextArgs>(
+                            params.arguments.clone(),
+                        ) {
+                            Ok(args) => args,
+                            Err(err) => {
+                                return Ok(Some(RpcResponse {
+                                    jsonrpc: JSONRPC_VERSION,
+                                    id: id.clone(),
+                                    result: None,
+                                    error: Some(rpc_error(
+                                        ERR_INVALID_PARAMS,
+                                        default_message_for_code("invalid_params"),
+                                        "invalid_params",
+                                        Some(err.to_string()),
+                                        Some("docdex_pdf_text"),
+                                        Some(
+                                            json!({ "validation": "serde", "tool": "docdex_pdf_text" }),
+                                        ),
+                                    )),
+                                }))
+                            }
+                        };
+                        match self.handle_pdf_text(args).await {
+                            Ok(value) => value,
+                            Err(err) => {
+                                return Ok(Some(RpcResponse {
+                                    jsonrpc: JSONRPC_VERSION,
+                                    id: id.clone(),
+                                    result: None,
+                                    error: Some(rpc_tool_error(&err, Some("docdex_pdf_text"))),
+                                }))
+                            }
+                        }
+                    }
                     "docdex_tree" | "docdex.tree" => {
                         let args_res: Result<TreeArgs, _> =
                             serde_json::from_value(params.arguments.clone());
@@ -5347,6 +5382,7 @@ impl McpServer {
                                         "docdex_index",
                                     "docdex_files",
                                     "docdex_open",
+                                    "docdex_pdf_text",
                                     "docdex_tree",
                                     "docdex_stats",
                                         "docdex_repo_inspect",
@@ -5648,6 +5684,28 @@ impl McpServer {
                         "end_line": { "type": "integer", "minimum": 1, "description": "Optional end line (1-based, inclusive)" },
                         "head": { "type": "integer", "minimum": 1, "description": "Optional convenience: read the first N lines (clamped to file length)" },
                         "clamp": { "type": "boolean", "description": "Clamp start/end to file bounds instead of raising invalid_range" }
+                    },
+                    "required": ["path"]
+                }),
+            },
+            ToolDefinition {
+                name: "docdex_pdf_text",
+                title: "Extract PDF Text",
+                description: "Extract local repository PDF pages with one-based page references and source SHA-256. Set ocr to recognize pages with no native text locally.",
+                annotations: Some(annotations_with_priority(0.6)),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "minLength": 1, "description": "Path of a local repository PDF" },
+                        "project_root": { "type": "string", "description": "Repository root for the PDF" },
+                        "repo_path": { "type": "string", "description": "Alias for project_root" },
+                        "pages": {
+                            "type": "array", "items": { "type": "integer", "minimum": 1 },
+                            "minItems": 1, "maxItems": crate::index::pdf_text::MAX_PAGES, "uniqueItems": true,
+                            "default": [1], "description": "One-based physical page numbers in requested order"
+                        },
+                        "ocr": { "type": "boolean", "default": false, "description": "Use local OCR on pages with no native text" },
+                        "language": { "type": "string", "maxLength": 64, "description": "Tesseract language codes joined by + (default eng)" }
                     },
                     "required": ["path"]
                 }),
