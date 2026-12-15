@@ -60,7 +60,7 @@ const DOC_EXTENSIONS: &[&str] = &[".md", ".markdown", ".mdx", ".txt", ".yaml", "
 const CODE_EXTENSIONS: &[&str] = &[
     ".rs", ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".go",
     ".java", ".cs", ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx", ".php", ".kt",
-    ".kts", ".swift", ".rb", ".lua", ".dart", ".gradle", ".vue", ".scss",
+    ".kts", ".swift", ".rb", ".lua", ".dart", ".gradle", ".vue", ".scss", ".css",
 ];
 const DEFAULT_EXTENSIONS: &[&str] = &[
     ".md",
@@ -110,6 +110,7 @@ const DEFAULT_EXTENSIONS: &[&str] = &[
     ".gradle",
     ".vue",
     ".scss",
+    ".css",
 ];
 const DEFAULT_EXCLUDED_DIR_NAMES: &[&str] = &[
     // Core VCS / tooling

@@ -19,6 +19,34 @@ Symbol extraction is **always enabled** during indexing.
 - Impact graph extraction is tied to symbols and is always enabled as well.
 - AST extraction uses the same enablement path and is always enabled for supported languages.
 
+### CSS
+
+`.css` files (case-insensitive extension) are indexed by default as code. CSS uses
+the pinned Tree-sitter CSS grammar for AST nodes and symbols through the existing
+MCP/HTTP interfaces. Symbols include:
+
+- `selector`: each selector in a rule's comma-separated list, retaining compound
+  selectors and commas inside pseudo-class arguments or attribute values.
+- `variable`: custom-property declarations such as `--accent`, including repeated
+  declarations in different rules; references through `var()` are not definitions.
+- `keyframes`: named `@keyframes` and vendor-prefixed keyframe definitions.
+
+Nested rules are included. Selector ranges cover the selector itself; variable and
+keyframe ranges cover their declarations. Coordinates are 1-based byte columns,
+with exclusive end positions, as for other Tree-sitter languages. Comments and
+strings do not create symbols. AST names expose selectors, property names and
+keyframe names for queries. Parsing is best effort: syntax errors remain visible
+as AST `ERROR`/missing nodes and do not imply that the stylesheet is valid CSS.
+Grammar support does not validate browser rendering or the cascade. Inline HTML
+and Vue style blocks and SCSS AST extraction are outside this CSS implementation.
+
+Before parsing, literal braces in quoted strings and comments are masked with
+same-width characters to avoid the grammar's nested-rule lookahead ambiguity.
+Returned ranges and symbol names always refer to the original source.
+
+The CSS grammar and symbol-extractor versions participate in parser drift
+detection; upgrading from a build without CSS requires reindexing.
+
 ## Store location and lifecycle
 
 ### State directory
@@ -305,6 +333,7 @@ Symbol extraction is attempted only for:
 - Ruby (`.rb`)
 - Lua (`.lua`)
 - Dart (`.dart`)
+- CSS (`.css`): selectors, custom-property declarations and keyframes; full grammar AST
 
 Other extensions are recorded as `skipped` with `reason: unsupported_language`.
 
