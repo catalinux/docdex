@@ -47,6 +47,30 @@ Returned ranges and symbol names always refer to the original source.
 The CSS grammar and symbol-extractor versions participate in parser drift
 detection; upgrading from a build without CSS requires reindexing.
 
+### SCSS (partial structural support)
+
+`.scss` files are indexed by default as code text and use a separate SCSS class
+extractor. They expose the following capabilities:
+
+- **Symbols:** literal class selectors are stored as `scss_class_selector`, with
+  a bare class name such as `shared` and the original selector in `signature`.
+  Comments, strings and interpolated selectors are excluded. This lexical
+  extractor does not evaluate Sass variables, mixins or interpolation.
+- **AST:** responses identify the language as `scss` and return an empty node
+  list with `outcome.status: skipped` and `outcome.reason: text_only`. Class
+  navigation symbols remain available even though SCSS AST extraction is skipped.
+- **Imports:** the impact graph supports relative literal `@use`, `@forward` and
+  `@import` targets resolving to `.scss` files, including underscore partials. It
+  considers the first literal target per directive.
+- **Navigation:** `docdex_vue_class_definition` searches these SCSS class records.
+  CSS selectors from `.css` files are indexed separately and do not contribute
+  candidates to this navigation tool. General symbol search excludes the
+  specialized `scss_class_selector` records.
+
+CSS and SCSS are selected by their file extensions; the CSS grammar is used only
+for `.css` files. For example, `.shared` in both file types yields a CSS `selector`
+named `.shared` and an SCSS `scss_class_selector` named `shared`.
+
 ## Store location and lifecycle
 
 ### State directory
@@ -334,6 +358,7 @@ Symbol extraction is attempted only for:
 - Lua (`.lua`)
 - Dart (`.dart`)
 - CSS (`.css`): selectors, custom-property declarations and keyframes; full grammar AST
+- SCSS (`.scss`): literal class navigation symbols only; AST is `skipped/text_only`
 
 Other extensions are recorded as `skipped` with `reason: unsupported_language`.
 
