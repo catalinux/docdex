@@ -1,4 +1,8 @@
+mod scss;
 mod vue;
+
+pub(crate) use vue::template_class_at;
+const SCSS_CLASS_SELECTOR: &str = "scss_class_selector";
 
 use anyhow::{anyhow, Context, Result};
 use once_cell::sync::Lazy;
@@ -107,6 +111,34 @@ pub struct SymbolRange {
     pub start_col: u32,
     pub end_line: u32,
     pub end_col: u32,
+}
+
+struct SourceLines(Vec<usize>);
+
+impl SourceLines {
+    fn new(source: &str) -> Self {
+        Self(
+            std::iter::once(0)
+                .chain(source.match_indices('\n').map(|(i, _)| i + 1))
+                .collect(),
+        )
+    }
+
+    fn position(&self, offset: usize) -> (u32, u32) {
+        let line = self.0.partition_point(|&start| start <= offset);
+        (line as u32, (offset - self.0[line - 1] + 1) as u32)
+    }
+
+    fn range(&self, start: usize, end: usize) -> SymbolRange {
+        let (start_line, start_col) = self.position(start);
+        let (end_line, end_col) = self.position(end);
+        SymbolRange {
+            start_line,
+            start_col,
+            end_line,
+            end_col,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -643,6 +675,40 @@ impl SymbolsStore {
             .unwrap_or(false))
     }
 
+    pub(crate) fn scss_class_selectors(
+        &self,
+        name: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, SymbolItem)>> {
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT file_path, symbol_id, line_start, start_col, line_end, end_col, signature
+             FROM symbols WHERE name = ?1 AND kind = ?2
+             ORDER BY file_path, line_start, start_col LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![name, SCSS_CLASS_SELECTOR, i64::try_from(limit)?],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    SymbolItem {
+                        symbol_id: row.get(1)?,
+                        name: name.to_string(),
+                        kind: SCSS_CLASS_SELECTOR.to_string(),
+                        range: SymbolRange {
+                            start_line: row.get(2)?,
+                            start_col: row.get(3)?,
+                            end_line: row.get(4)?,
+                            end_col: row.get(5)?,
+                        },
+                        signature: row.get(6)?,
+                    },
+                ))
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn search_symbols(
         &self,
         query: &str,
@@ -663,7 +729,7 @@ impl SymbolsStore {
         }
         let sql = format!(
             "SELECT file_path, symbol_id, name, kind, line_start, start_col, line_end, end_col, signature \
-             FROM symbols WHERE {} ORDER BY file_path, name LIMIT {}",
+             FROM symbols WHERE kind != 'scss_class_selector' AND ({}) ORDER BY file_path, name LIMIT {}",
             clauses.join(" OR "),
             max_rows
         );
@@ -1617,6 +1683,7 @@ pub(crate) fn current_parser_versions() -> serde_json::Value {
         "tree_sitter": TREE_SITTER_VERSION,
         "tree_sitter_html": "0.23.2",
         "vue_script_extractor": vue::VERSION,
+        "scss_class_selector_extractor": "1",
         "tree_sitter_rust": TREE_SITTER_RUST_VERSION,
         "tree_sitter_python": TREE_SITTER_PYTHON_VERSION,
         "tree_sitter_javascript": TREE_SITTER_JAVASCRIPT_VERSION,
@@ -1844,7 +1911,7 @@ pub fn extract_symbols_best_effort(
     let mut symbols = match language {
         SourceLanguage::Markdown => extract_markdown_symbols(repo_id, rel_path, content),
         SourceLanguage::Vue => vue::extract_symbols(repo_id, rel_path, content),
-        SourceLanguage::Scss => Ok(Vec::new()),
+        SourceLanguage::Scss => Ok(scss::extract(repo_id, rel_path, content)),
         SourceLanguage::Rust => extract_rust_symbols(repo_id, rel_path, content),
         SourceLanguage::Python => extract_python_symbols(repo_id, rel_path, content),
         SourceLanguage::JavaScript | SourceLanguage::TypeScript => {

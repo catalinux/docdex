@@ -202,6 +202,17 @@ pub(super) struct SymbolsArgs {
 }
 
 #[derive(Deserialize)]
+pub(super) struct VueClassDefinitionArgs {
+    pub(super) path: String,
+    pub(super) line: u32,
+    pub(super) column: u32,
+    #[serde(default)]
+    pub(super) project_root: Option<PathBuf>,
+    #[serde(default, alias = "repoPath")]
+    pub(super) repo_path: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
 pub(super) struct AstArgs {
     pub(super) path: String,
     #[serde(default, alias = "maxNodes")]

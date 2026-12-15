@@ -20,6 +20,22 @@ with tempfile.TemporaryDirectory(prefix="docdex-vue-mcp-") as directory:
     (repo / "App.vue").write_text(source, encoding="utf-8", newline="")
     (repo / "TemplateOnly.vue").write_text("<template>hello</template>", encoding="utf-8")
     (repo / "Unsupported.vue").write_text("<script lang='coffee'>x = 1</script>", encoding="utf-8")
+    navigation_source = (
+        "<template>\r\n"
+        '  <span title="é" class="request-detail-placeholder other" :class="dynamic"/>\r\n'
+        "</template>\r\n"
+        "<style scoped>.request-detail-placeholder { color: red; }</style>\r\n"
+    )
+    (repo / "Navigation.vue").write_text(navigation_source, encoding="utf-8", newline="")
+    (repo / "_request.scss").write_text(
+        '/* .request-detail-placeholder { color: red; } */\n'
+        '[data-value=".request-detail-placeholder"] { content: ".request-detail-placeholder"; }\n'
+        ".msg--fsbo .request-detail-placeholder { color: blue; }\n"
+        ".request-detail-placeholder--line { color: green; }\n"
+        ".one .other { color: red; }\n"
+        ".two .other { color: blue; }\n",
+        encoding="utf-8",
+    )
     env = dict(os.environ)
     env.update(
         DOCDEX_CLI_LOCAL="1", DOCDEX_WEB_ENABLED="0", DOCDEX_ENABLE_MEMORY="0",
@@ -83,6 +99,29 @@ with tempfile.TemporaryDirectory(prefix="docdex-vue-mcp-") as directory:
                 assert not result.get("isError"), result
                 return json.loads(result["content"][0]["text"])
 
+            def at(identifier, needle):
+                line = navigation_source.splitlines()[1]
+                column = len(line[:line.index(needle)].encode("utf-8")) + 1
+                return tool(identifier, "docdex_vue_class_definition", {
+                    "path": "Navigation.vue", "line": 2, "column": column,
+                })
+
+            definition = at(20, "request-detail-placeholder")
+            assert definition["status"] == "resolved", definition
+            assert definition["class"] == "request-detail-placeholder", definition
+            assert definition["definitions"] == [{
+                "path": "_request.scss",
+                "range": {"start_line": 3, "start_col": 12, "end_line": 3, "end_col": 39},
+                "selector": ".msg--fsbo .request-detail-placeholder",
+            }], definition
+            ambiguous = at(21, "other")
+            assert ambiguous["status"] == "ambiguous", ambiguous
+            assert [item["selector"] for item in ambiguous["definitions"]] == [
+                ".one .other", ".two .other",
+            ], ambiguous
+            dynamic = at(22, "dynamic")
+            assert dynamic["status"] == "no_class_at_position", dynamic
+
             search = tool(2, "docdex_search", {"query": "vuemcpneedle", "limit": 1})
             assert len(search["hits"]) == 1, search
             hit = search["hits"][0]
@@ -121,6 +160,7 @@ with tempfile.TemporaryDirectory(prefix="docdex-vue-mcp-") as directory:
             result = {
                 "server": initialized["serverInfo"],
                 "mcp_search": "passed",
+                "vue_class_definition": definition,
                 "matched_path": hit["path"],
                 "kind": hit["kind"],
                 "line_start": hit["line_start"],

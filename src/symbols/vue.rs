@@ -1,4 +1,4 @@
-use super::{AstExtractionResult, SourceLanguage, SymbolItem, SymbolRange};
+use super::{AstExtractionResult, SourceLanguage, SourceLines, SymbolItem, SymbolRange};
 use anyhow::{anyhow, Context, Result};
 use tree_sitter::{Language, Node, Parser, Point, Tree};
 
@@ -82,7 +82,7 @@ fn mask_template_interpolations(content: &str) -> Vec<u8> {
     masked
 }
 
-fn script_blocks(content: &str) -> Result<Vec<ScriptBlock<'_>>> {
+fn parse_component(content: &str) -> Result<Tree> {
     // The pinned HTML grammar exports a static TSLanguage with runtime ABI 14.
     let html = unsafe { Language::from_raw(tree_sitter_html::LANGUAGE.into_raw()().cast()) };
     let masked = mask_template_interpolations(content);
@@ -90,7 +90,87 @@ fn script_blocks(content: &str) -> Result<Vec<ScriptBlock<'_>>> {
     parser
         .set_language(&html)
         .context("initialize Vue block parser")?;
-    let tree = parser.parse(&masked, None).context("parse Vue blocks")?;
+    parser.parse(&masked, None).context("parse Vue blocks")
+}
+
+pub(crate) fn template_class_at(
+    content: &str,
+    line: u32,
+    column: u32,
+) -> Result<Option<(&str, SymbolRange)>> {
+    let lines = SourceLines::new(content);
+    let Some(&line_start) = line
+        .checked_sub(1)
+        .and_then(|row| lines.0.get(row as usize))
+    else {
+        return Ok(None);
+    };
+    let Some(offset) = column.checked_sub(1).map(|col| line_start + col as usize) else {
+        return Ok(None);
+    };
+    if offset >= content.len() || lines.position(offset).0 != line {
+        return Ok(None);
+    }
+    let tree = parse_component(content)?;
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    let template = root.named_children(&mut cursor).find(|node| {
+        node.kind() == "element"
+            && node
+                .named_child(0)
+                .and_then(|tag| tag.named_child(0))
+                .and_then(|name| super::node_text(content, name))
+                == Some("template")
+    });
+    let Some(template) = template else {
+        return Ok(None);
+    };
+    let Some(mut node) = template.named_descendant_for_byte_range(offset, offset + 1) else {
+        return Ok(None);
+    };
+    while node != template && node.kind() != "attribute" {
+        let Some(parent) = node.parent() else {
+            return Ok(None);
+        };
+        node = parent;
+    }
+    if node.kind() != "attribute"
+        || node.parent().and_then(|tag| tag.parent()) == Some(template)
+        || node
+            .named_child(0)
+            .and_then(|name| super::node_text(content, name))
+            != Some("class")
+    {
+        return Ok(None);
+    }
+    let Some(value) = node.named_child(1) else {
+        return Ok(None);
+    };
+    let value = if value.kind() == "quoted_attribute_value" {
+        let Some(inner) = value.named_child(0) else {
+            return Ok(None);
+        };
+        inner
+    } else {
+        value
+    };
+    let Some(raw) = super::node_text(content, value) else {
+        return Ok(None);
+    };
+    let mut start = value.start_byte();
+    for token in raw.split_inclusive(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n' | '\x0c')) {
+        let name = token.trim_end_matches(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n' | '\x0c'));
+        let end = start + name.len();
+        if (start..end).contains(&offset) && !name.contains('&') {
+            return Ok(Some((name, lines.range(start, end))));
+        }
+        start += token.len();
+    }
+    Ok(None)
+}
+
+fn script_blocks(content: &str) -> Result<Vec<ScriptBlock<'_>>> {
+    let tree = parse_component(content)?;
     let root = tree.root_node();
     let mut cursor = root.walk();
     let mut blocks = Vec::new();

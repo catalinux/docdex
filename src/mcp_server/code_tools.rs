@@ -1,6 +1,71 @@
 use super::*;
 
 impl McpServer {
+    pub(super) async fn handle_vue_class_definition(
+        &self,
+        args: VueClassDefinitionArgs,
+    ) -> Result<serde_json::Value> {
+        use std::io::Read;
+
+        const MAX_DEFINITIONS: usize = 100;
+        let project_root = self.resolve_project_root_arg(args.project_root, args.repo_path)?;
+        self.ensure_project_root(project_root.as_deref())?;
+        self.ensure_index_ready().await?;
+        self.ensure_code_intelligence_allowed("Vue class definition")?;
+        let rel_path = normalize_rel_path(&args.path).ok_or(InvalidPathError)?;
+        let path = rel_path.to_string_lossy().replace('\\', "/");
+        if crate::symbols::language_for_path(&path) != Some(crate::symbols::SourceLanguage::Vue)
+            || args.line == 0
+            || args.column == 0
+        {
+            return Err(AppError::new(
+                ERR_INVALID_ARGUMENT,
+                "expected a Vue path and a one-based line and column",
+            )
+            .into());
+        }
+        let indexer = Arc::clone(&self.indexer);
+        let root = self.repo_root.clone();
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let _operation = crate::resources::Operation::enter(&root, "vue_class_definition");
+            if indexer.symbols_reindex_required()? {
+                return Err(StaleSymbolsIndexError.into());
+            }
+            let source_path = root.join(&rel_path).canonicalize()
+                .with_context(|| format!("resolve {path}"))?;
+            if !source_path.starts_with(&root) {
+                return Err(PathOutsideRepoError.into());
+            }
+            let mut source = String::new();
+            fs::File::open(source_path)?
+                .take(OPEN_MAX_BYTES as u64 + 1)
+                .read_to_string(&mut source)
+                .with_context(|| format!("read {path}"))?;
+            if source.len() > OPEN_MAX_BYTES {
+                return Err(MaxContentError { actual_bytes: source.len(), max_bytes: OPEN_MAX_BYTES }.into());
+            }
+            let Some((class, range)) = crate::symbols::template_class_at(&source, args.line, args.column)? else {
+                return Ok(json!({ "status": "no_class_at_position", "definitions": [], "truncated": false }));
+            };
+            let definitions = indexer.scss_class_selectors(class, MAX_DEFINITIONS + 1)?;
+            let status = match definitions.len() {
+                0 => "unresolved",
+                1 => "resolved",
+                _ => "ambiguous",
+            };
+            let truncated = definitions.len() > MAX_DEFINITIONS;
+            let definitions: Vec<_> = definitions.into_iter().take(MAX_DEFINITIONS)
+                .map(|(path, symbol)| json!({
+                    "path": path, "range": symbol.range, "selector": symbol.signature,
+                }))
+                .collect();
+            Ok(json!({
+                "status": status, "class": class, "source": { "path": path, "range": range },
+                "definitions": definitions, "truncated": truncated,
+            }))
+        }).await.context("Vue class definition task aborted")?
+    }
+
     pub(super) async fn handle_symbols(&self, args: SymbolsArgs) -> Result<serde_json::Value> {
         let project_root = self.resolve_project_root_arg(args.project_root, args.repo_path)?;
         self.ensure_project_root(project_root.as_deref())?;

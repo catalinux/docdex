@@ -21,6 +21,18 @@ pub(super) fn open_symbols_store(
 }
 
 impl Indexer {
+    pub(crate) fn scss_class_selectors(
+        &self,
+        name: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<(String, doc_symbols::SymbolItem)>> {
+        self.ensure_code_intelligence_allowed()?;
+        let Some(store) = self.symbols_store.as_ref() else {
+            return Ok(Vec::new());
+        };
+        store.scss_class_selectors(name, limit)
+    }
+
     pub(super) fn reset_symbols_store(&self) {
         let Some(store) = self.symbols_store.as_ref() else {
             return;
@@ -47,12 +59,8 @@ impl Indexer {
         };
 
         let language = doc_symbols::language_for_path(&ingest.rel_path);
-        let Some(language) = language.filter(|lang| *lang != doc_symbols::SourceLanguage::Scss)
-        else {
-            let reason = match language {
-                Some(doc_symbols::SourceLanguage::Scss) => "text_only",
-                _ => "unsupported_language",
-            };
+        let Some(language) = language else {
+            let reason = "unsupported_language";
             let payload = doc_symbols::build_symbols_payload(
                 store.repo_id(),
                 &ingest.rel_path,
@@ -162,7 +170,10 @@ impl Indexer {
             }
         };
 
-        if matches!(language, doc_symbols::SourceLanguage::Markdown) {
+        if matches!(
+            language,
+            doc_symbols::SourceLanguage::Markdown | doc_symbols::SourceLanguage::Scss
+        ) {
             let ast_payload = doc_symbols::build_ast_payload(
                 store.repo_id(),
                 &ingest.rel_path,
@@ -172,7 +183,14 @@ impl Indexer {
                 false,
                 SymbolOutcome {
                     status: SymbolOutcomeStatus::Skipped,
-                    reason: Some("unsupported_language".to_string()),
+                    reason: Some(
+                        if language == doc_symbols::SourceLanguage::Scss {
+                            "text_only"
+                        } else {
+                            "unsupported_language"
+                        }
+                        .to_string(),
+                    ),
                     error_summary: None,
                 },
             );

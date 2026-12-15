@@ -1951,6 +1951,34 @@ impl McpServer {
                             }
                         }
                     }
+                    "docdex_vue_class_definition" => {
+                        let result = match serde_json::from_value(params.arguments.clone()) {
+                            Ok(args) => {
+                                self.handle_vue_class_definition(args).await.map_err(|err| {
+                                    rpc_tool_error(&err, Some("docdex_vue_class_definition"))
+                                })
+                            }
+                            Err(err) => Err(rpc_error(
+                                ERR_INVALID_PARAMS,
+                                default_message_for_code("invalid_params"),
+                                "invalid_params",
+                                Some(err.to_string()),
+                                Some("docdex_vue_class_definition"),
+                                None,
+                            )),
+                        };
+                        match result {
+                            Ok(value) => value,
+                            Err(error) => {
+                                return Ok(Some(RpcResponse {
+                                    jsonrpc: JSONRPC_VERSION,
+                                    id: id.clone(),
+                                    result: None,
+                                    error: Some(error),
+                                }))
+                            }
+                        }
+                    }
                     "docdex_ast" | "docdex.ast" => {
                         let args_res: Result<AstArgs, _> =
                             serde_json::from_value(params.arguments.clone());
@@ -5684,6 +5712,23 @@ impl McpServer {
                         "repo_path": { "type": "string", "description": "Alias for project_root (same rules)" }
                     },
                     "required": ["path"]
+                }),
+            },
+            ToolDefinition {
+                name: "docdex_vue_class_definition",
+                title: "Vue class definition",
+                description: "Resolve a literal class at a Vue template position to indexed SCSS selectors. Returns all candidates when the name is ambiguous.",
+                annotations: Some(annotations_with_priority(0.7)),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "minLength": 1, "description": "Repo-relative Vue file" },
+                        "line": { "type": "integer", "minimum": 1, "description": "One-based line" },
+                        "column": { "type": "integer", "minimum": 1, "description": "One-based UTF-8 byte column" },
+                        "project_root": { "type": "string", "description": "Root of the bound repository" },
+                        "repo_path": { "type": "string", "description": "Alias for project_root" }
+                    },
+                    "required": ["path", "line", "column"]
                 }),
             },
             ToolDefinition {
