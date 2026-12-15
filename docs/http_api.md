@@ -214,7 +214,8 @@ and the matched document has exactly one asset with the target role. An
 absent or ambiguous column leaves that reference unresolved.
 
 HTTP and MCP lexical search, including batch search, return associations in
-`hits[].provenance.document_links.matches`. Each match gives the identity, the
+`hits[].provenance.document_links.matches`. HTTP exact-path search also returns
+associations for matching indexed assets. Each match gives the identity, the
 source role and stage, the source page references, and the related assets.
 This enriches existing search hits. Open the relative asset path in your
 local viewer to inspect the cited page. Asset visibility follows repository
@@ -225,8 +226,9 @@ additional entries. The catalog is read when searching, so metadata edits
 and LFS hydration are visible without rebuilding the catalog.
 
 Availability distinguishes `available`, `missing`, `unavailable`,
-`lfs_pointer`, and `invalid_lfs_pointer`. A valid Git LFS pointer includes
-its declared SHA-256 `oid` and original `size_bytes`. Docdex reads pointer
+`lfs_pointer`, and `invalid_lfs_pointer`. A valid Git LFS pointer, including
+one with a legacy Git LFS version URL, exposes its declared SHA-256 `oid` and
+original `size_bytes`. Docdex reads pointer
 metadata locally without downloading the blob. An otherwise indexable LFS
 placeholder can have a path entry, with its pointer text excluded from search.
 `available` means the file is present locally. Reindex an older index to

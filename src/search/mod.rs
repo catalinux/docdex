@@ -3297,7 +3297,9 @@ fn path_hit_for_query(
         indexer.observe_generation(|| indexer.snapshot_with_snippet(&rel_path, None, window))?;
     Ok(snapshot.map(|(mut doc, snippet)| {
         doc.content_verification = doc.content_verification.with_generation(&generation);
-        (hit_from_snapshot(doc, snippet), generation)
+        let mut hit = hit_from_snapshot(doc, snippet);
+        indexer.attach_document_links(&mut hit);
+        (hit, generation)
     }))
 }
 

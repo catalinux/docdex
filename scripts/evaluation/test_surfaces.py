@@ -31,6 +31,13 @@ class RetrievalContract(unittest.TestCase):
             )
             (repo / "1895" / "scan.pdf").write_text(pointer, encoding="utf-8")
             (repo / "1895" / "transcript.txt").write_text(pointer, encoding="utf-8")
+            legacy_pointer = pointer.replace("git-lfs.github.com", "hawser.github.com")
+            (repo / "1895" / "legacy.txt").write_text(legacy_pointer, encoding="utf-8")
+            invalid_pointer = legacy_pointer.replace(
+                "\noid ", "\next-0-example corruptlfsmarker\noid "
+            )
+            (repo / "1895" / "invalid.txt").write_text(invalid_pointer, encoding="utf-8")
+            (repo / "1895" / "record.yaml").write_text("value: archiveyamlneedle\n", encoding="utf-8")
             (repo / "1895" / "record_IDX.txt").write_text("archiveidxneedle\n", encoding="utf-8")
             (repo / "1895" / "research.md").write_text("research evidence\n", encoding="utf-8")
             (repo / "1895" / "private.pdf").write_bytes(b"private original")
@@ -55,6 +62,9 @@ assets = [
   {{ path = "1895/record_IDX.txt", role = "index_text", stage = "raw_index", pages = [{{ path = "1895/scan.pdf", number = 7, label = "7r" }}] }},
   {{ path = "1895/scan.pdf", role = "scan" }},
   {{ path = "1895/transcript.txt", role = "transcription", stage = "extracted_text" }},
+  {{ path = "1895/legacy.txt", role = "legacy_transcription" }},
+  {{ path = "1895/invalid.txt", role = "invalid_transcription" }},
+  {{ path = "1895/record.yaml", role = "metadata", pages = [{{ path = "1895/scan.pdf", number = 7 }}] }},
   {{ path = "1895/page-007.jpg", role = "page_image" }},
   {{ path = "1895/research.md", role = "research_note", stage = "evaluated_evidence" }},
   {{ path = "1895/private.pdf", role = "scan_private" }},
@@ -93,6 +103,10 @@ assets = [{{ path = "1912/scan.pdf", role = "scan" }}]
                     self.assertNotIn("1895/private.pdf", assets)
                     self.assertEqual(assets["1895/scan.pdf"]["availability"],
                                      {"status": "lfs_pointer", "oid": f"sha256:{oid}", "size_bytes": 1250})
+                    self.assertEqual(assets["1895/legacy.txt"]["availability"],
+                                     assets["1895/scan.pdf"]["availability"])
+                    self.assertEqual(assets["1895/invalid.txt"]["availability"],
+                                     {"status": "invalid_lfs_pointer"})
                     self.assertEqual(assets["1895/page-007.jpg"]["availability"], {"status": "missing"})
                     self.assertEqual(assets["1895/research.md"]["stage"], "evaluated_evidence")
                     self.assertEqual(by_year[1912]["assets"][0]["availability"], {"status": "available"})
@@ -105,7 +119,29 @@ assets = [{{ path = "1912/scan.pdf", role = "scan" }}]
                 self.assertEqual(summary["source_pages"], [{"path": "1895/scan.pdf", "number": 7, "label": "7r"}])
                 safe = client.request(route + "&snippets=false", 10)["hits"][0]
                 self.assertNotIn("document_links", safe["provenance"])
-                self.assertEqual(client.request("/search?q=sha256", 10)["hits"], [])
+                for hits in (
+                    client.request("/search?q=sha256", 10)["hits"],
+                    client.tool("docdex_search", {"query": "sha256"}, 10)["hits"],
+                ):
+                    self.assertEqual([hit["rel_path"] for hit in hits], ["1895/invalid.txt"])
+
+                relative_path = "1895/record.yaml"
+                route_by_path = "/search?" + urlencode({"q": relative_path})
+                path_hit, = client.request(route_by_path, 10)["hits"]
+                word_hit, = client.request("/search?q=archiveyamlneedle", 10)["hits"]
+                self.assertEqual(path_hit["retrieval_explanation"]["reason"], "exact_path")
+                self.assertEqual(attachment(path_hit)["source_role"], "metadata")
+                self.assertEqual(attachment(path_hit), attachment(word_hit))
+                path_batch = {"queries": [relative_path], "limit": 10}
+                for hits in (
+                    client.tool("docdex_search", {"query": relative_path}, 10)["hits"],
+                    client.request("/v1/search/batch", 10, json.dumps(path_batch).encode())["results"][0]["response"]["hits"],
+                    client.tool("docdex_batch_search", path_batch, 10)["results"][0]["response"]["hits"],
+                ):
+                    matched, = (hit for hit in hits if hit["rel_path"] == relative_path)
+                    self.assertEqual(attachment(path_hit), attachment(matched))
+                hidden_path_hit, = client.request(route_by_path + "&snippets=false", 10)["hits"]
+                self.assertNotIn("document_links", hidden_path_hit["provenance"])
 
                 (repo / "1895" / "scan.pdf").write_bytes(b"%PDF-1.7\nhydrated local file")
                 assets = attachment(client.request(route, 10)["hits"][0])["assets"]
