@@ -5755,7 +5755,7 @@ impl McpServer {
                 name: "docdex_stats",
                 title: "Repo Stats",
                 description:
-                    "Inspect index metadata: doc count, state dir, size on disk, and last update time.",
+                    "Inspect index metadata and per-extension file coverage: AST/symbol outcomes, stored data, errors, and skipped extraction. Check structural_status before interpreting coverage.",
                 annotations: Some(annotations_with_priority(0.5)),
                 input_schema: json!({
                     "type": "object",

@@ -213,10 +213,14 @@ impl McpServer {
         let project_root = self.resolve_project_root_arg(args.project_root, args.repo_path)?;
         self.ensure_project_root(project_root.as_deref())?;
         self.ensure_index_ready().await?;
-        let stats = self.indexer.stats()?;
+        let indexer = self.indexer.clone();
+        let report = tokio::task::spawn_blocking(move || indexer.stats_with_extensions()).await??;
+        let stats = report.stats;
         Ok(json!({
             "num_docs": stats.num_docs,
-            "generation": self.indexer.generation(),
+            "generation": report.generation,
+            "structural_status": report.structural_status,
+            "by_extension": report.by_extension,
             "state_dir": stats.state_dir.display().to_string(),
             "index_size_bytes": stats.index_size_bytes,
             "symbols_size_bytes": stats.symbols_size_bytes,

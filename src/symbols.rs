@@ -252,6 +252,16 @@ pub struct AstSearchMatch {
     pub match_count: usize,
 }
 
+/// Compact coverage metadata; no source text or AST payloads are loaded.
+#[derive(Debug, Default)]
+pub(crate) struct FileExtractionSummary {
+    pub symbols_status: Option<SymbolOutcomeStatus>,
+    pub ast_status: Option<SymbolOutcomeStatus>,
+    pub has_symbols: bool,
+    pub has_ast: bool,
+    pub has_ast_errors: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct AstQuery {
     pub kinds: Vec<String>,
@@ -679,6 +689,53 @@ impl SymbolsStore {
         Ok(self
             .read_meta_bool(&conn, "symbols_reindex_required")?
             .unwrap_or(false))
+    }
+
+    pub(crate) fn file_extraction_summaries(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, FileExtractionSummary>> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        let mut summaries = std::collections::BTreeMap::new();
+        {
+            let mut stmt = tx.prepare(
+                "WITH files AS (SELECT file_path FROM symbols_files UNION SELECT file_path FROM ast_files)
+                 SELECT f.file_path, s.outcome_status, a.outcome_status,
+                    EXISTS(SELECT 1 FROM symbols WHERE file_path=f.file_path),
+                    EXISTS(SELECT 1 FROM ast_nodes WHERE file_path=f.file_path)
+                 FROM files f LEFT JOIN symbols_files s ON s.file_path=f.file_path
+                 LEFT JOIN ast_files a ON a.file_path=f.file_path",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let symbols: Option<String> = row.get(1)?;
+                let ast: Option<String> = row.get(2)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    FileExtractionSummary {
+                        symbols_status: symbols.as_deref().and_then(outcome_status_from_str),
+                        ast_status: ast.as_deref().and_then(outcome_status_from_str),
+                        has_symbols: row.get(3)?,
+                        has_ast: row.get(4)?,
+                        has_ast_errors: false,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (path, summary) = row?;
+                summaries.insert(path, summary);
+            }
+        }
+        {
+            let mut stmt =
+                tx.prepare("SELECT DISTINCT file_path FROM ast_nodes WHERE kind='ERROR'")?;
+            for row in stmt.query_map([], |row| row.get::<_, String>(0))? {
+                if let Some(summary) = summaries.get_mut(&row?) {
+                    summary.has_ast_errors = true;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(summaries)
     }
 
     pub(crate) fn scss_class_selectors(

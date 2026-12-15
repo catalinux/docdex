@@ -1,6 +1,8 @@
 mod content;
 mod documents;
+mod extension_stats;
 pub use documents::DocumentLinks;
+pub use extension_stats::{ExtensionCoverage, ExtractionCoverage, IndexExtensionStats};
 mod generated;
 mod generation;
 pub(crate) mod intent;
@@ -2603,7 +2605,13 @@ impl Indexer {
 
     pub fn stats(&self) -> Result<IndexStats> {
         let searcher = self.reader.searcher();
-        let num_docs = self.num_docs();
+        self.stats_in(&searcher)
+    }
+
+    fn stats_in(&self, searcher: &tantivy::Searcher) -> Result<IndexStats> {
+        let num_docs = self
+            .file_count(searcher)
+            .unwrap_or_else(|_| searcher.num_docs());
         let mut segments: usize = 0;
         for _ in searcher.segment_readers() {
             segments += 1;
