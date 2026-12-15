@@ -112,6 +112,52 @@ Response fields include:
 - MCP/HTTP feature flags
 - limit values (`rerank_max_candidates`, `batch_search_max_queries`, `explanation_max_chars`)
 
+### CSV and TSV search
+
+The repository index reads UTF-8 `.csv` (comma) and `.tsv` (tab) files, including
+an optional UTF-8 BOM. The first nonblank record is the header. Each subsequent
+record is searched independently. Quoted delimiters, doubled quotes and embedded
+newlines are supported. Existing ignore rules apply. Reindex existing repositories
+if the new formats have not been picked up by reconciliation.
+
+HTTP and MCP search (including batch search) return a separate hit for each
+matching record. For example, a table with header `id,year` and row `007,1895`
+can return this subset of a hit:
+
+```json
+{
+  "path": "catalog.csv",
+  "doc_id": "catalog.csv@row-1-2-2",
+  "snippet": "007,1895",
+  "provenance": {
+    "anchor_kind": "table_row",
+    "record_number": 1,
+    "line_start": 2,
+    "line_end": 2,
+    "headers": ["id", "year"],
+    "fields": {"id": "007", "year": "1895"}
+  }
+}
+```
+
+Record numbers start at 1 after the header. Physical lines are one-based and
+inclusive. Use the opaque `doc_id` with `/snippet` for the indexed record, or
+`path` and the line range with MCP `docdex_open` for the source. Positions can
+change after edits. Use explicit `AND` to require both terms in a single record,
+for example `007 AND 1895`. Matches on the header itself use the file's own
+document ID. File listings count each table once.
+
+Values stay strings. Empty or duplicate column names and unequal record widths
+produce positional `values` alongside `headers` instead of a lossy map. Structured
+cells are omitted when snippets are disabled, the record snippet is truncated,
+or the header exceeds the metadata budget. Content verification applies to the
+whole source file. It makes no claim about the accuracy of individual entries.
+
+For `POST /v1/admin/repos/:repo_id/documents/ingest`, each processed item
+includes the indexer's `decision` and `reason`. An unsupported extension yields
+`indexed: false`, `decision: "exclude"` and `reason.code: "unsupported_extension"`.
+The batch count includes excluded items. Ingestion errors still fail the request.
+
 ### Selection and freshness
 
 When `selection_reasons` is enabled, HTTP and MCP expose optional fields on search hits.

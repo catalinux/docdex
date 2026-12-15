@@ -12,6 +12,116 @@ from daemon import serve
 
 @unittest.skipUnless(os.environ.get("DOCDEX_TEST_BINARY"), "requires a compiled daemon")
 class RetrievalContract(unittest.TestCase):
+    def test_table_coordinates_match_open_with_leading_blanks_and_legacy_newlines(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root).resolve() / "repo"
+            repo.mkdir()
+            (repo / "catalog.csv").write_bytes(b'\r\ridentifier,year\r001,1895\r')
+            with serve(Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo, "on") as client:
+                for term, line, expected in [("identifier", 3, "identifier,year"), ("1895", 4, "001,1895")]:
+                    with self.subTest(term=term):
+                        hit, = client.tool("docdex_search", {"query": term}, 10)["hits"]
+                        self.assertEqual((hit["line_start"], hit["line_end"]), (line, line))
+                        opened = client.tool("docdex_open", {
+                            "path": hit["path"], "start_line": line, "end_line": line,
+                        }, 10)
+                        self.assertEqual(opened["content"], expected)
+
+    def test_ingest_reports_exclusions_in_a_mixed_batch(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root).resolve() / "repo"
+            repo.mkdir()
+            (repo / "manual.md").write_text("fixture")
+            token = os.urandom(24).hex()
+            with serve(Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo, admin_token=token) as client:
+                repo_id = client.tool("docdex_stats", {}, 10)["generation"]["repository"]
+                client.headers["Authorization"] = "Bearer " + token
+                data = {"documents": [
+                    {"path": "catalog.csv", "content": "id,year\nuploadedneedle,1895\n"},
+                    {"path": "scan.pdf", "content": "excludedneedle"},
+                ]}
+                response = client.request(f"/v1/admin/repos/{repo_id}/documents/ingest", 30,
+                                          json.dumps(data).encode())
+                self.assertEqual(response["count"], 2)
+                included, excluded = response["ingested"]
+                self.assertIs(included["indexed"], True)
+                self.assertEqual(included["decision"], "include")
+                self.assertIs(excluded["indexed"], False)
+                self.assertEqual(excluded["decision"], "exclude")
+                self.assertEqual(excluded["reason"]["code"], "unsupported_extension")
+                self.assertEqual(client.request("/search?q=excludedneedle", 10)["hits"], [])
+                hit, = client.request("/search?q=uploadedneedle", 10)["hits"]
+                self.assertEqual(hit["provenance"]["fields"]["year"], "1895")
+
+    def test_table_records_preserve_identity_across_search_surfaces(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root).resolve() / "repo"
+            repo.mkdir()
+            catalog = repo / "catalog.tsv"
+            key = "VL-FD-00021-149-018"
+            catalog.write_bytes(f"cota\tan\r\n{key}\t1895\r\n{key}\t1912\r\n".encode())
+            (repo / "notes.csv").write_bytes(
+                '\ufeffkey,note\r\n001,"first, line\r\nnext ""quoted"" line"\r\n002,tailneedle'.encode()
+            )
+            (repo / ".docdexignore").write_text("private.csv\n")
+            (repo / ".gitignore").write_text("ignored.tsv\n")
+            (repo / "private.csv").write_text(f"key\n{key}\n")
+            (repo / "ignored.tsv").write_text(f"key\n{key}\n")
+            with serve(Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo, "on") as client:
+                def search(q, **params):
+                    return client.request("/search?" + urlencode(dict(q=q, **params)), 10)["hits"]
+
+                batch = dict(queries=[key], limit=10)
+                for hits in (
+                    search(key),
+                    client.tool("docdex_search", {"query": key, "compact": True}, 10)["hits"],
+                    client.tool("docdex_batch_search", batch, 10)["results"][0]["response"]["hits"],
+                    client.request("/v1/search/batch", 10, json.dumps(batch).encode())["results"][0]["response"]["hits"],
+                ):
+                    self.assertEqual(len(hits), 2)
+                    self.assertEqual(len({h["doc_id"] for h in hits}), 2)
+                    self.assertEqual({h["provenance"]["record_number"] for h in hits}, {1, 2})
+                    for hit in hits:
+                        self.assertEqual(hit["path"], "catalog.tsv")
+                        p = hit["provenance"]
+                        self.assertEqual(p["anchor_kind"], "table_row")
+                        self.assertEqual(p["headers"], ["cota", "an"])
+                        year = {1: "1895", 2: "1912"}[p["record_number"]]
+                        self.assertEqual(p["fields"], {"cota": key, "an": year})
+                        self.assertEqual(p["line_start"], p["record_number"] + 1)
+                        self.assertEqual(p["line_end"], p["line_start"])
+                        self.assertEqual(hit["snippet"], f"{key}\t{year}")
+                        self.assertEqual(hit["content_verification"]["status"], "verified")
+
+                self.assertEqual([h["provenance"]["record_number"] for h in search(key + " AND 1895")], [1])
+                self.assertEqual(search("1895 AND 1912"), [])
+                header, = search("cota")
+                self.assertEqual(header["doc_id"], "catalog.tsv")
+                self.assertEqual(header["line_start"], 1)
+                for hit in search(key, snippets="false"):
+                    self.assertNotIn("fields", hit["provenance"])
+                    self.assertNotIn("headers", hit["provenance"])
+                csv_hit, = search("quoted")
+                p = csv_hit["provenance"]
+                self.assertEqual(p["fields"], {"key": "001", "note": 'first, line\r\nnext "quoted" line'})
+                self.assertEqual((p["line_start"], p["line_end"]), (2, 3))
+                snippet = client.request("/snippet/" + csv_hit["doc_id"], 10)["snippet"]
+                self.assertEqual((snippet["line_start"], snippet["line_end"]), (2, 3))
+                self.assertEqual(snippet["text"], csv_hit["snippet"])
+                opened = client.tool("docdex_open", {
+                    "path": csv_hit["path"], "start_line": p["line_start"], "end_line": p["line_end"],
+                }, 10)
+                self.assertEqual(opened["content"].splitlines(), csv_hit["snippet"].splitlines())
+                self.assertEqual(search("tailneedle")[0]["line_start"], 4)
+                files = client.tool("docdex_files", {}, 10)["results"]
+                self.assertEqual(sorted(f["rel_path"] for f in files), ["catalog.tsv", "notes.csv"])
+                catalog.write_bytes(f"cota\tan\n{key}\t1912\n".encode())
+                client.tool("docdex_index", {"paths": ["catalog.tsv"]}, 30)
+                remaining, = search(key)
+                self.assertEqual(remaining["provenance"]["fields"]["an"], "1912")
+                self.assertEqual(remaining["line_start"], 2)
+                self.assertEqual(search("1895"), [])
+
     def test_git_state_and_generation_publication(self):
         with tempfile.TemporaryDirectory() as root:
             repo = Path(root).resolve() / "repo"

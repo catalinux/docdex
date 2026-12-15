@@ -8,6 +8,7 @@ mod ignore_rules;
 mod impact;
 pub(crate) mod libs;
 mod symbols;
+pub(crate) mod table;
 
 use crate::error::{
     repo_resolution_details, AppError, ERR_BACKOFF_REQUIRED, ERR_INTERNAL_ERROR,
@@ -62,6 +63,8 @@ const DEFAULT_EXTENSIONS: &[&str] = &[
     ".markdown",
     ".mdx",
     ".txt",
+    ".csv",
+    ".tsv",
     ".json",
     ".sh",
     ".toml",
@@ -423,6 +426,7 @@ pub struct HitScoreBreakdown {
 pub enum ProvenanceAnchorKind {
     ExactLineWindow,
     FileLevelFallback,
+    TableRow,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -439,6 +443,15 @@ pub struct HitProvenance {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_end: Option<usize>,
     pub anchor_kind: ProvenanceAnchorKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_number: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<BTreeMap<String, String>>,
+    /// Positional fallback for duplicate, empty, or mismatched headers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -513,6 +526,17 @@ pub struct Hit {
     pub provenance: Option<HitProvenance>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retrieval_explanation: Option<RetrievalExplanation>,
+}
+
+impl Hit {
+    pub fn clear_snippet(&mut self) {
+        self.snippet.clear();
+        if let Some(p) = &mut self.provenance {
+            p.headers = None;
+            p.fields = None;
+            p.values = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -652,6 +676,10 @@ pub(crate) fn build_hit_provenance(
         line_start,
         line_end,
         anchor_kind,
+        record_number: None,
+        headers: None,
+        fields: None,
+        values: None,
     }
 }
 
@@ -1557,7 +1585,8 @@ impl Indexer {
     ) -> Result<()> {
         let writer_arc = self.writer()?;
         let mut writer = writer_arc.lock();
-        let term = Term::from_field_text(self.doc_id_field, &rel);
+        // A table's header and all its rows share one physical path.
+        let term = Term::from_field_text(self.path_field, &rel);
         writer.delete_term(term);
         let ingest = self.add_document(&mut writer, path, Ok(content))?;
         stamp.bind(&ingest, self.config.repo_encryption().is_enabled());
@@ -1604,7 +1633,7 @@ impl Indexer {
         }
         let writer_arc = self.writer()?;
         let mut writer = writer_arc.lock();
-        let term = Term::from_field_text(self.doc_id_field, &rel);
+        let term = Term::from_field_text(self.path_field, &rel);
         writer.delete_term(term);
         writer.commit()?;
         self.reader.reload()?;
@@ -1885,7 +1914,11 @@ impl Indexer {
                     generated::Evidence::new(
                         &rel_path,
                         &body_text,
-                        self.indexed_stamp(&rel_path).and_then(|s| s.digest),
+                        // A file digest cannot identify the contents of a single row.
+                        (doc_id == rel_path)
+                            .then(|| self.indexed_stamp(&rel_path))
+                            .flatten()
+                            .and_then(|s| s.digest),
                     ),
                 );
             }
@@ -1963,8 +1996,12 @@ impl Indexer {
             });
             return Ok((results, query_meta));
         }
+        let mut verified_paths = HashMap::new();
         results.retain_mut(|hit| {
-            let Some(verification) = self.verify_evidence(&hit.rel_path) else {
+            let Some(verification) = *verified_paths
+                .entry(hit.rel_path.clone())
+                .or_insert_with(|| self.verify_evidence(&hit.rel_path))
+            else {
                 return false;
             };
             hit.content_verification = verification;
@@ -1972,10 +2009,25 @@ impl Indexer {
         });
         query_meta.omit("stale_content", count - results.len());
         // Retain only addresses across ranking, not the expanded candidate bodies.
+        let mut table_headers = HashMap::new();
         for hit in &mut results {
             let retrieved = searcher.doc(addresses[&hit.doc_id])?;
             let rel_path = &hit.rel_path;
             let body_text = self.document_body_text(&retrieved, rel_path)?;
+            if let Some(row) = table::Row::from_id(&hit.doc_id, rel_path) {
+                let headers = match table_headers.entry(rel_path.clone()) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        let header = self
+                            .fetch_document_in(searcher, rel_path)?
+                            .context("missing table header in index snapshot")?;
+                        let header = self.document_body_text(&header, rel_path)?;
+                        entry.insert(table::cells(rel_path, &header)?)
+                    }
+                };
+                row.attach(hit, &body_text, headers)?;
+                continue;
+            }
             let summary = &hit.summary;
             let (snippet, snippet_origin, snippet_truncated, line_start, line_end) =
                 if self.config.repo_encryption().is_enabled() {
@@ -2085,7 +2137,14 @@ impl Indexer {
     }
 
     fn fetch_document(&self, doc_id: &str) -> Result<Option<Document>> {
-        let searcher = self.reader.searcher();
+        self.fetch_document_in(&self.reader.searcher(), doc_id)
+    }
+
+    fn fetch_document_in(
+        &self,
+        searcher: &tantivy::Searcher,
+        doc_id: &str,
+    ) -> Result<Option<Document>> {
         let term = Term::from_field_text(self.doc_id_field, doc_id);
         let term_query =
             tantivy::query::TermQuery::new(term, tantivy::schema::IndexRecordOption::Basic);
@@ -2448,15 +2507,21 @@ impl Indexer {
 
     pub fn num_docs(&self) -> u64 {
         let searcher = self.reader.searcher();
-        let mut num_docs: u64 = 0;
-        for segment_reader in searcher.segment_readers() {
-            let live_docs = segment_reader
-                .alive_bitset()
-                .map(|bits| bits.num_alive_docs() as u64)
-                .unwrap_or_else(|| segment_reader.max_doc() as u64);
-            num_docs = num_docs.saturating_add(live_docs);
-        }
-        num_docs
+        self.file_count(&searcher)
+            .unwrap_or_else(|_| searcher.num_docs())
+    }
+
+    fn file_count(&self, searcher: &tantivy::Searcher) -> Result<u64> {
+        let Some(kind) = self.kind_field else {
+            return Ok(searcher.num_docs());
+        };
+        let rows = tantivy::query::TermQuery::new(
+            Term::from_field_text(kind, table::ROW_KIND),
+            tantivy::schema::IndexRecordOption::Basic,
+        );
+        Ok(searcher
+            .num_docs()
+            .saturating_sub(searcher.search(&rows, &tantivy::collector::Count)? as u64))
     }
 
     pub fn stats(&self) -> Result<IndexStats> {
@@ -2529,6 +2594,10 @@ impl Indexer {
                 return Ok(None);
             };
             snapshot.content_verification = verification;
+            if let Some(row) = table::Row::from_id(doc_id, &snapshot.rel_path) {
+                let body = self.document_body_text(&doc, &snapshot.rel_path)?;
+                return Ok(Some((snapshot, Some(row.snippet(&body)))));
+            }
             let snippet = self.snippet_from_document(
                 &doc,
                 Some(&snapshot.rel_path),
@@ -2552,17 +2621,16 @@ impl Indexer {
         // Count against the same immutable searcher snapshot used for pagination. This keeps the
         // total independent of where the requested page ends without materializing every stored
         // document (which can include large bodies).
-        let total_live = searcher
-            .segment_readers()
-            .iter()
-            .fold(0u64, |total, segment_reader| {
-                let live_docs = segment_reader
-                    .alive_bitset()
-                    .map(|bits| bits.num_alive_docs() as u64)
-                    .unwrap_or_else(|| segment_reader.max_doc() as u64);
-                total.saturating_add(live_docs)
-            });
+        use tantivy::DocSet;
+        let total_live = self.file_count(&searcher)?;
         'outer: for (segment_ord, segment_reader) in searcher.segment_readers().iter().enumerate() {
+            let mut rows = match self.kind_field {
+                Some(kind) => segment_reader.inverted_index(kind)?.read_postings(
+                    &Term::from_field_text(kind, table::ROW_KIND),
+                    tantivy::schema::IndexRecordOption::Basic,
+                )?,
+                None => None,
+            };
             let alive = segment_reader.alive_bitset();
             let max_doc = segment_reader.max_doc();
             let doc_iter: Box<dyn Iterator<Item = u32>> = if let Some(bits) = alive {
@@ -2571,6 +2639,14 @@ impl Indexer {
                 Box::new(0..max_doc)
             };
             for doc_id in doc_iter {
+                if let Some(rows) = &mut rows {
+                    if rows.doc() < doc_id {
+                        rows.seek(doc_id);
+                    }
+                    if rows.doc() == doc_id {
+                        continue;
+                    }
+                }
                 if skipped < offset {
                     skipped += 1;
                     continue;
@@ -2619,29 +2695,47 @@ impl Indexer {
             } else {
                 (Vec::new(), None)
             };
-        let summary = summarize(&content);
-        let tokens = estimate_tokens(&content);
-        let kind = document_kind_for_path(&rel_for_return);
+        if let Some(delimiter) = table::delimiter(&rel) {
+            table::for_each_record(&content, delimiter, |row, body| {
+                let id = row.map(|r| r.id(&rel));
+                self.write_text_document(writer, &rel, id.as_deref().unwrap_or(&rel), body)
+            })?;
+        } else {
+            self.write_text_document(writer, &rel, &rel, &content)?;
+        }
+        Ok(DocumentIngest {
+            rel_path: rel_for_return,
+            content: content_for_symbols,
+            read_error,
+            impact_edges,
+            impact_diagnostics,
+        })
+    }
+
+    fn write_text_document(
+        &self,
+        writer: &mut IndexWriter,
+        rel: &str,
+        doc_id: &str,
+        content: &str,
+    ) -> Result<()> {
+        let summary = summarize(content);
+        let tokens = estimate_tokens(content);
+        let kind = document_kind_for_path(rel);
         let mut document = Document::default();
-        document.add_text(self.doc_id_field, rel.clone());
+        document.add_text(self.doc_id_field, doc_id);
         document.add_text(self.path_field, rel);
         if self.config.repo_encryption().is_enabled() {
             let key = self.config.repo_encryption().require_key()?;
             let domain_id = repo_encryption_domain_id(&self.repo_root);
-            let protected_body = self.config.repo_encryption().protect_text(
-                &key,
-                &domain_id,
-                &rel_for_return,
-                "body",
-                &content,
-            )?;
-            let protected_summary = self.config.repo_encryption().protect_text(
-                &key,
-                &domain_id,
-                &rel_for_return,
-                "summary",
-                &summary,
-            )?;
+            let protected_body = self
+                .config
+                .repo_encryption()
+                .protect_text(&key, &domain_id, rel, "body", content)?;
+            let protected_summary = self
+                .config
+                .repo_encryption()
+                .protect_text(&key, &domain_id, rel, "summary", &summary)?;
             let Some(protected_body_field) = self.protected_body_field else {
                 return Err(
                     stale_index_error(self.config.state_dir(), Some(&self.repo_root)).into(),
@@ -2680,16 +2774,17 @@ impl Indexer {
         }
         document.add_u64(self.token_field, tokens);
         if let Some(kind_field) = self.kind_field {
-            document.add_text(kind_field, kind.as_str());
+            document.add_text(
+                kind_field,
+                if doc_id == rel {
+                    kind.as_str()
+                } else {
+                    table::ROW_KIND
+                },
+            );
         }
         writer.add_document(document)?;
-        Ok(DocumentIngest {
-            rel_path: rel_for_return,
-            content: content_for_symbols,
-            read_error,
-            impact_edges,
-            impact_diagnostics,
-        })
+        Ok(())
     }
 
     fn rel_path(&self, path: &Path) -> Result<String> {
@@ -4991,6 +5086,31 @@ mod repo_encryption_index_tests {
                 fs::copy(entry.path(), &target)?;
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn encrypted_table_rows_use_snapshot_headers_after_source_removal() -> Result<()> {
+        let _guard = crate::setup::test_support::ENV_LOCK.lock();
+        std::env::set_var(DEFAULT_REPO_ENCRYPTION_KEY_ENV, TEST_KEY);
+        let repo = TempDir::new()?;
+        let state = TempDir::new()?;
+        let path = repo.path().join("catalog.tsv");
+        fs::write(&path, "id\tlabel\n001\tencryptedneedle\n")?;
+        let index = Indexer::with_config(
+            repo.path().into(),
+            encrypted_index_config(repo.path(), state.path())?,
+        )?;
+        index.reindex_all_blocking()?;
+        fs::remove_file(path)?;
+        let hit = index.search("encryptedneedle", 2)?.remove(0);
+        std::env::remove_var(DEFAULT_REPO_ENCRYPTION_KEY_ENV);
+        assert_eq!(hit.provenance.unwrap().fields.unwrap()["id"], "001");
+        assert_eq!(hit.line_start, Some(2));
+        assert_eq!(
+            hit.content_verification,
+            super::ContentVerification::unverified(super::VerificationReason::EncryptedSnapshot)
+        );
         Ok(())
     }
 

@@ -220,7 +220,7 @@ fn finalize_search_response(
 
     if !matches!(snippet_policy, SnippetPolicy::Full) {
         for hit in hits.iter_mut() {
-            hit.snippet.clear();
+            hit.clear_snippet();
         }
     }
 

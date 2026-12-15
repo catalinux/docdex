@@ -3689,7 +3689,14 @@ async fn batch_search_handler(
         )
         .await
         {
-            Ok(response) => results.push(BatchSearchItem { query, response }),
+            Ok(mut response) => {
+                if state.security.disable_snippet_text {
+                    for hit in &mut response.hits {
+                        hit.clear_snippet();
+                    }
+                }
+                results.push(BatchSearchItem { query, response });
+            }
             Err(err) => {
                 state.metrics.inc_error();
                 if let Some(app) = err.downcast_ref::<AppError>() {
@@ -3901,7 +3908,7 @@ async fn search_handler(
 
                 if !matches!(snippet_policy, SnippetPolicy::Full) {
                     for hit in hits.iter_mut() {
-                        hit.snippet.clear();
+                        hit.clear_snippet();
                     }
                 }
 
@@ -4092,7 +4099,7 @@ async fn search_handler(
 
             if !matches!(snippet_policy, SnippetPolicy::Full) {
                 for hit in hits.iter_mut() {
-                    hit.snippet.clear();
+                    hit.clear_snippet();
                 }
             }
 

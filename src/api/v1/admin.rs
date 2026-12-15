@@ -118,6 +118,18 @@ pub struct AdminRepoDocumentIngestResponse {
 pub struct AdminRepoDocumentIngestItem {
     path: String,
     indexed: bool,
+    #[serde(flatten)]
+    decision: crate::index::FileDecision,
+}
+
+impl AdminRepoDocumentIngestItem {
+    fn new(path: String, decision: crate::index::FileDecision) -> Self {
+        Self {
+            path,
+            indexed: decision.should_index(),
+            decision,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -359,16 +371,19 @@ pub async fn admin_repo_documents_ingest_handler(
                 return app_error_to_response(err);
             }
         }
-        if let Err(err) = ingest_result {
-            return app_error_to_response(AppError::new(
-                ERR_INVALID_ARGUMENT,
-                format!("failed to index document: {err}"),
-            ));
-        }
-        ingested.push(AdminRepoDocumentIngestItem {
-            path: relative_path.display().to_string(),
-            indexed: true,
-        });
+        let decision = match ingest_result {
+            Ok(decision) => decision,
+            Err(err) => {
+                return app_error_to_response(AppError::new(
+                    ERR_INVALID_ARGUMENT,
+                    format!("failed to index document: {err}"),
+                ))
+            }
+        };
+        ingested.push(AdminRepoDocumentIngestItem::new(
+            relative_path.display().to_string(),
+            decision,
+        ));
     }
     Json(AdminRepoDocumentIngestResponse {
         repo_id: repo.repo_id.clone(),
@@ -665,6 +680,32 @@ fn app_error_to_response(err: AppError) -> Response {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn document_ingest_reports_the_indexers_actual_decision() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let root = dir.path().canonicalize()?;
+        let config = crate::index::IndexConfig::with_overrides(
+            &root,
+            Some(root.join(".docdex-state")),
+            vec![],
+            vec![],
+            true,
+        )?;
+        for (path, indexed, reason) in [
+            ("notes.txt", true, "allowed_extension"),
+            ("catalog.tsv", true, "allowed_extension"),
+            ("scan.pdf", false, "unsupported_extension"),
+        ] {
+            let file = root.join(path);
+            std::fs::write(&file, "fixture")?;
+            let decision = crate::index::decide_file(&file, &root, &config);
+            let item = json!(AdminRepoDocumentIngestItem::new(path.into(), decision));
+            assert_eq!(item["indexed"], indexed);
+            assert_eq!(item["reason"]["code"], reason);
+        }
+        Ok(())
+    }
 
     #[test]
     fn safe_repo_relative_path_rejects_escape_attempts() {

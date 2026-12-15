@@ -65,7 +65,8 @@ GENERATED_RANKING_MODES = ("off", "shadow", "on")
 
 
 @contextmanager
-def serve(binary, repo, generated_ranking="off", *, state_root=None, library_sources=None, mcp_max_results=None):
+def serve(binary, repo, generated_ranking="off", *, state_root=None, library_sources=None,
+          mcp_max_results=None, admin_token=None):
     if generated_ranking not in GENERATED_RANKING_MODES:
         raise ValueError("invalid generated ranking mode")
     root = repo.parent if state_root is None else state_root
@@ -91,6 +92,10 @@ def serve(binary, repo, generated_ranking="off", *, state_root=None, library_sou
                DOCDEX_WORKSPACE_METADATA="0")
     if mcp_max_results is not None:
         env["DOCDEX_MCP_MAX_RESULTS"] = str(mcp_max_results)
+    if admin_token:
+        with config.open("a", encoding="utf-8") as file:
+            file.write("[auth.service_token]\nenabled = true\n")
+        env["DOCDEX_ADMIN_SERVICE_TOKEN"] = admin_token
     args = ["--repo", str(repo), "--state-dir", str(state)]
     start = time.perf_counter()
     subprocess.run([binary, "index", *args], env=env, check=True, timeout=1200 if state_root else 60, capture_output=True)
