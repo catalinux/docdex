@@ -234,7 +234,9 @@ mod tests {
         index.reconcile_all_blocking()?;
         assert_eq!(before, index.generation());
         assert_eq!(index.indexed_stamp("one.rs"), stamp);
-        assert!(index.fetch_document("one.rs")?.is_some());
+        assert!(index
+            .fetch_document_in(&index.reader.searcher(), "one.rs")?
+            .is_some());
         assert!(index.read_symbols("one.rs")?.is_none());
         fs::write(&first, "pub fn restored() {}")?;
         index.verify_batch("", 32)?;

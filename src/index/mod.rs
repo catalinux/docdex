@@ -1827,15 +1827,11 @@ impl Indexer {
                 }
             }
         };
-        let mut snippet_generator =
-            if shadow_verified.is_some() || self.config.repo_encryption().is_enabled() {
-                None
-            } else {
-                SnippetGenerator::create(searcher, tantivy_query.as_ref(), self.body_field).ok()
-            };
-        if let Some(generator) = snippet_generator.as_mut() {
-            generator.set_max_num_chars(MAX_SNIPPET_CHARS);
-        }
+        let snippet_generator = if shadow_verified.is_none() {
+            self.make_snippet_generator(searcher, tantivy_query.as_ref())
+        } else {
+            None
+        };
         if limit == 0 {
             return Ok((Vec::new(), query_meta));
         }
@@ -2025,7 +2021,7 @@ impl Indexer {
                         entry.insert(table::cells(rel_path, &header)?)
                     }
                 };
-                row.attach(hit, &body_text, headers)?;
+                row.attach(hit, &body_text, headers, snippet_generator.as_ref())?;
                 continue;
             }
             let summary = &hit.summary;
@@ -2136,8 +2132,23 @@ impl Indexer {
         Ok((results, query_meta))
     }
 
-    fn fetch_document(&self, doc_id: &str) -> Result<Option<Document>> {
-        self.fetch_document_in(&self.reader.searcher(), doc_id)
+    fn snippet_body_field(&self) -> Option<tantivy::schema::Field> {
+        if self.config.repo_encryption().is_enabled() {
+            self.body_index_field
+        } else {
+            Some(self.body_field)
+        }
+    }
+
+    fn make_snippet_generator(
+        &self,
+        searcher: &tantivy::Searcher,
+        query: &dyn tantivy::query::Query,
+    ) -> Option<SnippetGenerator> {
+        let mut generator =
+            SnippetGenerator::create(searcher, query, self.snippet_body_field()?).ok()?;
+        generator.set_max_num_chars(MAX_SNIPPET_CHARS);
+        Some(generator)
     }
 
     fn fetch_document_in(
@@ -2583,7 +2594,8 @@ impl Indexer {
         fallback_lines: usize,
     ) -> Result<Option<(DocSnapshot, Option<SnippetResult>)>> {
         let (result, generation) = self.observe_generation(|| {
-            let Some(doc) = self.fetch_document(doc_id)? else {
+            let searcher = self.reader.searcher();
+            let Some(doc) = self.fetch_document_in(&searcher, doc_id)? else {
                 return Ok(None);
             };
             let mut snapshot = self.snapshot_from_document(doc_id, &doc)?;
@@ -2596,7 +2608,19 @@ impl Indexer {
             snapshot.content_verification = verification;
             if let Some(row) = table::Row::from_id(doc_id, &snapshot.rel_path) {
                 let body = self.document_body_text(&doc, &snapshot.rel_path)?;
-                return Ok(Some((snapshot, Some(row.snippet(&body)))));
+                let generator = query.and_then(|query| {
+                    let parser =
+                        QueryParser::for_index(&self.index, vec![self.snippet_body_field()?]);
+                    let parsed = parser
+                        .parse_query(query)
+                        .or_else(|_| parser.parse_query(&sanitize_query(query)))
+                        .ok()?;
+                    self.make_snippet_generator(&searcher, parsed.as_ref())
+                });
+                return Ok(Some((
+                    snapshot,
+                    Some(row.snippet(&body, generator.as_ref())),
+                )));
             }
             let snippet = self.snippet_from_document(
                 &doc,

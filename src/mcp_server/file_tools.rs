@@ -279,11 +279,7 @@ impl McpServer {
             }
             .into());
         }
-        let content = if crate::index::table::delimiter(&args.path).is_some() {
-            crate::index::table::for_line_reading(&content)
-        } else {
-            std::borrow::Cow::Borrowed(content.as_str())
-        };
+        let content = crate::index::table::source_for_line_reading(&rel_path, &content);
         let lines: Vec<&str> = content.lines().collect();
         let total_lines = lines.len();
         if total_lines == 0 {

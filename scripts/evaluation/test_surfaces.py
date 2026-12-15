@@ -12,6 +12,36 @@ from daemon import serve
 
 @unittest.skipUnless(os.environ.get("DOCDEX_TEST_BINARY"), "requires a compiled daemon")
 class RetrievalContract(unittest.TestCase):
+    def test_long_table_snippets_include_late_matches_and_keep_record_coordinates(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root).resolve() / "repo"
+            repo.mkdir()
+            (repo / "catalog.tsv").write_text(
+                'id\tnote\n001\t"' + "café initial " * 60 + '\ntailneedle following text"\n',
+                encoding="utf-8",
+            )
+            with serve(Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo, "on") as client:
+                body = dict(queries=["tailneedle"], limit=5)
+                for hits in (
+                    client.request("/search?q=tailneedle", 10)["hits"],
+                    client.tool("docdex_search", {"query": "tailneedle"}, 10)["hits"],
+                    client.request("/v1/search/batch", 10, json.dumps(body).encode())["results"][0]["response"]["hits"],
+                    client.tool("docdex_batch_search", body, 10)["results"][0]["response"]["hits"],
+                ):
+                    hit, = hits
+                    self.assertIn("tailneedle", hit["snippet"])
+                    self.assertLessEqual(len(hit["snippet"]), 420)
+                    self.assertTrue(hit["snippet_truncated"])
+                    self.assertEqual(hit["snippet_origin"], "query")
+                    self.assertEqual((hit["line_start"], hit["line_end"]), (2, 3))
+                    self.assertNotIn("fields", hit["provenance"])
+                route = "/snippet/" + hit["doc_id"]
+                preview = client.request(route, 10)["snippet"]
+                self.assertNotIn("tailneedle", preview["text"])
+                focused = client.request(route + "?q=tailneedle", 10)["snippet"]
+                self.assertEqual(focused["text"], hit["snippet"])
+                self.assertEqual((focused["line_start"], focused["line_end"]), (2, 3))
+
     def test_table_coordinates_match_open_with_leading_blanks_and_legacy_newlines(self):
         with tempfile.TemporaryDirectory() as root:
             repo = Path(root).resolve() / "repo"
@@ -25,7 +55,13 @@ class RetrievalContract(unittest.TestCase):
                         opened = client.tool("docdex_open", {
                             "path": hit["path"], "start_line": line, "end_line": line,
                         }, 10)
-                        self.assertEqual(opened["content"], expected)
+                        direct = client.request("/v1/open?" + urlencode({
+                            "path": hit["path"], "start_line": line, "end_line": line,
+                        }), 10)
+                        for response in (opened, direct):
+                            self.assertEqual(response["content"], expected)
+                            self.assertEqual(response["total_lines"], 4)
+                            self.assertEqual((response["start_line"], response["end_line"]), (line, line))
 
     def test_ingest_reports_exclusions_in_a_mixed_batch(self):
         with tempfile.TemporaryDirectory() as root:

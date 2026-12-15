@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 pub(super) const ROW_KIND: &str = "table_row";
 
-pub(crate) fn delimiter(path: &str) -> Option<u8> {
+pub(super) fn delimiter(path: &str) -> Option<u8> {
     match Path::new(path).extension()?.to_str()? {
         ext if ext.eq_ignore_ascii_case("csv") => Some(b','),
         ext if ext.eq_ignore_ascii_case("tsv") => Some(b'\t'),
@@ -15,12 +15,20 @@ pub(crate) fn delimiter(path: &str) -> Option<u8> {
 
 // CSV accepts bare CR as a line break, while str::lines only accepts LF and CRLF.
 // Normalize only for line-based consumers. Data records retain their original bytes.
-pub(crate) fn for_line_reading(text: &str) -> Cow<'_, str> {
+fn for_line_reading(text: &str) -> Cow<'_, str> {
     if text
         .match_indices('\r')
         .any(|(i, _)| text.as_bytes().get(i + 1) != Some(&b'\n'))
     {
         Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+pub(crate) fn source_for_line_reading<'a>(path: &Path, text: &'a str) -> Cow<'a, str> {
+    if path.to_str().and_then(delimiter).is_some() {
+        for_line_reading(text)
     } else {
         Cow::Borrowed(text)
     }
@@ -114,22 +122,63 @@ impl Row {
         })
     }
 
-    pub(super) fn snippet(&self, body: &str) -> SnippetResult {
-        let text: String = body.chars().take(MAX_SNIPPET_CHARS).collect();
+    pub(super) fn snippet(
+        &self,
+        body: &str,
+        generator: Option<&SnippetGenerator>,
+    ) -> SnippetResult {
+        let is_long = body.chars().nth(MAX_SNIPPET_CHARS).is_some();
+        let hit_start = if is_long {
+            generator.and_then(|generator| {
+                let snippet = generator.snippet(body);
+                let first = snippet.highlighted().first()?;
+                let last = snippet.highlighted().last()?;
+                let start = body.find(snippet.fragment())? + first.start;
+                let width = snippet.fragment()[first.start..last.end].chars().count();
+                let context = MAX_SNIPPET_CHARS.saturating_sub(width) / 2;
+                Some(
+                    body[..start]
+                        .char_indices()
+                        .rev()
+                        .take(context)
+                        .last()
+                        .map_or(start, |(offset, _)| offset),
+                )
+            })
+        } else {
+            None
+        };
+        let text: String = body[hit_start.unwrap_or(0)..]
+            .chars()
+            .take(MAX_SNIPPET_CHARS)
+            .collect();
         SnippetResult {
-            truncated: text.len() < body.len(),
+            truncated: is_long,
             text,
             html: None,
-            origin: SnippetOrigin::Query,
+            origin: if hit_start.is_some() || (!is_long && generator.is_some()) {
+                SnippetOrigin::Query
+            } else {
+                SnippetOrigin::Preview
+            },
             line_start: Some(self.start),
             line_end: Some(self.end),
         }
     }
 
-    pub(super) fn attach(&self, hit: &mut Hit, body: &str, headers: &[String]) -> Result<()> {
-        let snippet = self.snippet(body);
+    pub(super) fn attach(
+        &self,
+        hit: &mut Hit,
+        body: &str,
+        headers: &[String],
+        generator: Option<&SnippetGenerator>,
+    ) -> Result<()> {
+        let snippet = self.snippet(body, generator);
         hit.snippet = snippet.text;
-        hit.snippet_origin = Some(SearchSnippetOrigin::Query);
+        hit.snippet_origin = Some(match snippet.origin {
+            SnippetOrigin::Query => SearchSnippetOrigin::Query,
+            SnippetOrigin::Preview => SearchSnippetOrigin::Preview,
+        });
         hit.snippet_truncated = Some(snippet.truncated);
         hit.line_start = snippet.line_start;
         hit.line_end = snippet.line_end;

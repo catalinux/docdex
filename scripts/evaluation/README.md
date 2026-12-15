@@ -12,6 +12,18 @@ python -B scripts/evaluation/run.py target/release/docdexd --out target/evaluati
 
 On Windows use target/release/docdexd.exe or the path to the exact CI binary. Pick a fresh output directory for each run. The runner opens runs.jsonl exclusively. Defaults are three repetitions, seed 42, budget 2000 estimated input tokens and ten seconds per request. A one-repeat smoke run is part of the Linux and Windows fork workflow. The semantic test runner for Rust or Node does not drive this Python harness.
 
+## CSV and TSV benchmark
+
+```sh
+python -B scripts/evaluation/benchmark_tables.py target/release/docdexd --rows 10000 100000
+```
+
+Each trial splits the records across one CSV and one TSV file in a temporary
+repository and builds a fresh index. The JSON result includes index time, state
+size, and median and p95 request latency after warmup. Unique-key and common-term
+queries are measured separately over localhost HTTP and MCP. Each request also
+checks the expected number of hits and row provenance.
+
 ## What is compared
 
 The simulator sees a prompt and a literal edit instruction. In the default hint mode, all search routes get the same explicit retrieval hint. In natural mode they all get the same task description, with no separate hint. A1 performs literal substring matching even for complete sentences. Compare arms within each mode. A difference between modes also reflects query construction.

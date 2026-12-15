@@ -142,8 +142,10 @@ can return this subset of a hit:
 
 Record numbers start at 1 after the header. Physical lines are one-based and
 inclusive. Use the opaque `doc_id` with `/snippet` for the indexed record, or
-`path` and the line range with MCP `docdex_open` for the source. Positions can
-change after edits. Use explicit `AND` to require both terms in a single record,
+`path` and the line range with HTTP `/v1/open` or MCP `docdex_open` for the source.
+For long rows, search and `/snippet?q=...` use a bounded excerpt around the
+matched text when available. The line range still identifies the whole record.
+Positions can change after edits. Use explicit `AND` to require both terms in a single record,
 for example `007 AND 1895`. Matches on the header itself use the file's own
 document ID. File listings count each table once.
 

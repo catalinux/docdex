@@ -197,7 +197,8 @@ async fn open_response(state: AppState, headers: HeaderMap, payload: OpenRequest
         );
     }
 
-    let lines: Vec<&str> = content.lines().collect();
+    let normalized_content = crate::index::table::source_for_line_reading(&rel_path, &content);
+    let lines: Vec<&str> = normalized_content.lines().collect();
     let total_lines = lines.len();
     if total_lines == 0 {
         return Json(OpenResponse {
