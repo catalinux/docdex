@@ -1689,6 +1689,8 @@ pub(crate) fn current_parser_versions() -> serde_json::Value {
         "tree_sitter": TREE_SITTER_VERSION,
         "tree_sitter_css": "0.23.2",
         "css_symbol_extractor": "1",
+        "tree_sitter_scss_modern": "0.4.0-abi14",
+        "scss_ast_extractor": "1",
         "tree_sitter_html": "0.23.2",
         "vue_script_extractor": vue::VERSION,
         "scss_class_selector_extractor": "1",
@@ -1981,6 +1983,7 @@ pub fn extract_ast_nodes_best_effort(
     collect_ast_nodes(
         &mut nodes,
         content,
+        language,
         tree.root_node(),
         None,
         None,
@@ -2133,6 +2136,10 @@ pub(crate) fn tree_sitter_language(language: SourceLanguage, rel_path: &str) -> 
         SourceLanguage::Css => {
             Some(unsafe { Language::from_raw(tree_sitter_css::LANGUAGE.into_raw()().cast()) })
         }
+        // This vendored grammar is regenerated for ABI 14; CSS uses its own grammar.
+        SourceLanguage::Scss => Some(unsafe {
+            Language::from_raw(tree_sitter_scss_modern::LANGUAGE.into_raw()().cast())
+        }),
         SourceLanguage::Rust => Some(ts_rust::language()),
         SourceLanguage::Python => Some(ts_python::language()),
         SourceLanguage::JavaScript => {
@@ -2157,7 +2164,7 @@ pub(crate) fn tree_sitter_language(language: SourceLanguage, rel_path: &str) -> 
         SourceLanguage::Ruby => Some(ts_ruby::language()),
         SourceLanguage::Lua => Some(ts_lua::language()),
         SourceLanguage::Dart => Some(ts_dart::language()),
-        SourceLanguage::Markdown | SourceLanguage::Vue | SourceLanguage::Scss => None,
+        SourceLanguage::Markdown | SourceLanguage::Vue => None,
     }
 }
 
@@ -2716,6 +2723,7 @@ fn is_identifier_kind(kind: &str) -> bool {
 fn collect_ast_nodes<'a>(
     nodes: &mut Vec<AstNode>,
     content: &str,
+    language: SourceLanguage,
     node: Node<'a>,
     parent_id: Option<u32>,
     field_name: Option<String>,
@@ -2723,7 +2731,6 @@ fn collect_ast_nodes<'a>(
     total_nodes: &mut usize,
     truncated: &mut bool,
 ) {
-    let css_tree = node.kind() == "stylesheet";
     struct AstStackItem<'a> {
         node: Node<'a>,
         parent_id: Option<u32>,
@@ -2746,10 +2753,10 @@ fn collect_ast_nodes<'a>(
         *total_nodes = (*total_nodes).saturating_add(1);
         if nodes.len() < AST_NODE_STORE_LIMIT {
             let (start_line, start_col, end_line, end_col) = node_range(node);
-            let name = if css_tree {
-                css::node_name(content, node)
-            } else {
-                node_name_value(content, node)
+            let name = match language {
+                SourceLanguage::Css => css::node_name(content, node),
+                SourceLanguage::Scss => scss::node_name(content, node),
+                _ => node_name_value(content, node),
             };
             nodes.push(AstNode {
                 id,

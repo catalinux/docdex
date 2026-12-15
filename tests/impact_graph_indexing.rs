@@ -577,12 +577,13 @@ async fn scss_is_searchable_and_connects_stylesheet_imports() -> anyhow::Result<
         .iter()
         .any(|hit| hit.rel_path == "styles/main.scss"));
     let ast = indexer
-        .read_ast("styles/main.scss", 10)?
+        .read_ast("styles/main.scss", 1000)?
         .expect("stored SCSS outcome");
     assert_eq!(ast.language.as_deref(), Some("scss"));
     let outcome = ast.outcome.expect("SCSS extraction outcome");
-    assert!(matches!(outcome.status, SymbolOutcomeStatus::Skipped));
-    assert_eq!(outcome.reason.as_deref(), Some("text_only"));
+    assert!(matches!(outcome.status, SymbolOutcomeStatus::Ok));
+    assert!(outcome.reason.is_none());
+    assert!(ast.nodes.iter().any(|node| node.kind == "rule_set"));
 
     let edges = ImpactGraphStore::new(indexer.state_dir()).read_edges()?;
     let edges: BTreeSet<_> = edges

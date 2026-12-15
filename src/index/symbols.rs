@@ -170,10 +170,7 @@ impl Indexer {
             }
         };
 
-        if matches!(
-            language,
-            doc_symbols::SourceLanguage::Markdown | doc_symbols::SourceLanguage::Scss
-        ) {
+        if language == doc_symbols::SourceLanguage::Markdown {
             let ast_payload = doc_symbols::build_ast_payload(
                 store.repo_id(),
                 &ingest.rel_path,
@@ -183,14 +180,7 @@ impl Indexer {
                 false,
                 SymbolOutcome {
                     status: SymbolOutcomeStatus::Skipped,
-                    reason: Some(
-                        if language == doc_symbols::SourceLanguage::Scss {
-                            "text_only"
-                        } else {
-                            "unsupported_language"
-                        }
-                        .to_string(),
-                    ),
+                    reason: Some("unsupported_language".to_string()),
                     error_summary: None,
                 },
             );
