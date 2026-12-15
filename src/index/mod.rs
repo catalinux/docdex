@@ -1,4 +1,6 @@
 mod content;
+mod documents;
+pub use documents::DocumentLinks;
 mod generated;
 mod generation;
 pub(crate) mod intent;
@@ -453,6 +455,8 @@ pub struct HitProvenance {
     /// Positional fallback for duplicate, empty, or mismatched headers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub values: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_links: Option<DocumentLinks>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -547,6 +551,7 @@ impl Hit {
             p.headers = None;
             p.fields = None;
             p.values = None;
+            p.document_links = None;
         }
     }
 }
@@ -694,6 +699,7 @@ pub(crate) fn build_hit_provenance(
         headers: None,
         fields: None,
         values: None,
+        document_links: None,
     }
 }
 
@@ -1400,7 +1406,9 @@ impl Indexer {
             let ingest = self.add_document(&mut writer, path, fs::read_to_string(path))?;
             stamp.bind(&ingest, self.config.repo_encryption().is_enabled());
             stamps.insert(ingest.rel_path.clone(), stamp);
-            self.maybe_update_symbols(&ingest);
+            if !ingest.lfs_pointer {
+                self.maybe_update_symbols(&ingest);
+            }
             if let Some(job) = self.reindex_job.lock().as_mut() {
                 if job.status == "running" {
                     job.processed_files = stamps.len() as u64;
@@ -1604,7 +1612,11 @@ impl Indexer {
         writer.delete_term(term);
         let ingest = self.add_document(&mut writer, path, Ok(content))?;
         stamp.bind(&ingest, self.config.repo_encryption().is_enabled());
-        self.maybe_update_symbols(&ingest);
+        if ingest.lfs_pointer {
+            self.delete_symbols_record(&rel);
+        } else {
+            self.maybe_update_symbols(&ingest);
+        }
         writer.commit()?;
         self.reader.reload()?;
         if self.symbols_store.is_some() {
@@ -2025,6 +2037,17 @@ impl Indexer {
         query_meta.omit("stale_content", count - results.len());
         // Retain only addresses across ranking, not the expanded candidate bodies.
         let mut table_headers = HashMap::new();
+        let mut document_lookup = if results.is_empty() {
+            None
+        } else {
+            match documents::Lookup::load(self) {
+                Ok(lookup) => lookup,
+                Err(error) => {
+                    warn!(target: "docdexd", %error, "document relationship manifest unavailable");
+                    None
+                }
+            }
+        };
         for hit in &mut results {
             let address = addresses[&hit.doc_id];
             let retrieved = searcher.doc(address)?;
@@ -2042,6 +2065,9 @@ impl Indexer {
                     }
                 };
                 row.attach(hit, &body_text, headers, snippet_generator.as_ref())?;
+                if let Some(lookup) = &mut document_lookup {
+                    lookup.attach(hit, Some((headers, &body_text)));
+                }
                 if is_conjunction && Some(address) != injected_path_match {
                     if let Some(explanation) = &mut hit.retrieval_explanation {
                         explanation.signals.push(CONJUNCTIVE_TABLE_MATCH.into());
@@ -2151,6 +2177,9 @@ impl Indexer {
                 explanation.summary =
                     format!("Ranked by lexical query relevance ({snippet_signal}).");
                 explanation.signals.insert(1, snippet_signal.to_string());
+            }
+            if let Some(lookup) = &mut document_lookup {
+                lookup.attach(hit, None);
             }
         }
         annotate_hits(&mut results);
@@ -2727,13 +2756,14 @@ impl Indexer {
             Ok(content) => (content, None),
             Err(err) => (String::new(), Some(err.to_string())),
         };
+        let lfs_pointer = documents::is_lfs_pointer(&content);
         let content_for_symbols = if !self.config.repo_encryption().is_enabled() {
             content.clone()
         } else {
             String::new()
         };
         let (impact_edges, impact_diagnostics) =
-            if self.symbols_store.is_some() && read_error.is_none() {
+            if self.symbols_store.is_some() && read_error.is_none() && !lfs_pointer {
                 let result = extract_import_edges(
                     &self.repo_root,
                     self.config.state_dir(),
@@ -2744,7 +2774,10 @@ impl Indexer {
             } else {
                 (Vec::new(), None)
             };
-        if let Some(delimiter) = table::delimiter(&rel) {
+        if lfs_pointer {
+            // Preserve a path entry and the original source stamp for hydration.
+            self.write_text_document(writer, &rel, &rel, "")?;
+        } else if let Some(delimiter) = table::delimiter(&rel) {
             table::for_each_record(&content, delimiter, |row, body| {
                 let id = row.map(|r| r.id(&rel));
                 self.write_text_document(writer, &rel, id.as_deref().unwrap_or(&rel), body)
@@ -2756,6 +2789,7 @@ impl Indexer {
             rel_path: rel_for_return,
             content: content_for_symbols,
             read_error,
+            lfs_pointer,
             impact_edges,
             impact_diagnostics,
         })
@@ -3053,6 +3087,7 @@ struct DocumentIngest {
     rel_path: String,
     content: String,
     read_error: Option<String>,
+    lfs_pointer: bool,
     impact_edges: Vec<ImpactGraphEdge>,
     impact_diagnostics: Option<crate::impact::ImpactDiagnostics>,
 }
@@ -3282,8 +3317,28 @@ pub(crate) fn decide_file(path: &Path, repo_root: &Path, config: &IndexConfig) -
 // Only lexical rules belong here. Search and ingestion share these exclusions,
 // but binary sniffing and source inspection belong to ingestion alone.
 fn file_path_policy(path: &Path, relative: &Path, config: &IndexConfig) -> FileDecision {
+    if let Some(reason) = file_location_exclusion(path, relative, config) {
+        return FileDecision::exclude(reason);
+    }
+
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return FileDecision::exclude(FileDecisionReason::MissingExtension);
+    };
+    let extension = format!(".{}", ext.to_lowercase());
+    if !DEFAULT_EXTENSIONS.contains(&extension.as_str()) {
+        return FileDecision::exclude(FileDecisionReason::UnsupportedExtension { extension });
+    }
+
+    FileDecision::include(FileDecisionReason::AllowedExtension { extension })
+}
+
+fn file_location_exclusion(
+    path: &Path,
+    relative: &Path,
+    config: &IndexConfig,
+) -> Option<FileDecisionReason> {
     if path.starts_with(config.state_dir()) {
-        return FileDecision::exclude(FileDecisionReason::StateDir);
+        return Some(FileDecisionReason::StateDir);
     }
     let normalized = relative
         .to_string_lossy()
@@ -3294,7 +3349,7 @@ fn file_path_policy(path: &Path, relative: &Path, config: &IndexConfig) -> FileD
 
     if let Some(matcher) = config.ignore_matcher() {
         if matcher.is_ignored(path, false) {
-            return FileDecision::exclude(FileDecisionReason::IgnoredByPattern);
+            return Some(FileDecisionReason::IgnoredByPattern);
         }
     }
 
@@ -3317,7 +3372,7 @@ fn file_path_policy(path: &Path, relative: &Path, config: &IndexConfig) -> FileD
         };
     }
     if let Some(prefix) = best_prefix {
-        return FileDecision::exclude(FileDecisionReason::ExcludedPrefix {
+        return Some(FileDecisionReason::ExcludedPrefix {
             prefix: prefix.clone(),
         });
     }
@@ -3330,22 +3385,12 @@ fn file_path_policy(path: &Path, relative: &Path, config: &IndexConfig) -> FileD
                 .iter()
                 .any(|excluded| excluded == &name_lower)
             {
-                return FileDecision::exclude(FileDecisionReason::ExcludedDirName {
-                    name: name_lower,
-                });
+                return Some(FileDecisionReason::ExcludedDirName { name: name_lower });
             }
         }
     }
 
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-        return FileDecision::exclude(FileDecisionReason::MissingExtension);
-    };
-    let extension = format!(".{}", ext.to_lowercase());
-    if !DEFAULT_EXTENSIONS.contains(&extension.as_str()) {
-        return FileDecision::exclude(FileDecisionReason::UnsupportedExtension { extension });
-    }
-
-    FileDecision::include(FileDecisionReason::AllowedExtension { extension })
+    None
 }
 
 pub(crate) fn should_index(path: &Path, repo_root: &Path, config: &IndexConfig) -> bool {

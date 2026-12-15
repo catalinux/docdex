@@ -160,6 +160,82 @@ includes the indexer's `decision` and `reason`. An unsupported extension yields
 `indexed: false`, `decision: "exclude"` and `reason.code: "unsupported_extension"`.
 The batch count includes excluded items. Ingestion errors still fail the request.
 
+### Repository document relationships
+
+Create `.docdex/documents.toml` in a repository to connect indexed notes and
+CSV/TSV records to local originals. Here is a manifest for a synthetic archive.
+
+```toml
+version = 1
+
+[[documents]]
+reference = "VL-FD-00021-149-018"
+year = 1895
+
+[[documents.assets]]
+path = "1895/record_IDX.txt"
+role = "index_text"
+stage = "raw_index"
+pages = [{ path = "1895/scan.pdf", number = 7, label = "7r" }]
+
+[[documents.assets]]
+path = "1895/scan.pdf"
+role = "scan"
+
+[[documents.assets]]
+path = "1895/research.md"
+role = "research_note"
+stage = "evaluated_evidence"
+
+[[documents]]
+reference = "VL-FD-00021-149-018"
+year = 1912
+assets = [{ path = "1912/scan.pdf", role = "scan" }]
+
+[[tables]]
+path = "catalog.tsv"
+reference_column = "cota"
+year_column = "an"
+role = "catalog"
+stage = "raw_index"
+page = { column = "pagina", target_role = "scan" }
+```
+
+Docdex groups assets by the exact `reference` and numeric `year`. Roles are
+labels chosen by the repository. The optional `stage` labels declared evidence
+as `raw_index`, `extracted_text`, `evaluated_evidence`, or `accepted_fact`.
+Docdex uses the declared label and makes no judgment about the evidence.
+
+Asset paths are repository-relative. A page reference points to an asset of
+the same document, with a one-based physical page number and optional printed
+label. A table binding uses the named columns to resolve each record. Its
+optional `page` binding applies when the record has a positive page number
+and the matched document has exactly one asset with the target role. An
+absent or ambiguous column leaves that reference unresolved.
+
+HTTP and MCP lexical search, including batch search, return associations in
+`hits[].provenance.document_links.matches`. Each match gives the identity, the
+source role and stage, the source page references, and the related assets.
+This enriches existing search hits. Open the relative asset path in your
+local viewer to inspect the cited page. Asset visibility follows repository
+path exclusions and ignore rules. Paths resolving outside the repository are
+excluded. Responses cap each hit at eight matches, each match at 64 assets,
+and each page list at 64 entries. The associated `*_truncated` flags indicate
+additional entries. The catalog is read when searching, so metadata edits
+and LFS hydration are visible without rebuilding the catalog.
+
+Availability distinguishes `available`, `missing`, `unavailable`,
+`lfs_pointer`, and `invalid_lfs_pointer`. A valid Git LFS pointer includes
+its declared SHA-256 `oid` and original `size_bytes`. Docdex reads pointer
+metadata locally without downloading the blob. An otherwise indexable LFS
+placeholder can have a path entry, with its pointer text excluded from search.
+`available` means the file is present locally. Reindex an older index to
+remove pointer text that was indexed before this support was introduced.
+
+The manifest is optional and limited to 2 MiB. Invalid manifests leave lexical
+search available and generate a local daemon warning. Relationships are omitted
+from encrypted snapshot searches and when the response suppresses snippets.
+
 ### Selection and freshness
 
 When `selection_reasons` is enabled, HTTP and MCP expose optional fields on search hits.

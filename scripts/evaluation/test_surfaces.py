@@ -12,6 +12,118 @@ from daemon import serve
 
 @unittest.skipUnless(os.environ.get("DOCDEX_TEST_BINARY"), "requires a compiled daemon")
 class RetrievalContract(unittest.TestCase):
+    def test_archive_metadata_links_years_pages_and_local_lfs_assets(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root).resolve() / "repo"
+            for directory in (".docdex", "1895", "1912"):
+                (repo / directory).mkdir(parents=True, exist_ok=True)
+            reference = "VL-FD-00021-149-018"
+            oid = "ab" * 32
+            pointer = (
+                "version https://git-lfs.github.com/spec/v1\n"
+                f"oid sha256:{oid}\nsize 1250\n"
+            )
+            (repo / "catalog.tsv").write_text(
+                "cota\tan\tpagina\tnote\n"
+                f"{reference}\t1895\t7\tcatalogneedle {'detail ' * 100}\n"
+                f"{reference}\t1912\t2\tcatalogneedle second\n",
+                encoding="utf-8",
+            )
+            (repo / "1895" / "scan.pdf").write_text(pointer, encoding="utf-8")
+            (repo / "1895" / "transcript.txt").write_text(pointer, encoding="utf-8")
+            (repo / "1895" / "record_IDX.txt").write_text("archiveidxneedle\n", encoding="utf-8")
+            (repo / "1895" / "research.md").write_text("research evidence\n", encoding="utf-8")
+            (repo / "1895" / "private.pdf").write_bytes(b"private original")
+            (repo / "1912" / "scan.pdf").write_bytes(b"%PDF-1.7\nsynthetic original")
+            (repo / ".docdexignore").write_text("1895/private.pdf\n", encoding="utf-8")
+            manifest = repo / ".docdex" / "documents.toml"
+            configuration = f'''
+version = 1
+
+[[tables]]
+path = "catalog.tsv"
+reference_column = "cota"
+year_column = "an"
+role = "catalog"
+stage = "raw_index"
+page = {{ column = "pagina", target_role = "scan" }}
+
+[[documents]]
+reference = "{reference}"
+year = 1895
+assets = [
+  {{ path = "1895/record_IDX.txt", role = "index_text", stage = "raw_index", pages = [{{ path = "1895/scan.pdf", number = 7, label = "7r" }}] }},
+  {{ path = "1895/scan.pdf", role = "scan" }},
+  {{ path = "1895/transcript.txt", role = "transcription", stage = "extracted_text" }},
+  {{ path = "1895/page-007.jpg", role = "page_image" }},
+  {{ path = "1895/research.md", role = "research_note", stage = "evaluated_evidence" }},
+  {{ path = "1895/private.pdf", role = "scan_private" }},
+]
+
+[[documents]]
+reference = "{reference}"
+year = 1912
+assets = [{{ path = "1912/scan.pdf", role = "scan" }}]
+'''
+            manifest.write_text(configuration, encoding="utf-8")
+
+            def attachment(hit):
+                result, = hit["provenance"]["document_links"]["matches"]
+                return result
+
+            with serve(Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo, "on") as client:
+                body = dict(queries=["catalogneedle"], limit=10)
+                for hits in (
+                    client.request("/search?q=catalogneedle", 10)["hits"],
+                    client.tool("docdex_search", {"query": "catalogneedle", "compact": True}, 10)["hits"],
+                    client.request("/v1/search/batch", 10, json.dumps(body).encode())["results"][0]["response"]["hits"],
+                    client.tool("docdex_batch_search", body, 10)["results"][0]["response"]["hits"],
+                ):
+                    self.assertEqual(len(hits), 2)
+                    by_year = {attachment(hit)["year"]: attachment(hit) for hit in hits}
+                    self.assertEqual(set(by_year), {1895, 1912})
+                    for year, number in [(1895, 7), (1912, 2)]:
+                        matched = by_year[year]
+                        self.assertEqual(matched["reference"], reference)
+                        self.assertEqual(matched["source_role"], "catalog")
+                        self.assertEqual(matched["source_stage"], "raw_index")
+                        self.assertEqual(matched["source_pages"], [{"path": f"{year}/scan.pdf", "number": number}])
+                        self.assertTrue(all(asset["path"].startswith(f"{year}/") for asset in matched["assets"]))
+                    assets = {asset["path"]: asset for asset in by_year[1895]["assets"]}
+                    self.assertNotIn("1895/private.pdf", assets)
+                    self.assertEqual(assets["1895/scan.pdf"]["availability"],
+                                     {"status": "lfs_pointer", "oid": f"sha256:{oid}", "size_bytes": 1250})
+                    self.assertEqual(assets["1895/page-007.jpg"]["availability"], {"status": "missing"})
+                    self.assertEqual(assets["1895/research.md"]["stage"], "evaluated_evidence")
+                    self.assertEqual(by_year[1912]["assets"][0]["availability"], {"status": "available"})
+                    first, = (hit for hit in hits if attachment(hit)["year"] == 1895)
+                    self.assertTrue(first["snippet_truncated"])
+
+                route = "/search?q=archiveidxneedle"
+                summary = attachment(client.request(route, 10)["hits"][0])
+                self.assertEqual(summary["source_role"], "index_text")
+                self.assertEqual(summary["source_pages"], [{"path": "1895/scan.pdf", "number": 7, "label": "7r"}])
+                safe = client.request(route + "&snippets=false", 10)["hits"][0]
+                self.assertNotIn("document_links", safe["provenance"])
+                self.assertEqual(client.request("/search?q=sha256", 10)["hits"], [])
+
+                (repo / "1895" / "scan.pdf").write_bytes(b"%PDF-1.7\nhydrated local file")
+                assets = attachment(client.request(route, 10)["hits"][0])["assets"]
+                scan, = (asset for asset in assets if asset["role"] == "scan")
+                self.assertEqual(scan["availability"], {"status": "available"})
+                (repo / "1895" / "transcript.txt").write_text("hydratedarchivecontent", encoding="utf-8")
+                client.tool("docdex_index", {"paths": ["1895/transcript.txt"]}, 30)
+                hit, = client.request("/search?q=hydratedarchivecontent", 10)["hits"]
+                self.assertEqual(attachment(hit)["source_stage"], "extracted_text")
+                (repo / "1895" / "transcript.txt").write_text(pointer, encoding="utf-8")
+                client.tool("docdex_index", {"paths": ["1895/transcript.txt"]}, 30)
+                self.assertEqual(client.request("/search?q=hydratedarchivecontent", 10)["hits"], [])
+
+                # Invalid document metadata must not break lexical search.
+                manifest.write_text(configuration.replace('"1895/scan.pdf"', '"../outside.pdf"'), encoding="utf-8")
+                hit, = client.request(route, 10)["hits"]
+                self.assertNotIn("document_links", hit["provenance"])
+
     def test_table_and_search_keeps_full_row_matches_on_all_surfaces(self):
         terms = ("needlealpha", "needlebravo", "needlecharlie")
         query = " AND ".join(terms)
