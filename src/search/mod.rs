@@ -3214,7 +3214,9 @@ fn normalize_rel_path_input(raw: &str, repo_root: &FsPath) -> Option<String> {
 
 fn is_explicit_path_query(rel_path: &str) -> bool {
     let lowered = rel_path.to_ascii_lowercase();
-    lowered.ends_with(".yaml") || lowered.ends_with(".yml") || lowered.ends_with(".json")
+    [".yaml", ".yml", ".json", ".txt", ".md", ".markdown"]
+        .iter()
+        .any(|extension| lowered.ends_with(extension))
 }
 
 fn hit_from_snapshot(snapshot: DocSnapshot, snippet: Option<SnippetResult>) -> Hit {
@@ -3780,9 +3782,10 @@ async fn search_handler(
     }
 
     let skip_local_search = params.skip_local_search.unwrap_or(false);
+    let force_web = params.force_web.unwrap_or(false);
     if state.repo_encryption.is_enabled()
         && !state.repo_encryption.web_discovery_enabled
-        && (params.force_web.unwrap_or(false) || skip_local_search)
+        && (force_web || skip_local_search)
     {
         return json_error(
             status_for_app_error(crate::error::ERR_REPO_ENCRYPTION_UNSUPPORTED),
@@ -3860,7 +3863,33 @@ async fn search_handler(
         }
     }
 
-    if !skip_local_search && !state.repo_encryption.is_enabled() {
+    let diff_paths = params
+        .diff_path
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect();
+    let diff_request = match diff::resolve_diff_request(
+        params.diff_mode,
+        params.diff_base.clone(),
+        params.diff_head.clone(),
+        diff_paths,
+    ) {
+        Ok(value) => value,
+        Err(err) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                ERR_INVALID_ARGUMENT,
+                err.to_string(),
+            )
+            .into_response();
+        }
+    };
+
+    if !skip_local_search
+        && !force_web
+        && diff_request.is_none()
+        && !state.repo_encryption.is_enabled()
+    {
         match path_hit_for_query(&repo.indexer, query, DEFAULT_SNIPPET_WINDOW) {
             Ok(Some((hit, generation))) => {
                 let mut hits = vec![hit];
@@ -3983,28 +4012,6 @@ async fn search_handler(
     } else {
         None
     };
-    let diff_paths = params
-        .diff_path
-        .iter()
-        .map(|path| std::path::PathBuf::from(path))
-        .collect::<Vec<_>>();
-    let diff_request = match diff::resolve_diff_request(
-        params.diff_mode,
-        params.diff_base.clone(),
-        params.diff_head.clone(),
-        diff_paths,
-    ) {
-        Ok(value) => value,
-        Err(err) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                ERR_INVALID_ARGUMENT,
-                err.to_string(),
-            )
-            .into_response();
-        }
-    };
-
     let header_dag_session_id = header_dag_session_id(&headers);
     let request_id_value = request_id.0;
     let request_id_str = request_id_value.as_str();
@@ -4027,7 +4034,6 @@ async fn search_handler(
         memory_budget_from_max_answer_tokens(state.max_answer_tokens),
         ProfileBudget::default(),
     );
-    let force_web = params.force_web.unwrap_or(false);
     let disable_web_cache = params.no_cache.unwrap_or(false);
     let llm_filter_local_results = params.llm_filter_local_results.unwrap_or(false);
     let async_web = params.async_web.unwrap_or(true);

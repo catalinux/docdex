@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 const MANIFEST_PATH: &str = ".docdex/documents.toml";
 const MAX_MANIFEST_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_POINTER_BYTES: u64 = 1024;
-const POINTER_VERSION: &str = "version https://git-lfs.github.com/spec/v1";
+const POINTER_VERSION: &str = "https://git-lfs.github.com/spec/v1";
 const POINTER_VERSIONS: &[&str] = &[
     POINTER_VERSION,
-    "version https://hawser.github.com/spec/v1",
-    "version http://git-media.io/v/2",
+    "https://hawser.github.com/spec/v1",
+    "http://git-media.io/v/2",
 ];
 const MAX_LINKS: usize = 8;
 const MAX_ASSETS: usize = 64;
@@ -274,15 +274,22 @@ fn table_value<'a>(headers: &[String], values: &'a [String], name: &str) -> Opti
     values.get(position).map(|value| value.trim())
 }
 
-fn has_pointer_header(bytes: &[u8]) -> bool {
+fn has_pointer_marker(bytes: &[u8]) -> bool {
     let header = bytes
         .split(|byte| *byte == b'\n')
         .next()
         .unwrap_or_default();
-    let header = header.strip_suffix(b"\r").unwrap_or(header);
-    POINTER_VERSIONS
-        .iter()
-        .any(|version| header == version.as_bytes())
+    let mut fields = header
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|field| !field.is_empty());
+    // Keep recognizable placeholders in the invalid-pointer path even when
+    // their version line fails the strict parser.
+    fields.next() == Some(b"version")
+        && fields.next().is_some_and(|url| {
+            POINTER_VERSIONS
+                .iter()
+                .any(|version| url.starts_with(version.as_bytes()))
+        })
 }
 
 fn pointer_oid(value: &str) -> Option<&str> {
@@ -295,10 +302,14 @@ fn pointer_oid(value: &str) -> Option<&str> {
 }
 
 fn parse_pointer(body: &str) -> Option<LfsPointer> {
-    if body.len() as u64 >= MAX_POINTER_BYTES || !has_pointer_header(body.as_bytes()) {
+    if body.len() as u64 >= MAX_POINTER_BYTES {
         return None;
     }
-    let mut lines = body.lines().skip(1);
+    let mut lines = body.lines();
+    let version = lines.next()?.strip_prefix("version ")?;
+    if !POINTER_VERSIONS.contains(&version) {
+        return None;
+    }
     let mut extension_priorities = HashSet::new();
     let oid_line = loop {
         let line = lines.next()?;
@@ -571,7 +582,7 @@ fn asset_availability(indexer: &Indexer, path: &str) -> Option<Availability> {
     {
         return Some(Availability::Unavailable);
     }
-    if bytes.len() as u64 >= MAX_POINTER_BYTES || !has_pointer_header(&bytes) {
+    if bytes.len() as u64 >= MAX_POINTER_BYTES || !has_pointer_marker(&bytes) {
         return Some(Availability::Available);
     }
     Some(
@@ -631,7 +642,7 @@ assets = [
     #[test]
     fn detects_standard_lfs_pointers_without_reading_large_blobs() {
         let oid = "ab".repeat(32);
-        let pointer = format!("{POINTER_VERSION}\noid sha256:{oid}\nsize 1250\n");
+        let pointer = format!("version {POINTER_VERSION}\noid sha256:{oid}\nsize 1250\n");
         let expected = LfsPointer {
             oid: format!("sha256:{oid}"),
             size_bytes: 1250,
@@ -655,9 +666,10 @@ assets = [
             oid: format!("sha256:{oid}"),
             size_bytes: 1250,
         };
-        for header in POINTER_VERSIONS {
-            let pointer =
-                format!("{header}\next-0-example sha256:{oid}\noid sha256:{oid}\nsize 1250\n");
+        for version in POINTER_VERSIONS {
+            let pointer = format!(
+                "version {version}\next-0-example sha256:{oid}\noid sha256:{oid}\nsize 1250\n"
+            );
             assert_eq!(parse_pointer(&pointer), Some(expected.clone()));
             assert!(!is_lfs_pointer(&pointer.replace(
                 &format!("ext-0-example sha256:{oid}"),
@@ -668,6 +680,24 @@ assets = [
                 &format!("ext-0-duplicate sha256:{oid}\next-0-example")
             )));
         }
+    }
+
+    #[test]
+    fn recognizes_damaged_pointer_headers_for_availability_only() {
+        let oid = "ab".repeat(32);
+        for version in POINTER_VERSIONS {
+            for header in [
+                format!("version {version} "),
+                format!(" version\t{version}"),
+                format!("version {version}!"),
+            ] {
+                let pointer = format!("{header}\noid sha256:{oid}\nsize 1250\n");
+                assert!(has_pointer_marker(pointer.as_bytes()));
+                assert!(!is_lfs_pointer(&pointer));
+            }
+        }
+        assert!(!has_pointer_marker(b"%PDF-1.7\n"));
+        assert!(!has_pointer_marker(b"version https://example.net/v1\n"));
     }
 
     #[test]

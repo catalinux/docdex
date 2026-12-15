@@ -65,9 +65,9 @@ GENERATED_RANKING_MODES = ("off", "shadow", "on")
 
 
 @contextmanager
-def serve(binary, repo, generated_ranking="off", *, state_root=None, library_sources=None,
+def serve(binary, repo, generated_ranking=None, *, state_root=None, library_sources=None,
           mcp_max_results=None, admin_token=None):
-    if generated_ranking not in GENERATED_RANKING_MODES:
+    if generated_ranking is not None and generated_ranking not in GENERATED_RANKING_MODES:
         raise ValueError("invalid generated ranking mode")
     root = repo.parent if state_root is None else state_root
     state = root / "state"
@@ -85,11 +85,12 @@ def serve(binary, repo, generated_ranking="off", *, state_root=None, library_sou
     keep = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "PATHEXT", "LANG", "LD_LIBRARY_PATH"}
     env = {k: v for k, v in os.environ.items() if k.upper() in keep}
     env.update(HOME=str(root), USERPROFILE=str(root), DOCDEX_CONFIG_PATH=str(config),
-               DOCDEX_GENERATED_RANKING=generated_ranking,
                DOCDEX_CLI_LOCAL="1", DOCDEX_WEB_ENABLED="0", DOCDEX_ENABLE_MEMORY="0",
                DOCDEX_PERSONAL_PREFERENCES_ENABLED="0", DOCDEX_HTTP_BASE_URL=base,
                DOCDEX_DAEMON_LOCK_PATH=str(root / "daemon.lock"), DOCDEX_BROWSER_AUTO_INSTALL="0",
                DOCDEX_WORKSPACE_METADATA="0")
+    if generated_ranking is not None:
+        env["DOCDEX_GENERATED_RANKING"] = generated_ranking
     if mcp_max_results is not None:
         env["DOCDEX_MCP_MAX_RESULTS"] = str(mcp_max_results)
     if admin_token:

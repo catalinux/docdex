@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 
 from daemon import serve
@@ -159,6 +160,62 @@ assets = [{{ path = "1912/scan.pdf", role = "scan" }}]
                 manifest.write_text(configuration.replace('"1895/scan.pdf"', '"../outside.pdf"'), encoding="utf-8")
                 hit, = client.request(route, 10)["hits"]
                 self.assertNotIn("document_links", hit["provenance"])
+
+    def test_archive_exact_text_paths_and_damaged_lfs_header_with_default_ranking(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root).resolve() / "repo"
+            (repo / ".docdex").mkdir(parents=True)
+            (repo / "1895").mkdir()
+            sources = (
+                ("1895/Scanned register_IDX.txt", "index_text", "archivetextneedle"),
+                ("1895/Research note.md", "research_note", "archivemdneedle"),
+                ("1895/Research details.markdown", "research_details", "archivemarkdownneedle"),
+            )
+            for path, _, token in sources:
+                (repo / path).write_text(token + "\n", encoding="utf-8")
+            (repo / "1895/scan.pdf").write_text(
+                "version https://git-lfs.github.com/spec/v1 \n"
+                f"oid sha256:{'ab' * 32}\nsize 1250\n",
+                encoding="utf-8",
+            )
+            (repo / "1895/reference.pdf").write_bytes(b"%PDF-1.7\nsynthetic reference")
+            (repo / ".docdex/documents.toml").write_text(
+                """version = 1
+[[documents]]
+reference = "archive-default"
+year = 1895
+assets = [
+  { path = "1895/Scanned register_IDX.txt", role = "index_text" },
+  { path = "1895/Research note.md", role = "research_note" },
+  { path = "1895/Research details.markdown", role = "research_details" },
+  { path = "1895/scan.pdf", role = "scan" },
+  { path = "1895/reference.pdf", role = "reference" },
+]
+""",
+                encoding="utf-8",
+            )
+            with serve(Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo) as client:
+                for path, role, token in sources:
+                    with self.subTest(path=path):
+                        route = "/search?" + urlencode({"q": path})
+                        path_hit, = client.request(route, 10)["hits"]
+                        self.assertEqual(path_hit["rel_path"], path)
+                        self.assertEqual(path_hit["retrieval_explanation"]["reason"], "exact_path")
+                        match, = path_hit["provenance"]["document_links"]["matches"]
+                        self.assertEqual(match["source_role"], role)
+                        self.assertEqual(match["year"], 1895)
+                        assets = {asset["role"]: asset["availability"] for asset in match["assets"]}
+                        self.assertEqual(assets["scan"], {"status": "invalid_lfs_pointer"})
+                        self.assertEqual(assets["reference"], {"status": "available"})
+                        word_hit, = client.request("/search?q=" + token, 10)["hits"]
+                        self.assertEqual(
+                            path_hit["provenance"]["document_links"],
+                            word_hit["provenance"]["document_links"],
+                        )
+                route = "/search?" + urlencode({"q": sources[0][0], "diff_mode": "range"})
+                with self.assertRaises(HTTPError) as error:
+                    client.request(route, 10)
+                self.assertEqual(error.exception.code, 400)
 
     def test_table_and_search_keeps_full_row_matches_on_all_surfaces(self):
         terms = ("needlealpha", "needlebravo", "needlecharlie")
