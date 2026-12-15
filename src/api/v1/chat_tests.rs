@@ -12,6 +12,353 @@ use crate::personal_preferences::{
 use crate::profiles::{PreferenceCategory, ProfileContextItem, ProfileContextPruneTrace};
 use serde_json::json;
 
+#[tokio::test]
+async fn impossible_bpe_budgets_are_explicit() -> Result<(), Box<dyn std::error::Error>> {
+    for counter in ["cl100k_base", "o200k_base"] {
+        for limit in [0, 1] {
+            let (status, body) = budgeted_chat(json!({
+                "compress_results":true,"max_web_results":0,"counter":counter,
+                "strict":true,"token_budget":limit
+            }))
+            .await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(body["error"]["code"], "budget_too_small");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn long_stream_requires_measuring_its_frames() -> Result<(), Box<dyn std::error::Error>> {
+    use http_body_util::BodyExt;
+    for limit in [800, 2000, 8000] {
+        let hits = [window("z.rs", 1, &"let x = \"🌱\";\n".repeat(1000))];
+        let content = crate::orchestrator::pack_context(
+            &hits,
+            limit,
+            crate::orchestrator::Counter::Utf8Bytes,
+        )
+        .unwrap();
+        let mut response = ChatCompletionResponse {
+            id: "fixed".into(),
+            object: "chat.completion",
+            created: 0,
+            model: "test".into(),
+            choices: vec![ChatChoice {
+                index: 0,
+                message: ChatMessageResponse {
+                    role: "assistant",
+                    content,
+                },
+                finish_reason: "stop",
+            }],
+            usage: Usage {
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                total_tokens: 0,
+            },
+            reasoning_trace: None,
+        };
+        assert!(
+            fit_chat_response(
+                &mut response,
+                limit,
+                crate::orchestrator::Counter::Utf8Bytes,
+                true,
+            ),
+            "fixture must fit at {limit}"
+        );
+        let delivered = deliver_chat_response(None, &response, true, async {}).await;
+        let bytes = delivered.into_body().collect().await?.to_bytes();
+        assert!(bytes.len() <= limit, "SSE {}/{limit}", bytes.len());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sse_frame_metadata_is_inside_the_budget() -> Result<(), Box<dyn std::error::Error>> {
+    let (status, bytes) = budgeted_chat_bytes(json!({
+        "compress_results":true,"max_web_results":0,"stream":true,
+        "fixture_many":true,"limit":8,"token_budget":800,"counter":"utf8_bytes","strict":true
+    }))
+    .await?;
+    if status == StatusCode::OK {
+        assert!(bytes.len() <= 800, "SSE bytes {}/800", bytes.len());
+    } else {
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes)?["error"]["code"],
+            "budget_too_small"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn streaming_counts_all_serialized_frames() -> Result<(), Box<dyn std::error::Error>> {
+    for (name, bpe) in [
+        ("cl100k_base", tiktoken_rs::cl100k_base()?),
+        ("o200k_base", tiktoken_rs::o200k_base()?),
+    ] {
+        for limit in [256, 2000, 8000] {
+            let (status, bytes) = budgeted_chat_bytes(json!({
+                "compress_results":true,"max_web_results":0,"stream":true,"fixture_many":true,"limit":8,
+                "token_budget":limit,"counter":name,"strict":true
+            })).await?;
+            if status == StatusCode::BAD_REQUEST {
+                let error: Value = serde_json::from_slice(&bytes)?;
+                assert_eq!(error["error"]["code"], "budget_too_small");
+                assert_eq!(limit, 256);
+                continue;
+            }
+            assert_eq!(status, StatusCode::OK);
+            let raw = std::str::from_utf8(&bytes)?;
+            let used = bpe.encode_ordinary(raw).len();
+            eprintln!("{name} SSE {used}/{limit}");
+            assert!(used <= limit);
+            let mut content = String::new();
+            for frame in raw.split("\n\n") {
+                let Some(data) = frame.strip_prefix("data: ") else {
+                    continue;
+                };
+                if data == "[DONE]" {
+                    continue;
+                }
+                let chunk: Value = serde_json::from_str(data)?;
+                if let Some(text) = chunk["choices"][0]["delta"]["content"].as_str() {
+                    content.push_str(text);
+                }
+            }
+            let packet: Value = serde_json::from_str(&content)?;
+            assert!(!packet["evidence"].as_array().unwrap().is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn final_envelope_is_included_in_budget() -> Result<(), Box<dyn std::error::Error>> {
+    let (status, body) = budgeted_chat(json!({
+        "compress_results":true,"max_web_results":0,"token_budget":256,
+        "counter":"utf8_bytes","strict":true
+    }))
+    .await?;
+    if status == StatusCode::OK {
+        assert!(serde_json::to_vec(&body)?.len() <= 256, "{body}");
+    } else {
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], "budget_too_small");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn real_tokenizers_bound_the_complete_response() -> Result<(), Box<dyn std::error::Error>> {
+    for (name, bpe) in [
+        ("cl100k_base", tiktoken_rs::cl100k_base()?),
+        ("o200k_base", tiktoken_rs::o200k_base()?),
+    ] {
+        assert_eq!(bpe.encode_ordinary("hello world").len(), 2);
+        for limit in [256, 2000, 8000] {
+            let (status, bytes) = budgeted_chat_bytes(json!({
+                "compress_results":true,"max_web_results":0,
+                "token_budget":limit,"counter":name,"strict":true
+            }))
+            .await?;
+            let body: Value = serde_json::from_slice(&bytes)?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let raw = std::str::from_utf8(&bytes)?;
+            let used = bpe.encode_ordinary(&raw).len();
+            eprintln!("{name} final JSON {used}/{limit}");
+            assert!(used <= limit);
+            let packet: Value =
+                serde_json::from_str(body["choices"][0]["message"]["content"].as_str().unwrap())?;
+            assert!(!packet["evidence"].as_array().unwrap().is_empty());
+        }
+    }
+    Ok(())
+}
+
+fn window(path: &str, first: usize, code: &str) -> Hit {
+    serde_json::from_value(json!({
+        "doc_id":path, "path":path, "rel_path":path, "kind":"code",
+        "score":1.0, "summary":"", "snippet":code, "token_estimate":0,
+        "line_start":first, "line_end":first + code.lines().count() - 1
+    }))
+    .unwrap()
+}
+
+#[test]
+fn overlapping_windows_are_stable_before_budgeting() {
+    use crate::orchestrator::{pack_context, Counter};
+    let mut hits = [
+        window("b.rs", 1, "b\r\n"),
+        window("a.rs", 3, "c\r\nd\r\n"),
+        window("a.rs", 1, "a\r\nb\r\n"),
+        window("a.rs", 2, "b\r\nc\r\n"),
+        window("a.rs", 2, "b\r\n"),
+    ];
+    let raw = pack_context(&hits, 2000, Counter::Utf8Bytes).unwrap();
+    hits.reverse();
+    let reversed = pack_context(&hits, 2000, Counter::Utf8Bytes).unwrap();
+    let packet: Value = serde_json::from_str(&raw).unwrap();
+    let evidence = packet["evidence"].as_array().unwrap();
+    assert_eq!(evidence.len(), 2);
+    assert_eq!(raw, reversed);
+    assert_eq!(evidence[0]["text"], "a\r\nb\r\nc\r\nd\r\n");
+    assert_eq!(evidence[0]["lines"], json!([1, 4]));
+    assert_eq!(evidence[1]["path"], "b.rs");
+}
+
+#[test]
+fn oversized_windows_keep_complete_lines_and_accurate_ranges() {
+    use crate::orchestrator::{pack_context, Counter};
+    let line = "let ț = \"🌱\\\\\";\r\n";
+    let hits = [window("z.rs", 7, &line.repeat(600))];
+    for counter in [Counter::Utf8Bytes, Counter::UnicodeScalars] {
+        for limit in [256, 2000, 8000] {
+            let raw = pack_context(&hits, limit, counter).unwrap();
+            let count = match counter {
+                Counter::Utf8Bytes => raw.len(),
+                Counter::UnicodeScalars => raw.chars().count(),
+                _ => unreachable!(),
+            };
+            let packet: Value = serde_json::from_str(&raw).unwrap();
+            let item = &packet["evidence"][0];
+            let text = item["text"].as_str().unwrap();
+            let n = text.lines().count();
+            eprintln!("{counter:?} {count}/{limit}, {n} lines");
+            assert!(count <= limit && count > limit / 2);
+            assert_eq!(packet["budget"]["used"], count);
+            assert_eq!(text, line.repeat(n));
+            assert_eq!(item["lines"], json!([7, 6 + n]));
+            assert_eq!(item["truncated"], true);
+        }
+    }
+}
+
+#[tokio::test]
+async fn strict_budget_requires_a_supported_counter() -> Result<(), Box<dyn std::error::Error>> {
+    for counter in [None, Some("unknown_model")] {
+        let mut options = json!({
+            "compress_results":true, "max_web_results":0, "token_budget":256, "strict":true
+        });
+        if let Some(name) = counter {
+            options["counter"] = json!(name);
+        }
+        let (status, body) = budgeted_chat(options).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], "unsupported_counter");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn generation_cannot_silently_ignore_packet_budget() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (status, body) = budgeted_chat(json!({
+        "compress_results":false, "max_web_results":0, "token_budget":256
+    }))
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_token_budget");
+    Ok(())
+}
+
+#[tokio::test]
+async fn impossible_packet_returns_an_explicit_error() -> Result<(), Box<dyn std::error::Error>> {
+    let (status, body) = budgeted_chat(json!({
+        "compress_results":true, "max_web_results":0, "token_budget":1
+    }))
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "budget_too_small");
+    Ok(())
+}
+
+async fn budgeted_chat(options: Value) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let (status, bytes) = budgeted_chat_bytes(options).await?;
+    Ok((status, serde_json::from_slice(&bytes)?))
+}
+
+async fn budgeted_chat_bytes(
+    options: Value,
+) -> Result<(StatusCode, Vec<u8>), Box<dyn std::error::Error>> {
+    use http_body_util::BodyExt;
+    let fixture = encrypted_chat()?;
+    let id = &fixture.ids[0];
+    let headers = &fixture.headers[0];
+    let repo = resolve_repo_context(&fixture.state, headers, Some(id), None, false)
+        .map_err(|err| err.message)?;
+    std::fs::write(
+        repo.indexer.repo_root().join("README.md"),
+        "orchard Șir \"🌳\" \\\r\n".repeat(600),
+    )?;
+    if options["fixture_many"].as_bool().unwrap_or(false) {
+        for i in 0..7 {
+            std::fs::write(
+                repo.indexer.repo_root().join(format!("other{i}.md")),
+                "orchard Șir \"🌳\" \\\r\n".repeat(600),
+            )?;
+        }
+    }
+    repo.indexer.reindex_all().await?;
+    let response = chat_completions_handler(
+        State(fixture.state.clone()),
+        headers.clone(),
+        Query(RepoIdQuery {
+            repo_id: Some(id.clone()),
+        }),
+        Json(serde_json::from_value(json!({
+            "stream":options["stream"].as_bool().unwrap_or(false),
+            "messages": [{"role":"user","content":"orchard"}],
+            "docdex": options
+        }))?),
+    )
+    .await;
+    Ok((
+        response.status(),
+        response.into_body().collect().await?.to_bytes().to_vec(),
+    ))
+}
+
+#[tokio::test]
+async fn compressed_packet_counts_final_json() -> Result<(), Box<dyn std::error::Error>> {
+    for counter in ["utf8_bytes", "unicode_scalars"] {
+        for limit in [256, 2000, 8000] {
+            let (status, body) = budgeted_chat(json!({
+                "compress_results":true, "max_web_results":0,
+                "token_budget":limit, "counter":counter, "strict":true
+            }))
+            .await?;
+            if status == StatusCode::BAD_REQUEST && limit == 256 {
+                assert_eq!(body["error"]["code"], "budget_too_small");
+                continue;
+            }
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let raw = body["choices"][0]["message"]["content"].as_str().unwrap();
+            let used = if counter == "utf8_bytes" {
+                raw.len()
+            } else {
+                raw.chars().count()
+            };
+            eprintln!("{counter} {used}/{limit}");
+            assert!(used <= limit, "{counter}: {used} > {limit}");
+            let packet: Value = serde_json::from_str(raw)?;
+            assert_eq!(packet["budget"]["used"], used);
+            assert_eq!(packet["budget"]["limit"], limit);
+            assert_eq!(packet["budget"]["counter"], counter);
+            assert_eq!(packet["evidence"][0]["path"], "README.md");
+            let code = packet["evidence"][0]["text"].as_str().unwrap();
+            assert!(
+                code.contains("🌳") && code.contains("Șir") && code.contains('"'),
+                "{code}"
+            );
+        }
+    }
+    Ok(())
+}
+
 // Each fixture owns unique environment keys, so parallel tests never share credentials.
 struct ChatTestKeys([String; 3]);
 
