@@ -4,6 +4,7 @@ pub use documents::DocumentLinks;
 mod generated;
 mod generation;
 pub(crate) mod intent;
+pub(crate) mod pdf_text;
 mod references;
 pub use generation::{IndexGeneration, SearchFreshness};
 mod ignore_rules;

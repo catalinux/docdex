@@ -240,6 +240,54 @@ The manifest is optional and limited to 2 MiB. Invalid manifests leave lexical
 search available and generate a local daemon warning. Relationships are omitted
 from encrypted snapshot searches and when the response suppresses snippets.
 
+### Extract PDF page text
+
+Use HTTP `POST /v1/documents/pdf-text` or MCP `docdex_pdf_text` to read text
+from an eligible PDF in a plaintext repository checkout. Both accept the same
+page options. HTTP accepts the standard repository header or `repo_id` in the
+body. MCP uses the bound repository or a `project_root` argument.
+
+```json
+{ "path": "1895/scan.pdf", "pages": [7], "ocr": true, "language": "ron+eng" }
+```
+
+Use a repository-relative `path` and up to eight distinct, one-based physical
+page numbers. Omit `pages` to read page 1. The response preserves the order
+of the requested pages and identifies the original by its relative path and
+SHA-256. A request outside the document's page range fails as a whole.
+
+```json
+{
+  "path": "1895/scan.pdf",
+  "source_sha256": "<hexadecimal SHA-256>",
+  "page_count": 41,
+  "pages": [
+    { "page": 7, "text": "…", "method": "ocr", "status": "extracted", "stage": "extracted_text", "truncated": false }
+  ]
+}
+```
+
+Each extracted page has stage `extracted_text`. Evidence evaluation is a
+separate step. A page with no extracted text reports `status: "no_text"`. With
+`ocr: true`, Docdex rasterizes only requested pages that have no native text
+and runs Tesseract locally. Native text takes precedence on pages with a text
+layer. OCR language defaults to `eng`. Use installed language codes such as
+`ron+eng`.
+
+The daemon needs Python 3 with [PyMuPDF](https://pymupdf.readthedocs.io/en/latest/installation.html).
+For OCR, install [Tesseract and the desired language files](https://tesseract-ocr.github.io/tessdoc/Installation.html).
+Executables can be found on the daemon's absolute `PATH` entries or supplied
+as absolute paths with `DOCDEX_PDF_PYTHON` and `DOCDEX_TESSERACT`. Set these in
+the daemon environment and install PyMuPDF in the selected Python environment.
+For a virtual environment, use its interpreter path and keep it outside the
+repository checkout.
+
+Docdex reads a private temporary copy of the local PDF. The original, rendered
+pages and text stay on the machine. The operation returns its output directly
+and is separate from lexical indexing. Limits are 128 MiB per source PDF,
+16,384 characters per page, two simultaneous extraction jobs and 90 seconds of
+local processing. A page shortened to the output limit sets `truncated: true`.
+
 ### Selection and freshness
 
 When `selection_reasons` is enabled, HTTP and MCP expose optional fields on search hits.

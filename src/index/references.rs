@@ -3,7 +3,7 @@ use crate::impact::{ReferenceLimitation, ReferenceMatchKind, TextualReference, T
 use tantivy::query::{BooleanQuery, Occur, Query, TermQuery};
 use tantivy::schema::IndexRecordOption;
 
-mod file;
+pub(super) mod file;
 
 const MAX_CANDIDATES: usize = 64;
 const MAX_FILE_BYTES: usize = 256 * 1024;

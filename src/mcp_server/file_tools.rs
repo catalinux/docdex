@@ -324,6 +324,14 @@ impl McpServer {
         }))
     }
 
+    pub(super) async fn handle_pdf_text(&self, args: PdfTextArgs) -> Result<serde_json::Value> {
+        let project_root = self.resolve_project_root_arg(args.project_root, args.repo_path)?;
+        self.ensure_project_root(project_root.as_deref())?;
+        Ok(serde_json::to_value(
+            self.indexer.pdf_text(args.input).await?,
+        )?)
+    }
+
     pub(super) async fn handle_tree(&self, args: TreeArgs) -> Result<serde_json::Value> {
         let project_root = self.resolve_project_root_arg(args.project_root, args.repo_path)?;
         self.ensure_project_root(project_root.as_deref())?;

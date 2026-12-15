@@ -66,7 +66,7 @@ GENERATED_RANKING_MODES = ("off", "shadow", "on")
 
 @contextmanager
 def serve(binary, repo, generated_ranking=None, *, state_root=None, library_sources=None,
-          mcp_max_results=None, admin_token=None):
+          mcp_max_results=None, admin_token=None, pdf_python=None, tesseract=None):
     if generated_ranking is not None and generated_ranking not in GENERATED_RANKING_MODES:
         raise ValueError("invalid generated ranking mode")
     root = repo.parent if state_root is None else state_root
@@ -93,6 +93,10 @@ def serve(binary, repo, generated_ranking=None, *, state_root=None, library_sour
         env["DOCDEX_GENERATED_RANKING"] = generated_ranking
     if mcp_max_results is not None:
         env["DOCDEX_MCP_MAX_RESULTS"] = str(mcp_max_results)
+    if pdf_python is not None:
+        env["DOCDEX_PDF_PYTHON"] = str(pdf_python)
+    if tesseract is not None:
+        env["DOCDEX_TESSERACT"] = str(tesseract)
     if admin_token:
         with config.open("a", encoding="utf-8") as file:
             file.write("[auth.service_token]\nenabled = true\n")

@@ -148,7 +148,7 @@ struct Catalog {
     tables: HashMap<String, Table>,
 }
 
-fn normalized_path(raw: &str) -> Result<String> {
+pub(super) fn normalized_path(raw: &str) -> Result<String> {
     // Treat both separator spellings consistently on all hosts. A colon also
     // excludes Windows drive-relative paths and alternate data streams.
     ensure!(
@@ -541,7 +541,7 @@ impl AssetLookup<'_> {
     }
 }
 
-fn location_allowed(indexer: &Indexer, path: &Path) -> bool {
+pub(super) fn location_allowed(indexer: &Indexer, path: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(indexer.repo_root()) else {
         return false;
     };

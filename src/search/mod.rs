@@ -837,6 +837,10 @@ pub fn router(state: AppState) -> Router {
                 .post(crate::api::v1::open::open_post_handler),
         )
         .route(
+            "/v1/documents/pdf-text",
+            post(crate::api::v1::pdf_text::extract),
+        )
+        .route(
             "/v1/graph/impact",
             get(crate::api::v1::graph::impact_graph_handler),
         )

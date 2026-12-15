@@ -198,6 +198,15 @@ search available. Encrypted snapshot searches omit the links. The
 [document relationships reference](http_api.md#repository-document-relationships)
 has a complete manifest, the evidence stages, and Git LFS status values.
 
+### Read PDF pages from MCP
+
+Use `docdex_pdf_text` with the PDF's repository-relative path and the one-based
+page numbers you want to inspect. Set `ocr: true` to recognize text on the
+requested pages that have no native text. Cite the response path and page
+number and keep the `extracted_text` stage while reviewing the evidence.
+See the [PDF text reference](http_api.md#extract-pdf-page-text) for installation,
+request examples and limits.
+
 ## HTTP API
 
 Core endpoints:

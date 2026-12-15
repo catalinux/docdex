@@ -1,8 +1,12 @@
 """Wire-level retrieval contract. Set DOCDEX_TEST_BINARY to a local docdexd."""
+import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from urllib.error import HTTPError
@@ -11,8 +15,102 @@ from urllib.parse import urlencode
 from daemon import serve
 
 
+PDF_BACKEND = importlib.util.find_spec("pymupdf") is not None
+TESSERACT = shutil.which("tesseract")
+
+
+def write_pdf_fixture(repo):
+    import pymupdf
+
+    repo.mkdir()
+    pdf = repo / "Register 1895.pdf"
+    with pymupdf.open() as document, pymupdf.open() as raster_source:
+        document.new_page().insert_text((64, 100), "REGISTER FIRST PAGE")
+        scan = document.new_page()
+        image_page = raster_source.new_page()
+        image_page.insert_text((64, 100), "ARCHIVE SCAN 1842", fontsize=30)
+        image = image_page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False)
+        scan.insert_image(scan.rect, pixmap=image)
+        document.new_page().insert_text((64, 100), "REGISTER THIRD PAGE")
+        document.save(pdf)
+    return pdf
+
+
 @unittest.skipUnless(os.environ.get("DOCDEX_TEST_BINARY"), "requires a compiled daemon")
 class RetrievalContract(unittest.TestCase):
+    @unittest.skipUnless(PDF_BACKEND, "requires PyMuPDF in the test Python installation")
+    def test_pdf_native_text_and_page_provenance_match_http_and_mcp(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root).resolve() / "repo"
+            pdf = write_pdf_fixture(repo)
+            (repo / ".docdexignore").write_text("excluded.pdf\n", encoding="utf-8")
+            shutil.copyfile(pdf, repo / "excluded.pdf")
+            (repo / "pointer.pdf").write_text(
+                "version https://git-lfs.github.com/spec/v1\n"
+                f"oid sha256:{'ab' * 32}\nsize 1250\n",
+                encoding="utf-8",
+            )
+            # Native pages must still work when OCR is requested with no usable engine.
+            with serve(
+                Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo,
+                pdf_python=sys.executable, tesseract=Path(root) / "missing-tesseract",
+            ) as client:
+                body = {"path": pdf.name, "pages": [3, 1, 2]}
+                http = client.request("/v1/documents/pdf-text", 30, json.dumps(body).encode())
+                mcp = client.tool("docdex_pdf_text", body, 30)
+                self.assertEqual(http, mcp)
+                self.assertEqual(http["path"], pdf.name)
+                self.assertEqual(http["source_sha256"], hashlib.sha256(pdf.read_bytes()).hexdigest())
+                self.assertEqual(http["page_count"], 3)
+                self.assertEqual([page["page"] for page in http["pages"]], [3, 1, 2])
+                self.assertEqual([page["text"] for page in http["pages"]], [
+                    "REGISTER THIRD PAGE", "REGISTER FIRST PAGE", "",
+                ])
+                for page in http["pages"][:2]:
+                    self.assertEqual(page["status"], "extracted")
+                    self.assertEqual(page["method"], "native_text")
+                    self.assertEqual(page["stage"], "extracted_text")
+                self.assertEqual(http["pages"][2]["status"], "no_text")
+                self.assertNotIn("stage", http["pages"][2])
+
+                implicit_first = client.tool("docdex_pdf_text", {"path": pdf.name, "ocr": True}, 30)
+                self.assertEqual(implicit_first["pages"], [http["pages"][1]])
+                for invalid in (
+                    {"path": pdf.name, "pages": [0]},
+                    {"path": pdf.name, "pages": [1, 1]},
+                    {"path": pdf.name, "pages": [4]},
+                    {"path": "../" + pdf.name},
+                    {"path": "excluded.pdf"},
+                    {"path": "pointer.pdf"},
+                ):
+                    with self.subTest(invalid=invalid):
+                        with self.assertRaises(HTTPError) as error:
+                            client.request("/v1/documents/pdf-text", 30, json.dumps(invalid).encode())
+                        self.assertEqual(error.exception.code, 400)
+
+    @unittest.skipUnless(PDF_BACKEND and TESSERACT, "requires PyMuPDF and local Tesseract")
+    def test_pdf_ocr_is_opt_in_and_keeps_scan_page_provenance(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root).resolve() / "repo"
+            pdf = write_pdf_fixture(repo)
+            with serve(
+                Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo,
+                pdf_python=sys.executable, tesseract=TESSERACT,
+            ) as client:
+                request = {"path": pdf.name, "pages": [2, 3], "ocr": True, "language": "eng"}
+                extracted = client.tool("docdex_pdf_text", request, 60)
+                scan, native = extracted["pages"]
+                self.assertEqual(extracted["path"], pdf.name)
+                self.assertEqual(extracted["source_sha256"], hashlib.sha256(pdf.read_bytes()).hexdigest())
+                self.assertEqual(scan["page"], 2)
+                self.assertEqual(scan["method"], "ocr")
+                self.assertEqual(scan["stage"], "extracted_text")
+                self.assertEqual(scan["status"], "extracted")
+                self.assertIn("ARCHIVE SCAN 1842", " ".join(scan["text"].split()))
+                self.assertEqual(native["page"], 3)
+                self.assertEqual(native["method"], "native_text")
+                self.assertEqual(native["text"], "REGISTER THIRD PAGE")
+
     def test_archive_metadata_links_years_pages_and_local_lfs_assets(self):
         with tempfile.TemporaryDirectory() as root:
             repo = Path(root).resolve() / "repo"

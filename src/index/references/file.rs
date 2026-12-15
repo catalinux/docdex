@@ -23,7 +23,7 @@ pub(super) fn check_isolation() -> io::Result<()> {
 }
 
 #[cfg(any(unix, windows))]
-pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
+pub(in crate::index) fn open_for_read(path: &Path) -> io::Result<File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -43,7 +43,7 @@ pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(super) fn open_for_read(_: &Path) -> io::Result<File> {
+pub(in crate::index) fn open_for_read(_: &Path) -> io::Result<File> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
