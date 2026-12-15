@@ -204,6 +204,89 @@ async fn empty_index_has_empty_coverage() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn stats_reader_observes_a_real_concurrent_writer_and_completed_publication(
+) -> anyhow::Result<()> {
+    use std::time::Duration;
+
+    let (directory, writer) = fixture()?;
+    let repo = directory.path().join("repo");
+    fs::write(repo.join("base.css"), ".base { color: red; }")?;
+    writer.reindex_all().await?;
+    // Independent reader/connection, as used when MCP shares an HTTP writer's index.
+    let reader = Indexer::with_config_read_only(repo.clone(), writer.config().clone())?;
+    let before = reader.stats_with_extensions()?;
+    assert_partitions(&before);
+    assert!(!before.generation.partial);
+    assert_eq!(before.structural_status, "available");
+    assert_eq!(before.stats.num_docs, 1);
+    assert_eq!(before.by_extension[".css"].ast.with_data, 1);
+
+    let path = repo.join("added.scss");
+    fs::write(&path, "$color: blue; .added { color: $color; }")?;
+    // Hold a real write reservation so ingestion cannot finish before the reader
+    // observes it. WAL readers can still read the last committed metadata.
+    let database = writer.state_dir().parent().unwrap().join("symbols.db");
+    let mut blocker = rusqlite::Connection::open(database)?;
+    let reservation =
+        blocker.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let pending = writer.state_dir().join("index.pending");
+    let publication = tokio::spawn(async move { writer.ingest_file(path).await });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !pending.exists() {
+            anyhow::ensure!(
+                !publication.is_finished(),
+                "writer finished before starting publication"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+
+    // The marker is created by ingest_file, never fabricated by the test.
+    assert!(!publication.is_finished());
+    let during = reader.stats_with_extensions()?;
+    assert!(!publication.is_finished());
+    assert_partitions(&during);
+    assert_eq!(during.generation.id, before.generation.id);
+    assert!(during.generation.partial);
+    assert_eq!(during.structural_status, "partial");
+    assert_eq!(during.stats.num_docs, 1);
+    assert!(!during.by_extension.contains_key(".scss"));
+    let css = &during.by_extension[".css"];
+    assert_eq!(css.ast.missing, 1);
+    assert_eq!(css.symbols.missing, 1);
+    assert_eq!(css.ast.with_data, 0);
+    assert_eq!(css.symbols.with_data, 0);
+    assert_eq!(css.files_with_errors, 0);
+    assert_eq!(css.files_with_skipped_extraction, 0);
+
+    // Drop rolls back the reservation on failure too, so no writer is left locked.
+    drop(reservation);
+    let decision = tokio::time::timeout(Duration::from_secs(10), publication).await???;
+    assert!(decision.should_index());
+    assert!(!pending.exists());
+    let after = reader.stats_with_extensions()?;
+    assert_partitions(&after);
+    assert_ne!(after.generation.id, before.generation.id);
+    assert!(!after.generation.partial);
+    assert_eq!(after.structural_status, "available");
+    assert_eq!(after.stats.num_docs, 2);
+    for extension in [".css", ".scss"] {
+        let entry = &after.by_extension[extension];
+        assert_eq!(entry.indexed_files, 1);
+        assert_eq!(entry.ast.ok, 1);
+        assert_eq!(entry.ast.with_data, 1);
+        assert_eq!(entry.symbols.ok, 1);
+        assert_eq!(entry.symbols.with_data, 1);
+        assert_eq!(entry.ast.missing, 0);
+        assert_eq!(entry.symbols.missing, 0);
+        assert_eq!(entry.files_with_errors, 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn unreadable_metadata_retains_lexical_counts_as_unknown() -> anyhow::Result<()> {
     let (directory, indexer) = fixture()?;
     fs::write(
