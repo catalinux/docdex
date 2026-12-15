@@ -204,8 +204,15 @@ pub async fn run_waterfall(request: WaterfallRequest<'_>) -> Result<WaterfallRes
             top_score_normalized = None;
             local_match_ratio = Some(0.0);
         }
-        if let Some(query) = search_response.meta.as_mut().and_then(|meta| meta.query.as_mut()) {
-            query.omit("relevance", initial_count.saturating_sub(search_response.hits.len()));
+        if let Some(query) = search_response
+            .meta
+            .as_mut()
+            .and_then(|meta| meta.query.as_mut())
+        {
+            query.omit(
+                "relevance",
+                initial_count.saturating_sub(search_response.hits.len()),
+            );
         }
         crate::index::annotate_hits(&mut search_response.hits);
         search_response.top_score = top_score;
