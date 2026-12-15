@@ -178,6 +178,11 @@ assets = [{{ path = "1912/scan.pdf", role = "scan" }}]
                 f"oid sha256:{'ab' * 32}\nsize 1250\n",
                 encoding="utf-8",
             )
+            (repo / "1895/scan-bom.pdf").write_text(
+                "version https://git-lfs.github.com/spec/v1\n"
+                f"oid sha256:{'ab' * 32}\nsize 1250\n",
+                encoding="utf-8-sig",
+            )
             (repo / "1895/reference.pdf").write_bytes(b"%PDF-1.7\nsynthetic reference")
             (repo / ".docdex/documents.toml").write_text(
                 """version = 1
@@ -189,6 +194,7 @@ assets = [
   { path = "1895/Research note.md", role = "research_note" },
   { path = "1895/Research details.markdown", role = "research_details" },
   { path = "1895/scan.pdf", role = "scan" },
+  { path = "1895/scan-bom.pdf", role = "scan_bom" },
   { path = "1895/reference.pdf", role = "reference" },
 ]
 """,
@@ -206,7 +212,10 @@ assets = [
                         self.assertEqual(match["year"], 1895)
                         assets = {asset["role"]: asset["availability"] for asset in match["assets"]}
                         self.assertEqual(assets["scan"], {"status": "invalid_lfs_pointer"})
+                        self.assertEqual(assets["scan_bom"], {"status": "invalid_lfs_pointer"})
                         self.assertEqual(assets["reference"], {"status": "available"})
+                        empty = client.request(route + "&limit=0", 10)
+                        self.assertEqual(empty["hits"], [])
                         word_hit, = client.request("/search?q=" + token, 10)["hits"]
                         self.assertEqual(
                             path_hit["provenance"]["document_links"],

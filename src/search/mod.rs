@@ -3893,6 +3893,7 @@ async fn search_handler(
         match path_hit_for_query(&repo.indexer, query, DEFAULT_SNIPPET_WINDOW) {
             Ok(Some((hit, generation))) => {
                 let mut hits = vec![hit];
+                hits.truncate(limit);
                 crate::index::annotate_hits(&mut hits);
                 let mut query_meta = SearchQueryMeta {
                     intent: crate::index::intent::classify(query).0,

@@ -275,6 +275,7 @@ fn table_value<'a>(headers: &[String], values: &'a [String], name: &str) -> Opti
 }
 
 fn has_pointer_marker(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let header = bytes
         .split(|byte| *byte == b'\n')
         .next()
@@ -690,6 +691,7 @@ assets = [
                 format!("version {version} "),
                 format!(" version\t{version}"),
                 format!("version {version}!"),
+                format!("\u{feff}version {version}"),
             ] {
                 let pointer = format!("{header}\noid sha256:{oid}\nsize 1250\n");
                 assert!(has_pointer_marker(pointer.as_bytes()));
