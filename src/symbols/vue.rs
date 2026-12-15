@@ -382,6 +382,7 @@ pub(super) fn extract_ast(content: &str) -> Result<AstExtractionResult> {
         super::collect_ast_nodes(
             &mut nodes,
             block.content,
+            block.language,
             tree.root_node(),
             None,
             None,
