@@ -1,0 +1,18 @@
+{
+  "agent_id": "codex",
+  "head": "6a758310898ac0ede8234cc8f1b1d8cf2d100cb2",
+  "files": {
+    "docs/http_api.md": "18937bcf4188b9e437cb730fa85c62a9cdced1a8e9e74d6fb3cbca25d356e47b",
+    "docs/roadmap/t13-closeout.md": "c8fb9a77d3cbf8f0a46eb6999194a17dee39381ee8f71ffefb7e81c162944beb",
+    "scripts/evaluation/test_chat_docs.py": "7b727b15dc89ef6d114ea6f6adc04d94dc3757164f72bb357bbf666c2e87045c"
+  },
+  "policy_sha256": "36310d2f19ef3d7fd7d6f4289d1c374e1267f42748b26d83ba40f164e4e14e8f",
+  "runtime_manifest_sha256": "99a960a7d272f6afc6d509d11230b6abb533110018bf433cf1a13beea139ab47",
+  "runtime_sources_match_historical": true,
+  "publication_status": "issue open and PR draft published; not merged or deployed",
+  "issue_url": "https://github.com/catalinux/docdex/issues/2",
+  "pr_url": "https://github.com/catalinux/docdex/pull/3",
+  "runtime_commit": "d22620608d28f2c5038fbe108a08df5d0f1a716e",
+  "http_docs_commit": "0d5a030c8fdd2dbb1a7ccb16c98fb547da9e21b0",
+  "public_base": "bf73bf2d42b9b8238df3f4ffc5c1b98b8b7ec866"
+}
