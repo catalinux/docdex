@@ -128,27 +128,17 @@ impl Row {
         generator: Option<&SnippetGenerator>,
     ) -> SnippetResult {
         let is_long = body.chars().nth(MAX_SNIPPET_CHARS).is_some();
-        let hit_start = if is_long {
-            generator.and_then(|generator| {
-                let snippet = generator.snippet(body);
-                let first = snippet.highlighted().first()?;
-                let last = snippet.highlighted().last()?;
-                let start = body.find(snippet.fragment())? + first.start;
-                let width = snippet.fragment()[first.start..last.end].chars().count();
-                let context = MAX_SNIPPET_CHARS.saturating_sub(width) / 2;
-                Some(
-                    body[..start]
-                        .char_indices()
-                        .rev()
-                        .take(context)
-                        .last()
-                        .map_or(start, |(offset, _)| offset),
-                )
-            })
+        let matched = if is_long {
+            generator
+                .map(|generator| generator.snippet(body))
+                .filter(|snippet| !snippet.highlighted().is_empty())
         } else {
             None
         };
-        let text: String = body[hit_start.unwrap_or(0)..]
+        // Use the selected fragment. Its text can also occur inside a different token.
+        let text: String = matched
+            .as_ref()
+            .map_or(body, tantivy::Snippet::fragment)
             .chars()
             .take(MAX_SNIPPET_CHARS)
             .collect();
@@ -156,7 +146,7 @@ impl Row {
             truncated: is_long,
             text,
             html: None,
-            origin: if hit_start.is_some() || (!is_long && generator.is_some()) {
+            origin: if matched.is_some() || (!is_long && generator.is_some()) {
                 SnippetOrigin::Query
             } else {
                 SnippetOrigin::Preview
