@@ -1,6 +1,8 @@
 # 13 · Backlog de implementare
 
-T01–T03 au un [pilot offline implementat si masurat](03-pilot-baseline.md). Validarea in CI si comparatia cu agenti reali raman separate. Celelalte taskuri sunt propuse. ID-urile sunt stabile. Se lucreaza in ordinea dependintelor din coloana Dupa, inclusiv T47 din etapa 0. Caile Rust sunt relative la src. Componentele noi sunt propuneri. Zilele includ cod, teste, review si documentatie pentru un inginer familiarizat cu proiectul. Sunt estimari de planificare, fara asteptare externa, etichetare masiva sau remedierea rezultatelor negative.
+T01–T03 au un [pilot offline implementat si masurat](03-pilot-baseline.md). Validarea in CI si comparatia cu agenti reali raman separate. Pentru T08–T12 vezi [masuratorile pe proiecte](05-retrieval-engine.md). Randurile descriu criterii de acceptare, nu starea instalarii. ID-urile sunt stabile. Se lucreaza in ordinea dependintelor din coloana Dupa, inclusiv T47 din etapa 0. Caile Rust sunt relative la src. Componentele noi sunt propuneri. Zilele includ cod, teste, review si documentatie pentru un inginer familiarizat cu proiectul. Sunt estimari de planificare, fara asteptare externa, etichetare masiva sau remedierea rezultatelor negative.
+
+**Ordine revizuita la 15 decembrie.** [Verificarea versiunilor si comparatia cu originalul](14-context-intelligence.md#inainte-de-t13) preced T13–T16. T48 este primul experiment optional dupa T16. Poate rula in paralel cu T17. [Planul de validare](14-context-intelligence.md) detaliaza criteriile pentru graf, memorie si MCP fara a dubla estimarile.
 
 P0 acopera etapele 0 si 1. P1 acopera etapele 2–5. T43–T46 sunt obligatorii pentru lansare. T24–T25 si T40–T42 se activeaza doar pentru suportul declarat. Un experiment poate fi inchis cu rezultat negativ si fallback documentat. T48–T52 sunt P2 si nu blocheaza 1.0.
 
@@ -92,7 +94,7 @@ P0 acopera etapele 0 si 1. P1 acopera etapele 2–5. T43–T46 sunt obligatorii 
 
 | ID | Dupa | Zile | Livrabil si zona | Implementare | Acceptare si regresie |
 |---|---|---|---|---|---|
-| T48 | T16 | 3-6 | **Ablatie locala** · scripts/c2llm_retrieval + runner | Compara lexical, embedding, reranker si PPR separat pe clase. Verifica licenta si costul pe CPU inainte de adoptie. | Pastreaza doar variantele care trec B inclusiv bugetul de latenta si RAM. |
+| T48 | T16 | 3-6 | **Ablatie locala** · scripts/c2llm_retrieval + runner | [Pilot dupa T16](14-context-intelligence.md#t48). Compara lexical, simboluri, graf, embedding, fuziune RRF, reranker si PPR pe clase. Verifica licenta si costul pe CPU inainte de adoptie. | Pastreaza doar variantele care trec B inclusiv bugetul de latenta si RAM. |
 | T49 | T34, T35 | 3-6 | **Selectie ghidata de teste** · runner + impact | Compara exemple derivate din teste si trasee cauzale cu dependintele directe. Nu folosi patch-ul de referinta la selectie. | Pe holdout scade costul pentru acelasi recall sau abandoneaza extensia. |
 | T50 | T35, T36 | 3-6 | **Calibrare si invatare** · metrics + ranking | Testeaza offline abstinere, semnale de rezultat si distilare locala pe date autorizate. Separa temporal antrenarea. | Compara calibrarea si success rate cu reguli fixe. Fara imbunatatire reproductibila sterge modelul experimental. |
 | T51 | T32, T34, T42 | 4-8 | **Risc predictiv** · Git + runner | Compara risc istoric calibrat cu regula simpla de ownership. Mentine sugestiile separate de reguli aprobate. | Raporteaza precizie pe praguri, calibrare si drift pe interval separat. Nu bloca CI. |

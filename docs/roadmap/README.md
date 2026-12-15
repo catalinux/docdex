@@ -1,6 +1,10 @@
 # Docdex 1.0 · Master plan
 
-**Propunere de lucru · 12 decembrie 2026 · baza 0.2.103 la 8233ba4**
+**Plan initial din 12 decembrie 2026 · audit la 8233ba4 · prioritati revizuite la 15 decembrie 2026**
+
+## Urmatoarea livrare
+
+[Revizia din 15 decembrie](14-context-intelligence.md) leaga cercetarea comparativa de backlog. Verifica mai intai ce versiune ruleaza si compara originalul cu fork-ul pe acelasi corpus. Prioritatea este un apel de context verificabil, cu buget masurat (T13–T16). Imediat dupa T16 programeaza experimentul optional T48 pentru descrieri in limbaj natural, in paralel cu E2. Decizia de a folosi un model depinde de rezultatele experimentului B.
 
 Obiectivul 1.0 este ca un agent sa primeasca dovezi din revizia potrivita, sa vada ce lipseste si sa poata verifica de ce i s-a recomandat un fisier sau un test. Pastram executia locala si compatibilitatea cu utilizatorii actuali.
 
@@ -21,7 +25,7 @@ Obiectivul 1.0 este ca un agent sa primeasca dovezi din revizia potrivita, sa va
 
 E0–E6 insumeaza **133–229 zile-inginer** pentru toate cele 47 de taskuri din planul de livrare, inclusiv adaptoarele conditionale. E7 adauga separat 16–32 zile pentru cinci experimente. Intervalele sunt estimari proprii rezultate din backlog. Nu sunt termene promise. La 15 zile efective de implementare pe luna, planul integral de livrare ocupa aproximativ 9–16 luni pentru un inginer. Reestimeaza dupa E0 si dupa pilot. Reducem mai intai adaptoarele optionale, pastram verificarile de izolare si revenire.
 
-## Primele zece zile propuse
+## Planul initial pentru primele zece zile
 
 - Zilele 1–3, T01. Fixeaza corpusul si oracolul. Foloseste un exemplu Git cu a/x.ts si un exemplu de memorie cu doua versiuni.
 - Zilele 4–8, T02. Ruleaza fixture-uri offline si defineste raportul comun. Inregistreaza baseline-ul pe commitul initial inainte de a masura corectii.
@@ -39,7 +43,8 @@ flowchart TD
   E --> V
   V --> F["E5 · Continuitate"]
   F --> G["E6 · Candidat 1.0"]
-  G -.-> H["E7 · Experimente optionale"]
+  B -.-> H["E7 · T48 dupa T16, optional"]
+  G -.-> I["E7 · Alte experimente optionale"]
 ```
 
 Etapele sunt puncte de control. Dependintele tehnice exacte sunt in backlog. Schema temporala poate incepe dupa T17. Intreruperea pilotului impune replanificarea T35 si T38 si a criteriilor pentru release, fara a declara taskurile dependente finalizate.
@@ -61,5 +66,6 @@ Etapele sunt puncte de control. Dependintele tehnice exacte sunt in backlog. Sch
 - [11 · Performanta](11-performance.md)
 - [12 · Migrare si release](12-migration-strategy.md)
 - [13 · Backlog complet](13-implementation-backlog.md)
+- [14 · Context pentru agenti, cercetare si prioritati](14-context-intelligence.md)
 
 Documentele descriu directia propusa. Nicio functie noua, migratie sau publicare nu este activata prin acest plan.
