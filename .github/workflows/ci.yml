@@ -109,9 +109,12 @@ jobs:
           node-version: 20
           package-manager-cache: false
 
-      - name: Npm smoke (Windows)
+      - name: Npm tests (Windows)
         shell: pwsh
-        run: |
-          cd npm
-          node --test
-          node .\bin\docdex.js doctor
+        working-directory: npm
+        run: node --test
+
+      - name: Npm doctor (Windows)
+        shell: pwsh
+        working-directory: npm
+        run: node .\bin\docdex.js doctor

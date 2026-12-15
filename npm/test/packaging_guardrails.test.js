@@ -38,6 +38,7 @@ const getPackList = () => {
     stdout = execFileSync(cmd, args.concat(["pack", "--dry-run", "--json", "--ignore-scripts"]), {
       cwd,
       encoding: "utf8",
+      shell: process.platform === "win32" && cmd === "npm.cmd",
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,

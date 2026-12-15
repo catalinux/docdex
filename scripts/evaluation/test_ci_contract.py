@@ -24,6 +24,14 @@ class PullRequestCI(unittest.TestCase):
                    if "self-hosted" in selector}
         self.assertFalse(private, f"PR jobs require unavailable private runners: {private}")
 
+    def test_windows_test_failure_cannot_be_masked_by_doctor(self):
+        steps = self.workflow.split("      - name:")
+        tests = [step for step in steps
+                 if "shell: pwsh" in step and "node --test" in step]
+        self.assertEqual(len(tests), 1)
+        self.assertNotIn("doctor", tests[0],
+                         "doctor must not replace the test exit status")
+
     def test_complete_validation_commands_remain_required(self):
         for command in (
             "cargo fmt --all -- --check", "cargo test --locked --all", "node --test"
