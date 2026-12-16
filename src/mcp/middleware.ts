@@ -1,4 +1,4 @@
-import { ErrorCode, createErrorEnvelope, ErrorEnvelope } from '../shared/errors';
+import { ErrorCode, createErrorEnvelope } from '../shared/errors';
 import { normalizeRepoIdentifier, resolveRepoIdentity, RepoIdentity } from '../core/repo';
 
 // Types for the MCP Tool Context
@@ -80,3 +80,7 @@ export function withRepoHandling(
     } catch (error) {
       // Catch-all for internal errors
       console.error('[MCP Middleware] Internal Error:', error);
+      return createErrorEnvelope(ErrorCode.INTERNAL_ERROR, 'An internal error occurred.');
+    }
+  };
+}

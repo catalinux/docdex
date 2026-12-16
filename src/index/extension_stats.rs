@@ -17,6 +17,7 @@ pub struct ExtensionCoverage {
     pub ast: ExtractionCoverage,
     pub symbols: ExtractionCoverage,
     pub ast_error_files: u64,
+    pub ast_missing_files: u64,
     pub files_with_errors: u64,
     pub files_with_skipped_extraction: u64,
 }
@@ -72,13 +73,16 @@ impl Indexer {
             let ast = summary.and_then(|s| s.ast_status.as_ref());
             let symbols = summary.and_then(|s| s.symbols_status.as_ref());
             let ast_errors = summary.is_some_and(|s| s.has_ast_errors);
+            let ast_missing = summary.is_some_and(|s| s.has_ast_missing);
             entry.ast.add(ast, summary.is_some_and(|s| s.has_ast));
             entry
                 .symbols
                 .add(symbols, summary.is_some_and(|s| s.has_symbols));
             entry.ast_error_files += u64::from(ast_errors);
+            entry.ast_missing_files += u64::from(ast_missing);
             entry.files_with_errors += u64::from(
                 ast_errors
+                    || ast_missing
                     || matches!(ast, Some(SymbolOutcomeStatus::Failed))
                     || matches!(symbols, Some(SymbolOutcomeStatus::Failed)),
             );

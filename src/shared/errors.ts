@@ -40,3 +40,5 @@ export interface ErrorEnvelope {
 
 export const createErrorEnvelope = (code: ErrorCode, message: string, details?: ErrorDetails): ErrorEnvelope => ({
   success: false,
+  error: { code, message, details },
+});

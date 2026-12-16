@@ -40,3 +40,4 @@ export class McpError extends Error {
       Error.captureStackTrace(this, McpError);
     }
   }
+}
