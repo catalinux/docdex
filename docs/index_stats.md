@@ -47,6 +47,8 @@ Locations refer to the **indexed generation**. A diagnostic file's `source_statu
 
 Each extension's `ast` and `symbols` objects also include `failed_reasons` and `skipped_reasons`, maps from recorded reason to file count. Missing/empty reason strings use `unspecified`. Explicitly skipped files are represented here, rather than mixed into the error file list. Orphan metadata and deleted lexical documents do not contribute.
 
+Recognized Git LFS pointers are indexed as path placeholders and explicitly record `skipped/lfs_pointer` for both AST and symbols. Their unchanged bytes do not require reindexing solely because extraction is omitted. Hydrating the file or replacing content with a pointer updates both outcomes and removes stale structural data. The `lfs_pointer_outcome_extractor` version marker requires one rebuild for older stores that omitted these outcomes.
+
 ## Source freshness
 
 `check_worktree=true` opts into reading indexed source files and comparing their SHA-256 hashes to the published manifest. The default does no source IO. The `freshness` object contains:

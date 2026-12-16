@@ -59,8 +59,12 @@ impl Indexer {
         };
 
         let language = doc_symbols::language_for_path(&ingest.rel_path);
-        let Some(language) = language else {
-            let reason = "unsupported_language";
+        if ingest.lfs_pointer || language.is_none() {
+            let reason = if ingest.lfs_pointer {
+                "lfs_pointer"
+            } else {
+                "unsupported_language"
+            };
             let payload = doc_symbols::build_symbols_payload(
                 store.repo_id(),
                 &ingest.rel_path,
@@ -93,7 +97,8 @@ impl Indexer {
                 warn!(target: "docdexd", error = ?err, rel_path = %ingest.rel_path, "failed to persist ast outcome");
             }
             return;
-        };
+        }
+        let language = language.expect("supported language was checked above");
 
         if let Some(err) = ingest.read_error.as_ref() {
             let payload = doc_symbols::build_symbols_payload(

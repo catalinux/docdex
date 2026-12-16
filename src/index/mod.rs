@@ -1429,9 +1429,7 @@ impl Indexer {
             stamp.bind(&ingest, self.config.repo_encryption().is_enabled());
             stamps.insert(ingest.rel_path.clone(), stamp);
             *processed_files = stamps.len() as u64;
-            if !ingest.lfs_pointer {
-                self.maybe_update_symbols(&ingest);
-            }
+            self.maybe_update_symbols(&ingest);
             if let Some(job) = self.reindex_job.lock().as_mut() {
                 if job.status == "running" {
                     job.processed_files = stamps.len() as u64;
@@ -1635,11 +1633,7 @@ impl Indexer {
         writer.delete_term(term);
         let ingest = self.add_document(&mut writer, path, Ok(content))?;
         stamp.bind(&ingest, self.config.repo_encryption().is_enabled());
-        if ingest.lfs_pointer {
-            self.delete_symbols_record(&rel);
-        } else {
-            self.maybe_update_symbols(&ingest);
-        }
+        self.maybe_update_symbols(&ingest);
         writer.commit()?;
         self.reader.reload()?;
         if self.symbols_store.is_some() {

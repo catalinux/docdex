@@ -9,6 +9,25 @@ from daemon import serve
 
 @unittest.skipUnless(os.environ.get("DOCDEX_TEST_BINARY"), "requires DOCDEX_TEST_BINARY")
 class IndexStatsContract(unittest.TestCase):
+    def test_lfs_pointer_has_explicit_skipped_outcomes_and_needs_no_rebuild(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root).resolve() / "repo"
+            repo.mkdir()
+            (repo / "pointer.md").write_text(
+                "version https://git-lfs.github.com/spec/v1\noid sha256:" + "ab" * 32 + "\nsize 1250\n",
+                encoding="utf-8")
+            with serve(Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo) as client:
+                for _ in range(2):
+                    stats = client.tool("docdex_stats", {"check_worktree": True}, 30)
+                    self.assertEqual(stats["structural_status"], "available")
+                    self.assertFalse(stats["generation"]["partial"])
+                    self.assertEqual(stats["freshness"]["source_matching_files"], 1)
+                    self.assertEqual(stats["freshness"]["requires_reindex_files"], 0)
+                    for lane in ("ast", "symbols"):
+                        self.assertEqual(stats["by_extension"][".md"][lane]["skipped_reasons"], {"lfs_pointer": 1})
+                        self.assertEqual(stats["by_extension"][".md"][lane]["missing"], 0)
+                    client.tool("docdex_index", {"paths": ["pointer.md"]}, 30)
+
     def test_extensions_outcomes_and_partial_publication(self):
         with tempfile.TemporaryDirectory() as root:
             repo = Path(root).resolve() / "repo"
