@@ -51,6 +51,29 @@ class IndexStatsContract(unittest.TestCase):
                 self.assertEqual(groups[".tsx"]["ast_error_files"], 0)
                 self.assertEqual(groups[".tsx"]["ast_missing_files"], 1)
                 self.assertEqual(groups[".tsx"]["files_with_errors"], 1)
+                self.assertEqual(groups[".txt"]["ast"]["skipped_reasons"], {"unsupported_language": 1})
+                self.assertEqual(stats["freshness"]["verification"], "not_checked")
+                self.assertEqual(stats["freshness"]["source_unknown_files"], 8)
+                self.assertEqual(stats["last_indexing"]["status"], "completed")
+                self.assertEqual(stats["last_indexing"]["processed_files"], 8)
+                self.assertGreaterEqual(stats["last_indexing"]["duration_ms"], 0)
+                self.assertIsNone(stats["last_indexing"]["error"])
+                details = client.tool("docdex_stats", {"diagnostics_limit": 1, "diagnostics_offset": 1,
+                                                       "check_worktree": True}, 30)
+                self.assertEqual(details["diagnostics"]["total_files"], 2)
+                self.assertEqual(len(details["diagnostics"]["files"]), 1)
+                diagnostic = details["diagnostics"]["files"][0]
+                self.assertEqual(diagnostic["path"], "missing.tsx")
+                self.assertEqual(diagnostic["source_status"], "matching")
+                self.assertEqual(diagnostic["ast_diagnostics"][0]["expected_token"], "}")
+                self.assertEqual(details["freshness"]["source_matching_files"], 8)
+                self.assertEqual(details["freshness"]["current_ast_files"], 4)
+                self.assertEqual(details["freshness"]["current_symbol_files"], 5)
+                self.assertEqual(details["freshness"]["requires_reindex_files"], 0)
+                self.assertEqual(client.tool("docdex_stats", {"diagnostics_limit": 1000}, 30)
+                                 ["diagnostics"]["limit"], 100)
+                with self.assertRaises(RuntimeError):
+                    client.tool("docdex_stats", {"diagnostics_limit": -1}, 30)
                 ast = client.tool("docdex_ast", {"path": "missing.tsx", "max_nodes": 1000}, 30)
                 missing = [node for node in ast["nodes"] if node["kind"] == "MISSING"]
                 self.assertEqual(len(missing), 1)
@@ -68,6 +91,10 @@ class IndexStatsContract(unittest.TestCase):
                     self.assertEqual(partial["by_extension"][".css"]["ast"]["with_data"], 0)
                     self.assertEqual(partial["by_extension"][".tsx"]["ast_missing_files"], 0)
                     self.assertEqual(partial["by_extension"][".tsx"]["files_with_errors"], 0)
+                    self.assertFalse(partial["diagnostics"]["available"])
+                    self.assertIsNone(partial["diagnostics"]["total_files"])
+                    self.assertEqual(partial["diagnostics"]["files"], [])
+                    self.assertEqual(partial["freshness"]["current_ast_files"], 0)
                 finally:
                     pending.unlink()
                 self.assertEqual(stats["generation"],

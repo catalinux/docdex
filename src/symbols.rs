@@ -257,10 +257,24 @@ pub struct AstSearchMatch {
 pub(crate) struct FileExtractionSummary {
     pub symbols_status: Option<SymbolOutcomeStatus>,
     pub ast_status: Option<SymbolOutcomeStatus>,
+    pub symbols_reason: Option<String>,
+    pub ast_reason: Option<String>,
+    pub symbols_error: Option<String>,
+    pub ast_error: Option<String>,
     pub has_symbols: bool,
     pub has_ast: bool,
     pub has_ast_errors: bool,
     pub has_ast_missing: bool,
+    pub diagnostics: Vec<AstDiagnostic>,
+}
+
+/// First stored recovery node of a given kind in a file.
+#[derive(Debug, Clone, Serialize)]
+pub struct AstDiagnostic {
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_token: Option<String>,
+    pub range: SymbolRange,
 }
 
 #[derive(Debug, Clone)]
@@ -703,7 +717,9 @@ impl SymbolsStore {
                 "WITH files AS (SELECT file_path FROM symbols_files UNION SELECT file_path FROM ast_files)
                  SELECT f.file_path, s.outcome_status, a.outcome_status,
                     EXISTS(SELECT 1 FROM symbols WHERE file_path=f.file_path),
-                    EXISTS(SELECT 1 FROM ast_nodes WHERE file_path=f.file_path)
+                    EXISTS(SELECT 1 FROM ast_nodes WHERE file_path=f.file_path),
+                    substr(s.outcome_reason,1,256), substr(a.outcome_reason,1,256),
+                    substr(s.outcome_error_summary,1,512), substr(a.outcome_error_summary,1,512)
                  FROM files f LEFT JOIN symbols_files s ON s.file_path=f.file_path
                  LEFT JOIN ast_files a ON a.file_path=f.file_path",
             )?;
@@ -715,10 +731,15 @@ impl SymbolsStore {
                     FileExtractionSummary {
                         symbols_status: symbols.as_deref().and_then(outcome_status_from_str),
                         ast_status: ast.as_deref().and_then(outcome_status_from_str),
+                        symbols_reason: row.get(5)?,
+                        ast_reason: row.get(6)?,
+                        symbols_error: row.get(7)?,
+                        ast_error: row.get(8)?,
                         has_symbols: row.get(3)?,
                         has_ast: row.get(4)?,
                         has_ast_errors: false,
                         has_ast_missing: false,
+                        diagnostics: Vec::new(),
                     },
                 ))
             })?;
@@ -729,18 +750,37 @@ impl SymbolsStore {
         }
         {
             let mut stmt = tx.prepare(
-                "SELECT DISTINCT file_path, kind FROM ast_nodes WHERE kind IN ('ERROR', 'MISSING')",
+                "SELECT n.file_path, n.kind, substr(n.name,1,256), n.line_start, n.start_col, n.line_end, n.end_col
+                 FROM ast_nodes n JOIN (
+                    SELECT file_path, kind, MIN(node_id) AS node_id FROM ast_nodes
+                    WHERE kind IN ('ERROR','MISSING') GROUP BY file_path, kind
+                 ) first ON n.file_path=first.file_path AND n.node_id=first.node_id
+                 ORDER BY n.file_path,n.kind",
             )?;
             for row in stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                let kind: String = row.get(1)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    AstDiagnostic {
+                        expected_token: if kind == "MISSING" { row.get(2)? } else { None },
+                        kind,
+                        range: SymbolRange {
+                            start_line: row.get(3)?,
+                            start_col: row.get(4)?,
+                            end_line: row.get(5)?,
+                            end_col: row.get(6)?,
+                        },
+                    },
+                ))
             })? {
-                let (path, kind) = row?;
+                let (path, diagnostic) = row?;
                 if let Some(summary) = summaries.get_mut(&path) {
-                    match kind.as_str() {
+                    match diagnostic.kind.as_str() {
                         "ERROR" => summary.has_ast_errors = true,
                         "MISSING" => summary.has_ast_missing = true,
                         _ => unreachable!(),
                     }
+                    summary.diagnostics.push(diagnostic);
                 }
             }
         }

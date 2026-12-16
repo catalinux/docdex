@@ -214,13 +214,23 @@ impl McpServer {
         self.ensure_project_root(project_root.as_deref())?;
         self.ensure_index_ready().await?;
         let indexer = self.indexer.clone();
-        let report = tokio::task::spawn_blocking(move || indexer.stats_with_extensions()).await??;
+        let options = crate::index::StatsOptions {
+            diagnostics_limit: args.diagnostics_limit.unwrap_or(20),
+            diagnostics_offset: args.diagnostics_offset,
+            check_worktree: args.check_worktree,
+        };
+        let report =
+            tokio::task::spawn_blocking(move || indexer.stats_with_options(options)).await??;
         let stats = report.stats;
         Ok(json!({
             "num_docs": stats.num_docs,
             "generation": report.generation,
             "structural_status": report.structural_status,
             "by_extension": report.by_extension,
+            "diagnostics": report.diagnostics,
+            "freshness": report.freshness,
+            "last_indexing": report.last_indexing,
+            "reindex_operation": report.reindex_operation,
             "state_dir": stats.state_dir.display().to_string(),
             "index_size_bytes": stats.index_size_bytes,
             "symbols_size_bytes": stats.symbols_size_bytes,
