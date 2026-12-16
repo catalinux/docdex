@@ -1,4 +1,4 @@
-use docdexd::index::{IndexConfig, Indexer};
+use docdexd::index::{IndexConfig, Indexer, StatsOptions};
 use std::fs;
 use tempfile::TempDir;
 
@@ -165,6 +165,11 @@ async fn missing_or_stale_metadata_is_not_reported_as_skipped_or_successful() ->
     assert_partitions(&partial);
     assert!(partial.generation.partial);
     assert_eq!(partial.structural_status, "partial");
+    assert!(!partial.diagnostics.available);
+    assert_eq!(partial.diagnostics.total_files, None);
+    assert!(partial.diagnostics.files.is_empty());
+    assert_eq!(partial.freshness.verification, "partial");
+    assert_eq!(partial.freshness.current_ast_files, 0);
     assert_eq!(partial.by_extension[".ts"].ast.with_data, 0);
     assert_eq!(partial.by_extension[".ts"].ast.missing, 1);
     fs::remove_file(indexer.state_dir().join("index.pending"))?;
@@ -336,9 +341,210 @@ async fn encrypted_coverage_never_opens_a_plaintext_structural_store() -> anyhow
     let report = indexer.stats_with_extensions()?;
     assert_partitions(&report);
     assert_eq!(report.structural_status, "disabled_encrypted");
+    assert!(!report.diagnostics.available);
+    assert_eq!(report.diagnostics.total_files, None);
+    assert_eq!(report.freshness.verification, "disabled_encrypted");
     assert_eq!(report.by_extension[".ts"].ast.missing, 1);
     assert_eq!(report.by_extension[".ts"].symbols.with_data, 0);
     assert!(!database.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn diagnostic_pages_include_recovery_locations_failures_and_reason_counts(
+) -> anyhow::Result<()> {
+    let (directory, indexer) = fixture()?;
+    let repo = directory.path().join("repo");
+    for (name, source) in [
+        ("a_missing.ts", "export class Missing { constructor() {}"),
+        ("b_error.rs", "fn broken( { ???"),
+        ("c_failure.vue", "<script lang=\"coffee\">value=1</script>"),
+        ("notes.txt", "plain text"),
+        ("README.md", "# Heading\n"),
+    ] {
+        fs::write(repo.join(name), source)?;
+    }
+    indexer.reindex_all().await?;
+    let all = indexer.stats_with_extensions()?;
+    assert_eq!(all.diagnostics.total_files, Some(3));
+    assert_eq!(
+        all.diagnostics
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a_missing.ts", "b_error.rs", "c_failure.vue"]
+    );
+    assert_eq!(
+        all.by_extension[".txt"].ast.skipped_reasons["unsupported_language"],
+        1
+    );
+    assert_eq!(
+        all.by_extension[".md"].ast.skipped_reasons["unsupported_language"],
+        1
+    );
+    assert_eq!(
+        all.by_extension[".vue"].ast.failed_reasons["extract_failed (vue)"],
+        1
+    );
+    assert!(all.diagnostics.files[2]
+        .ast_failure
+        .as_ref()
+        .unwrap()
+        .error_summary
+        .is_some());
+    let missing = &all.diagnostics.files[0].ast_diagnostics[0];
+    assert_eq!(missing.kind, "MISSING");
+    assert_eq!(missing.expected_token.as_deref(), Some("}"));
+    assert_eq!(missing.range.start_col, missing.range.end_col);
+    let page = indexer.stats_with_options(StatsOptions {
+        diagnostics_limit: 1,
+        diagnostics_offset: 1,
+        ..StatsOptions::default()
+    })?;
+    assert_eq!(page.diagnostics.total_files, Some(3));
+    assert!(page.diagnostics.truncated);
+    assert_eq!(page.diagnostics.files[0].path, "b_error.rs");
+    assert_eq!(page.diagnostics.files[0].ast_diagnostics[0].kind, "ERROR");
+    let count = indexer.stats_with_options(StatsOptions {
+        diagnostics_limit: 0,
+        ..StatsOptions::default()
+    })?;
+    assert!(count.diagnostics.files.is_empty());
+    assert_eq!(count.diagnostics.total_files, Some(3));
+    assert!(count.diagnostics.truncated);
+    let beyond = indexer.stats_with_options(StatsOptions {
+        diagnostics_limit: usize::MAX,
+        diagnostics_offset: usize::MAX,
+        ..StatsOptions::default()
+    })?;
+    assert_eq!(beyond.diagnostics.limit, 100);
+    assert!(beyond.diagnostics.files.is_empty());
+    assert!(!beyond.diagnostics.truncated);
+    fs::write(repo.join("b_error.rs"), "fn valid() {}")?;
+    let changed = indexer.stats_with_options(StatsOptions {
+        check_worktree: true,
+        ..StatsOptions::default()
+    })?;
+    assert_eq!(changed.diagnostics.files[1].source_status, "changed");
+    // Structural orphans never become diagnostics for live indexed files.
+    let store = docdexd::symbols::SymbolsStore::new(indexer.repo_root(), indexer.state_dir())?;
+    let ast = indexer.read_ast("a_missing.ts", 1000)?.unwrap();
+    store.upsert_ast("orphan.ts", &ast)?;
+    assert_eq!(
+        indexer.stats_with_extensions()?.diagnostics.total_files,
+        Some(3)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn freshness_hashes_sources_and_distinguishes_changes_deletions_and_missing_metadata(
+) -> anyhow::Result<()> {
+    let (directory, indexer) = fixture()?;
+    let repo = directory.path().join("repo");
+    for name in ["changed.ts", "gone.ts", "needs.ts"] {
+        fs::write(repo.join(name), "export const value = 1;")?;
+    }
+    indexer.reindex_all().await?;
+    let default = indexer.stats_with_extensions()?;
+    assert_eq!(default.freshness.verification, "not_checked");
+    assert_eq!(default.freshness.source_unknown_files, 3);
+    assert_eq!(default.freshness.current_ast_files, 0);
+    let options = StatsOptions {
+        check_worktree: true,
+        ..StatsOptions::default()
+    };
+    let checked = indexer.stats_with_options(options.clone())?;
+    assert_eq!(checked.freshness.source_matching_files, 3);
+    assert_eq!(checked.freshness.current_ast_files, 3);
+    assert_eq!(checked.freshness.current_symbol_files, 3);
+    let changed = repo.join("changed.ts");
+    let modified = fs::metadata(&changed)?.modified()?;
+    fs::write(&changed, "export const value = 2;")?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&changed)?
+        .set_times(fs::FileTimes::new().set_modified(modified))?;
+    assert_eq!(fs::metadata(&changed)?.modified()?, modified);
+    fs::remove_file(repo.join("gone.ts"))?;
+    let store = docdexd::symbols::SymbolsStore::new(indexer.repo_root(), indexer.state_dir())?;
+    store.delete_symbols("needs.ts")?;
+    let stale = indexer.stats_with_options(options)?;
+    assert_eq!(stale.freshness.source_changed_files, 1);
+    assert_eq!(stale.freshness.source_missing_files, 1);
+    assert_eq!(stale.freshness.source_matching_files, 1);
+    assert_eq!(stale.freshness.requires_reindex_files, 3);
+    assert_eq!(stale.freshness.current_ast_files, 0);
+    assert_eq!(stale.freshness.current_symbol_files, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn indexing_telemetry_survives_reopen_and_records_failed_attempts() -> anyhow::Result<()> {
+    let (directory, indexer) = fixture()?;
+    let repo = directory.path().join("repo");
+    fs::write(repo.join("example.ts"), "export const value = 1;")?;
+    assert!(indexer.stats_with_extensions()?.last_indexing.is_none());
+    indexer.reindex_all().await?;
+    let success = indexer.stats_with_extensions()?.last_indexing.unwrap();
+    assert_eq!(success.status, "completed");
+    assert_eq!(success.processed_files, 1);
+    assert!(success.finished_at_epoch_ms >= success.started_at_epoch_ms);
+    assert!(success.error.is_none());
+    let reader = Indexer::with_config_read_only(repo, indexer.config().clone())?;
+    assert_eq!(
+        reader
+            .stats_with_extensions()?
+            .last_indexing
+            .unwrap()
+            .started_at_epoch_ms,
+        success.started_at_epoch_ms
+    );
+    let pending = indexer.state_dir().join("index.pending");
+    fs::create_dir(&pending)?;
+    assert!(indexer.reindex_all().await.is_err());
+    let failure = reader.stats_with_extensions()?.last_indexing.unwrap();
+    assert_eq!(failure.status, "failed");
+    assert_eq!(failure.processed_files, 0);
+    assert!(failure.error.is_some());
+    fs::remove_dir(pending)?;
+    indexer.reindex_all().await?;
+    assert_eq!(
+        reader
+            .stats_with_extensions()?
+            .last_indexing
+            .unwrap()
+            .status,
+        "completed"
+    );
+    let path = indexer.state_dir().join("last_indexing.json");
+    fs::write(&path, "invalid JSON")?;
+    assert!(reader.stats_with_extensions()?.last_indexing.is_none());
+    let mut foreign = serde_json::to_value(success)?;
+    foreign["repository"] = serde_json::json!("other-repository");
+    fs::write(path, serde_json::to_vec(&foreign)?)?;
+    assert!(reader.stats_with_extensions()?.last_indexing.is_none());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn freshness_does_not_follow_replaced_source_symlinks() -> anyhow::Result<()> {
+    let (directory, indexer) = fixture()?;
+    let path = directory.path().join("repo/example.ts");
+    fs::write(&path, "export const value = 1;")?;
+    indexer.reindex_all().await?;
+    let outside = directory.path().join("outside.ts");
+    fs::write(&outside, "export const value = 1;")?;
+    fs::remove_file(&path)?;
+    std::os::unix::fs::symlink(outside, path)?;
+    let report = indexer.stats_with_options(StatsOptions {
+        check_worktree: true,
+        ..StatsOptions::default()
+    })?;
+    assert_eq!(report.freshness.source_matching_files, 0);
+    assert_eq!(report.freshness.source_unknown_files, 1);
     Ok(())
 }
 

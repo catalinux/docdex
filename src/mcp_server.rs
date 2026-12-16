@@ -5755,13 +5755,16 @@ impl McpServer {
                 name: "docdex_stats",
                 title: "Repo Stats",
                 description:
-                    "Inspect index metadata and per-extension file coverage: AST/symbol outcomes, stored data, errors, and skipped extraction. Check structural_status before interpreting coverage.",
+                    "Inspect index coverage, paginated AST/extraction diagnostics, outcome reasons, and last full indexing telemetry. Set check_worktree for SHA-256 freshness of indexed files. Check structural_status before interpreting coverage.",
                 annotations: Some(annotations_with_priority(0.5)),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "project_root": { "type": "string", "description": "Repo root; must match the MCP server repo (required unless initialize set a default)" },
-                        "repo_path": { "type": "string", "description": "Alias for project_root (same rules)" }
+                        "repo_path": { "type": "string", "description": "Alias for project_root (same rules)" },
+                        "diagnostics_limit": { "type": "integer", "minimum": 0, "default": 20, "description": "Diagnostic files per page; clamped to 100. Zero returns totals only." },
+                        "diagnostics_offset": { "type": "integer", "minimum": 0, "default": 0, "description": "Offset among diagnostic files, ordered by repository-relative path." },
+                        "check_worktree": { "type": "boolean", "default": false, "description": "Read and SHA-256 verify indexed source files against their published content hashes." }
                     }
                 }),
             },

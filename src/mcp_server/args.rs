@@ -95,6 +95,12 @@ pub(super) struct IndexArgs {
 #[derive(Deserialize)]
 pub(super) struct StatsArgs {
     #[serde(default)]
+    pub(super) diagnostics_limit: Option<usize>,
+    #[serde(default)]
+    pub(super) diagnostics_offset: usize,
+    #[serde(default)]
+    pub(super) check_worktree: bool,
+    #[serde(default)]
     pub(super) project_root: Option<PathBuf>,
     #[serde(default, alias = "repoPath")]
     pub(super) repo_path: Option<PathBuf>,
