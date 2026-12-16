@@ -260,6 +260,7 @@ pub(crate) struct FileExtractionSummary {
     pub has_symbols: bool,
     pub has_ast: bool,
     pub has_ast_errors: bool,
+    pub has_ast_missing: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -717,6 +718,7 @@ impl SymbolsStore {
                         has_symbols: row.get(3)?,
                         has_ast: row.get(4)?,
                         has_ast_errors: false,
+                        has_ast_missing: false,
                     },
                 ))
             })?;
@@ -726,11 +728,19 @@ impl SymbolsStore {
             }
         }
         {
-            let mut stmt =
-                tx.prepare("SELECT DISTINCT file_path FROM ast_nodes WHERE kind='ERROR'")?;
-            for row in stmt.query_map([], |row| row.get::<_, String>(0))? {
-                if let Some(summary) = summaries.get_mut(&row?) {
-                    summary.has_ast_errors = true;
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT file_path, kind FROM ast_nodes WHERE kind IN ('ERROR', 'MISSING')",
+            )?;
+            for row in stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })? {
+                let (path, kind) = row?;
+                if let Some(summary) = summaries.get_mut(&path) {
+                    match kind.as_str() {
+                        "ERROR" => summary.has_ast_errors = true,
+                        "MISSING" => summary.has_ast_missing = true,
+                        _ => unreachable!(),
+                    }
                 }
             }
         }
@@ -1744,6 +1754,7 @@ fn unique_legacy_path(base: &Path) -> PathBuf {
 pub(crate) fn current_parser_versions() -> serde_json::Value {
     serde_json::json!({
         "tree_sitter": TREE_SITTER_VERSION,
+        "ast_missing_node_extractor": "1",
         "tree_sitter_css": "0.23.2",
         "css_symbol_extractor": "1",
         "tree_sitter_scss_modern": "0.4.0-abi14",
@@ -2810,15 +2821,23 @@ fn collect_ast_nodes<'a>(
         *total_nodes = (*total_nodes).saturating_add(1);
         if nodes.len() < AST_NODE_STORE_LIMIT {
             let (start_line, start_col, end_line, end_col) = node_range(node);
-            let name = match language {
-                SourceLanguage::Css => css::node_name(content, node),
-                SourceLanguage::Scss => scss::node_name(content, node),
-                _ => node_name_value(content, node),
+            // Tree-sitter can recover from invalid syntax by inserting a missing
+            // token instead of producing ERROR. Preserve it as a queryable kind,
+            // with the expected token in name and its original zero-width range.
+            let (kind, name) = if node.is_missing() {
+                ("MISSING".to_string(), Some(node.kind().to_string()))
+            } else {
+                let name = match language {
+                    SourceLanguage::Css => css::node_name(content, node),
+                    SourceLanguage::Scss => scss::node_name(content, node),
+                    _ => node_name_value(content, node),
+                };
+                (node.kind().to_string(), name)
             };
             nodes.push(AstNode {
                 id,
                 parent_id,
-                kind: node.kind().to_string(),
+                kind,
                 field: field_name,
                 name,
                 is_named: node.is_named(),

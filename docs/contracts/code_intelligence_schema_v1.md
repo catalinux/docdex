@@ -81,12 +81,14 @@ AST responses represent Tree-sitter node ranges for a repo file.
 
 - `id` (integer, required): unique per-file node id.
 - `parent_id` (integer, optional): parent node id.
-- `kind` (string, required): Tree-sitter node kind.
+- `kind` (string, required): Tree-sitter node kind, or `MISSING` for a token inserted during parser recovery.
 - `field` (string, optional): field name on the parent node, when available.
-- `name` (string, optional): best-effort identifier name extracted from the node.
+- `name` (string, optional): best-effort identifier name; for `MISSING`, the expected token kind (for example `}`).
 - `is_named` (boolean, required)
 - `range` (object, required): 1-based positions within `file`.
   - `start_line`, `start_col`, `end_line`, `end_col` (integers)
+
+Missing-token ranges are zero-width at the recovery insertion point. Both `ERROR` and `MISSING` indicate syntax diagnostics even when extraction outcome is `ok`. `MISSING` is stored in the existing kind/name columns, so no database schema change is required; the parser/extractor version change requires reindexing older records.
 
 Notes:
 

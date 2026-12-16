@@ -1,6 +1,6 @@
 import { McpError, McpErrorCode } from '../errors.js';
 import { validateRepoScope } from '../context/assembly.js';
-import { ToolHandler, ToolResult } from './types.js'; // Assumed existing types
+import type { ToolHandler, ToolResult } from './types.js';
 
 /**
  * Wraps a raw tool handler with the repo isolation gate and error mapping.
@@ -43,3 +43,19 @@ export function withRepoGate(handler: ToolHandler): ToolHandler {
         return {
           isError: true,
           content: [{ type: 'text', text: JSON.stringify({
+            code: error.code,
+            message: error.message,
+            details: error.details,
+          }) }],
+        };
+      }
+      return {
+        isError: true,
+        content: [{ type: 'text', text: JSON.stringify({
+          code: McpErrorCode.INTERNAL_ERROR,
+          message: 'An internal error occurred.',
+        }) }],
+      };
+    }
+  };
+}

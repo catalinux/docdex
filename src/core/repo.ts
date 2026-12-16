@@ -1,5 +1,3 @@
-import { ErrorCode, createErrorEnvelope } from '../shared/errors';
-
 /**
  * Result of repo normalization and resolution.
  */
@@ -51,10 +49,14 @@ export function normalizeRepoIdentifier(input: string): string | null {
  */
 export async function resolveRepoIdentity(
   repoId: string,
-  repoStore: { get: (id: string) => Promise<{ fingerprint: string; indexedAt: number } | null> }
+  repoStore: { get: (id: string) => Promise<{ fingerprint: string; indexedAt: number; isStale?: boolean } | null> }
 ): Promise<RepoIdentity> {
   const record = await repoStore.get(repoId);
   return {
     id: repoId,
     fingerprint: record?.fingerprint || null,
     isIndexed: !!record,
+    // The store owns freshness policy; timestamps alone do not define an expiry.
+    isStale: record?.isStale ?? false,
+  };
+}
