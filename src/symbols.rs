@@ -1795,6 +1795,7 @@ pub(crate) fn current_parser_versions() -> serde_json::Value {
     serde_json::json!({
         "tree_sitter": TREE_SITTER_VERSION,
         "ast_missing_node_extractor": "1",
+        "lfs_pointer_outcome_extractor": "1",
         "tree_sitter_css": "0.23.2",
         "css_symbol_extractor": "1",
         "tree_sitter_scss_modern": "0.4.0-abi14",
