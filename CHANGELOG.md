@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Proposed a repo-scoped session graph contract for coding agents and replay tests.
 - Fixed MCP session recovery after idle expiry or backend loss. Stale sessions return HTTP 404 so clients can initialize again. Cleanup preserves queued and running requests, and Docdex does not replay tool calls.
 
 ## 0.2.103
