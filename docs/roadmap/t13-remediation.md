@@ -65,4 +65,3 @@ Ultima rulare a măsurat JSON cl100k_base 204/204/205 și o200k_base 197/201/200
 | fix-workspace-final | 0 | 434987 |
 
 Suma duratelor comenzilor este 2307591 ms. Include compilări și așteptări, deci nu reprezintă timpul exclusiv CPU sau costul incremental al TDD.
-

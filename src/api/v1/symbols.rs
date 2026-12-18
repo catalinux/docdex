@@ -32,15 +32,13 @@ pub async fn symbols_handler(
     headers: HeaderMap,
     Query(params): Query<SymbolsQuery>,
 ) -> Response {
-    let repo = match super::shared::resolve_repo_with_index(
+    let repo = match super::shared::resolve_repo_request(
         &state,
         &headers,
         params.repo_id.as_deref(),
         None,
         false,
-    )
-    .await
-    {
+    ) {
         Ok(repo) => repo,
         Err(response) => return response,
     };
@@ -65,6 +63,12 @@ pub async fn symbols_handler(
             ERR_STALE_INDEX,
             "symbols require reindex after parser version change; run `docdexd index --repo <path>`",
         );
+    }
+
+    // Report parser drift before index bootstrapping can rebuild symbols and
+    // erase the stale state that this endpoint must expose to the caller.
+    if let Err(response) = super::shared::ensure_repo_index_ready(&state, &repo).await {
+        return response;
     }
 
     let raw_path = match params.path.as_deref().map(str::trim) {

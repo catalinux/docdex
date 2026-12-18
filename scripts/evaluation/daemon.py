@@ -65,7 +65,7 @@ GENERATED_RANKING_MODES = ("off", "shadow", "on")
 
 
 @contextmanager
-def serve(binary, repo, generated_ranking=None, *, state_root=None, library_sources=None,
+def serve(binary, repo, generated_ranking="off", *, state_root=None, library_sources=None,
           mcp_max_results=None, admin_token=None, pdf_python=None, tesseract=None):
     if generated_ranking is not None and generated_ranking not in GENERATED_RANKING_MODES:
         raise ValueError("invalid generated ranking mode")

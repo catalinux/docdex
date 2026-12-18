@@ -1,0 +1,229 @@
+{
+  "archive": "T13-ci-remediation-evidence.zip",
+  "sha256": "b687c1ab572e259c692e3937506ee69ebab237b313163cff062c178eba65802b",
+  "bytes": 444197,
+  "policy_sha256": "36310d2f19ef3d7fd7d6f4289d1c374e1267f42748b26d83ba40f164e4e14e8f",
+  "costs": {
+    "phases": {
+      "red": {
+        "command": "C:/Users/Catalin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe",
+        "args": [
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "scripts/evaluation",
+          "-p",
+          "test_ci_contract.py",
+          "-v"
+        ],
+        "cwd": "//?/C:/Users/Catalin/.codex/worktrees/t13-closeout/docdex",
+        "duration_ms": 382,
+        "exit_code": 1
+      },
+      "green": {
+        "command": "C:/Users/Catalin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe",
+        "args": [
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "scripts/evaluation",
+          "-p",
+          "test_ci_contract.py",
+          "-v"
+        ],
+        "cwd": "//?/C:/Users/Catalin/.codex/worktrees/t13-closeout/docdex",
+        "duration_ms": 173,
+        "exit_code": 0
+      },
+      "refactor": {
+        "command": "C:/Users/Catalin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe",
+        "args": [
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "scripts/evaluation",
+          "-p",
+          "test_ci_contract.py",
+          "-v"
+        ],
+        "cwd": "//?/C:/Users/Catalin/.codex/worktrees/t13-closeout/docdex",
+        "duration_ms": 899,
+        "exit_code": 0
+      },
+      "python-local": {
+        "command": "C:/Users/Catalin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe",
+        "args": [
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "scripts/evaluation",
+          "-v"
+        ],
+        "cwd": "//?/C:/Users/Catalin/.codex/worktrees/t13-closeout/docdex",
+        "duration_ms": 27649,
+        "exit_code": 1
+      },
+      "python-green": {
+        "command": "C:/Users/Catalin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe",
+        "args": [
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "scripts/evaluation",
+          "-v"
+        ],
+        "cwd": "//?/C:/Users/Catalin/.codex/worktrees/t13-closeout/docdex",
+        "duration_ms": 9154,
+        "exit_code": 0
+      },
+      "final-config": {
+        "command": "C:/Users/Catalin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe",
+        "args": [
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "scripts/evaluation",
+          "-p",
+          "test_ci_contract.py",
+          "-v"
+        ],
+        "cwd": "//?/C:/Users/Catalin/.codex/worktrees/t13-closeout/docdex",
+        "duration_ms": 197,
+        "exit_code": 0
+      },
+      "format-red": {
+        "command": "cargo",
+        "args": [
+          "fmt",
+          "--all",
+          "--",
+          "--check"
+        ],
+        "cwd": "//?/C:/Users/Catalin/.codex/worktrees/t13-closeout/docdex",
+        "duration_ms": 30242,
+        "exit_code": 1
+      },
+      "format-green": {
+        "command": "cargo",
+        "args": [
+          "fmt",
+          "--all",
+          "--",
+          "--check"
+        ],
+        "cwd": "//?/C:/Users/Catalin/.codex/worktrees/t13-closeout/docdex",
+        "duration_ms": 10334,
+        "exit_code": 0
+      },
+      "windows-gate-red": {
+        "command": "C:/Users/Catalin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe",
+        "args": [
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "scripts/evaluation",
+          "-p",
+          "test_ci_contract.py",
+          "-v"
+        ],
+        "cwd": "//?/C:/Users/Catalin/.codex/worktrees/t13-closeout/docdex",
+        "duration_ms": 506,
+        "exit_code": 1
+      },
+      "windows-gate-green": {
+        "command": "C:/Users/Catalin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe",
+        "args": [
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "scripts/evaluation",
+          "-p",
+          "test_ci_contract.py",
+          "-v"
+        ],
+        "cwd": "//?/C:/Users/Catalin/.codex/worktrees/t13-closeout/docdex",
+        "duration_ms": 237,
+        "exit_code": 0
+      },
+      "windows-gate-verify": {
+        "command": "C:/Users/Catalin/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe",
+        "args": [
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "scripts/evaluation",
+          "-p",
+          "test_ci_contract.py",
+          "-v"
+        ],
+        "cwd": "//?/C:/Users/Catalin/.codex/worktrees/t13-closeout/docdex",
+        "duration_ms": 209,
+        "exit_code": 0
+      },
+      "node-windows-before": {
+        "command": "node",
+        "args": [
+          "--test",
+          "npm/test/daemon_version.test.js",
+          "npm/test/installer_rollback_reporting.test.js",
+          "npm/test/npm_tarball_contents.test.js",
+          "npm/test/package_contents.test.js",
+          "npm/test/packaging_guardrails.test.js"
+        ],
+        "cwd": "//?/C:/Users/Catalin/.codex/worktrees/t13-closeout/docdex",
+        "duration_ms": 590,
+        "exit_code": 1
+      },
+      "node-windows-after": {
+        "command": "node",
+        "args": [
+          "--test",
+          "npm/test/daemon_version.test.js",
+          "npm/test/installer_rollback_reporting.test.js",
+          "npm/test/npm_tarball_contents.test.js",
+          "npm/test/package_contents.test.js",
+          "npm/test/packaging_guardrails.test.js"
+        ],
+        "cwd": "//?/C:/Users/Catalin/.codex/worktrees/t13-closeout/docdex",
+        "duration_ms": 3927,
+        "exit_code": 0
+      },
+      "node-windows-full": {
+        "command": "node",
+        "args": [
+          "--test"
+        ],
+        "cwd": "//?/C:/Users/Catalin/.codex/worktrees/t13-closeout/docdex/npm",
+        "duration_ms": 13527,
+        "exit_code": 0
+      }
+    },
+    "local_validation_duration_ms": 98026,
+    "monetary_cost_usd": null,
+    "assistant_billable_tokens": null,
+    "notes": [
+      "Durations include startup and compilation; not CPU or total conversation time.",
+      "Windows Node before/after is fixture infrastructure verification, not a missing product behavior Red.",
+      "Historical costs and errors remain unchanged in original archives.",
+      "GitHub timing API raw responses retained; zero billable ms is an API value, not assistant cost."
+    ]
+  }
+}
