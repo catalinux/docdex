@@ -1,5 +1,8 @@
 # Session Graph PR1 validation
 
+The original measurements below describe PR1 commit `8bd9f1f`. A follow-up
+recipient-link correction is recorded separately at the end of this report.
+
 PR1 adds an offline structural replay command. The reader consumes bounded JSONL
 records and keeps compact structural events; replay reconstructs metadata lineage,
 filters inherited/guardian activity and correlates prior tool calls within each
@@ -114,9 +117,11 @@ corresponding fixes and subsequently passed unchanged.
 
 ## Scope and remaining uncertainty
 
-The supplied dataset's spawn results expose task names that do not match available
+The original replay's supplied dataset exposed task names that did not match available
 thread IDs or agent paths. Seven local spawn calls and their outputs are verified;
-their individual target links remain unresolved with explicit diagnostics.
+their individual target links were unresolved with explicit diagnostics. The
+recipient-link correction below closes this gap without changing the original
+measurements or inventing temporal associations.
 Parent-child metadata reconstruction is validated independently. No temporal or
 semantic inference is used to invent the missing links.
 
@@ -125,6 +130,42 @@ identities are flagged and retained as potentially revised records; equal text
 does not deduplicate legitimate actions. Identity-based inherited-prefix recovery
 requires at least two contiguous, timestamped identified parent records.
 
-PR2 retains incremental generations/checkpoints, transactional persistence,
-KnowledgeStore projection, temporal decisions, semantic interpretation and live
-integration. PR1 does not advertise `session_graph_v1`.
+PR2 is limited to incremental persistence, generations/checkpoints and idempotent
+replay. KnowledgeStore projection belongs to PR3; semantic interpretation belongs
+to PR4. Temporal decisions and live integration remain outside this correction.
+PR1 does not advertise `session_graph_v1`.
+
+## Recipient-link correction after PR1 merge
+
+The structural `task_name → child agent_message.recipient` relationship supplies
+the missing target evidence. Replay indexes exact recipient aliases by declared
+parent and distinct child source. It uses this index only when direct ID/path
+matching has no candidate; an ambiguous direct identity cannot be overridden.
+Only local, selected child messages qualify. Inherited recipient messages and
+inherited spawn copies cannot establish a link, even when explicitly included
+in the inventory. Recipient aliases are retained internally as structural data,
+bounded at 64 KiB, and are not serialized. Message bodies remain skipped.
+
+| Follow-up validation | Expected | Actual |
+| --- | ---: | ---: |
+| Local spawn targets resolved | 7 | 7 |
+| Distinct child targets | 7 | 7 |
+| Links established through recipient evidence | 7 | 7 |
+| Agreements with independent relationships.json | 7 | 7 |
+| Unresolved spawn targets/diagnostics | 0 | 0 |
+| Structural errors | 0 | 0 |
+
+All original acceptance counters remain unchanged, including 46,338 raw events,
+93 inherited working events, 4,182 matched calls and 4 orphan outputs. Both final
+strict dataset replays exited zero and produced deterministic output outside
+runtime metrics. Internal times were 4,717.72/4,545.06 ms, throughput
+9,822.11/10,195.24 events/s, observed peak working set 47,366,144/47,296,512 bytes,
+and external wall times 8,603.56/8,317.78 ms with the same measurement method.
+
+Two new positive regression cases failed before implementation. After the fix,
+49 conversation-module tests passed (24 replay tests plus 25 existing tests),
+as did the offline CLI integration test. The additional fixtures cover repeated
+aliases within one child, different/missing parents, multiple candidate children,
+excluded guardian records, ordinary messages, inherited messages/spawns, direct
+identity precedence and ambiguous direct identities. No private payload or
+identifier was copied into those fixtures or this report.

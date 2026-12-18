@@ -99,6 +99,10 @@ pub struct Event {
     pub child_thread_id: Option<String>,
     #[serde(skip)]
     pub(crate) spawn_target: Option<String>,
+    #[serde(skip)]
+    pub(crate) spawn_task_name: Option<String>,
+    #[serde(skip)]
+    pub(crate) recipient: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -108,6 +112,8 @@ pub struct CallRecord {
     pub status: &'static str,
     pub is_spawn: bool,
     pub child_thread_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child_link_basis: Option<&'static str>,
 }
 
 /// Fixed codes only: never include parser errors or any source payload.

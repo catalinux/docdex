@@ -48,6 +48,8 @@ struct Fields<'a> {
     source: Option<&'a RawValue>,
     #[serde(borrow)]
     output: Option<&'a RawValue>,
+    #[serde(borrow)]
+    recipient: Option<&'a RawValue>,
 }
 
 pub(super) struct SourceThread {
@@ -148,6 +150,8 @@ fn empty_event(ordinal: usize, byte_offset: u64) -> Event {
         matched_ordinal: None,
         child_thread_id: None,
         spawn_target: None,
+        spawn_task_name: None,
+        recipient: None,
     }
 }
 
@@ -269,7 +273,12 @@ fn metadata(fields: &Fields<'_>, ordinal: usize) -> MetadataRecord {
     }
 }
 
-fn spawn_result(raw: Option<&RawValue>) -> Option<String> {
+struct SpawnResult {
+    target: Option<String>,
+    task_name: Option<String>,
+}
+
+fn spawn_result(raw: Option<&RawValue>) -> Option<SpawnResult> {
     let raw = raw?;
     if raw.get().len() > MAX_SPAWN_RESULT_BYTES {
         return None;
@@ -282,9 +291,16 @@ fn spawn_result(raw: Option<&RawValue>) -> Option<String> {
     } else {
         &output
     };
-    ["agent_id", "thread_id", "task_name"]
+    let target = ["agent_id", "thread_id", "task_name"]
         .iter()
-        .find_map(|key| object.get(key).and_then(Value::as_str).map(str::to_owned))
+        .find_map(|key| object.get(key).and_then(Value::as_str).map(str::to_owned));
+    Some(SpawnResult {
+        target,
+        task_name: object
+            .get("task_name")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
 }
 
 pub(super) fn read_thread(
@@ -383,6 +399,14 @@ pub(super) fn read_thread(
         }
         event.event_id = fields.id.clone();
         event.call_id = fields.call_id.clone();
+        if matches!(envelope.kind.as_str(), "response_item" | "event_msg")
+            && header.kind == "agent_message"
+        {
+            event.recipient = fields
+                .recipient
+                .filter(|raw| raw.get().len() <= MAX_SPAWN_RESULT_BYTES)
+                .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok());
+        }
         if envelope.kind == "session_meta" {
             records.push(metadata(&fields, ordinal));
             agent_paths.push(fields.agent_path.clone());
@@ -423,7 +447,10 @@ pub(super) fn read_thread(
                         .as_ref()
                         .is_some_and(|id| spawn_calls.contains(id))
                     {
-                        event.spawn_target = spawn_result(fields.output);
+                        if let Some(result) = spawn_result(fields.output) {
+                            event.spawn_target = result.target;
+                            event.spawn_task_name = result.task_name;
+                        }
                     }
                 }
                 _ => {}

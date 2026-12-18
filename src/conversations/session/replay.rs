@@ -212,6 +212,7 @@ fn correlate(thread: &mut SourceThread, diagnostics: &mut Vec<Diagnostic>) {
                         status: "missing_call_id",
                         is_spawn: event.is_spawn,
                         child_thread_id: None,
+                        child_link_basis: None,
                     },
                 );
             } else {
@@ -236,6 +237,7 @@ fn correlate(thread: &mut SourceThread, diagnostics: &mut Vec<Diagnostic>) {
                     status: "unmatched",
                     is_spawn: event.is_spawn,
                     child_thread_id: None,
+                    child_link_basis: None,
                 },
             );
         } else {
@@ -284,29 +286,50 @@ fn correlate(thread: &mut SourceThread, diagnostics: &mut Vec<Diagnostic>) {
 }
 
 fn link_delegations(threads: &mut [SourceThread], diagnostics: &mut Vec<Diagnostic>) {
-    // Results can name an agent ID or a canonical task path. Never match by time.
-    let mut targets: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    // Both indexes are scoped by the declared parent. Repeated messages from
+    // one child are one candidate, while aliases shared by children stay ambiguous.
+    let mut targets: BTreeMap<(&str, &str), BTreeSet<usize>> = BTreeMap::new();
+    let mut recipients: BTreeMap<(&str, &str), BTreeSet<usize>> = BTreeMap::new();
     for (i, thread) in threads.iter().enumerate() {
+        let Some(parent) = thread.report.parent_thread_id.as_deref() else {
+            continue;
+        };
         targets
-            .entry(thread.report.thread_id.clone())
+            .entry((parent, &thread.report.thread_id))
             .or_default()
-            .push(i);
+            .insert(i);
         if let Some(path) = &thread.agent_path {
-            targets.entry(path.clone()).or_default().push(i);
+            targets.entry((parent, path)).or_default().insert(i);
+        }
+        for event in &thread.events {
+            if event.selected && !event.inherited {
+                if let Some(recipient) = event.recipient.as_deref() {
+                    recipients.entry((parent, recipient)).or_default().insert(i);
+                }
+            }
         }
     }
+    // Resolve into owned IDs before updating events; the indexes borrow only
+    // compact structural strings and never retain message bodies.
+    let mut links = Vec::new();
     for source in 0..threads.len() {
+        let local_spawns: BTreeSet<usize> = threads[source]
+            .events
+            .iter()
+            .filter(|event| event.is_spawn && !event.inherited)
+            .map(|event| event.ordinal)
+            .collect();
         let spawn_records: BTreeMap<usize, usize> = threads[source]
             .report
             .calls
             .iter()
             .enumerate()
-            .filter(|(_, record)| record.is_spawn)
+            .filter(|(_, record)| record.is_spawn && local_spawns.contains(&record.call_ordinal))
             .map(|(index, record)| (record.call_ordinal, index))
             .collect();
         for index in 0..threads[source].events.len() {
             let event = &threads[source].events[index];
-            if !event.selected || !event.is_output {
+            if !event.selected || event.inherited || !event.is_output {
                 continue;
             }
             let Some(call_ordinal) = event.matched_ordinal else {
@@ -315,22 +338,34 @@ fn link_delegations(threads: &mut [SourceThread], diagnostics: &mut Vec<Diagnost
             let Some(&record_index) = spawn_records.get(&call_ordinal) else {
                 continue;
             };
-            let target = event.spawn_target.as_ref().and_then(|v| targets.get(v));
-            let candidates: Vec<usize> = target
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|&i| {
-                    threads[i].report.parent_thread_id.as_deref()
-                        == Some(&threads[source].report.thread_id)
-                })
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            if let [child] = candidates.as_slice() {
-                let id = threads[*child].report.thread_id.clone();
-                threads[source].events[index].child_thread_id = Some(id.clone());
-                threads[source].report.calls[record_index].child_thread_id = Some(id);
+            let parent = threads[source].report.thread_id.as_str();
+            let direct = event
+                .spawn_target
+                .as_deref()
+                .and_then(|target| targets.get(&(parent, target)));
+            // A nonempty ambiguous direct identity must not be hidden by fallback.
+            let (candidates, basis) = if direct.is_some() {
+                (direct, "id_or_agent_path")
+            } else {
+                (
+                    event
+                        .spawn_task_name
+                        .as_deref()
+                        .and_then(|task| recipients.get(&(parent, task))),
+                    "agent_message_recipient",
+                )
+            };
+            if let Some(child) = candidates
+                .filter(|set| set.len() == 1)
+                .and_then(|set| set.first())
+            {
+                links.push((
+                    source,
+                    index,
+                    record_index,
+                    threads[*child].report.thread_id.clone(),
+                    basis,
+                ));
             } else {
                 diag(
                     &threads[source],
@@ -341,6 +376,11 @@ fn link_delegations(threads: &mut [SourceThread], diagnostics: &mut Vec<Diagnost
                 );
             }
         }
+    }
+    for (source, event, record, id, basis) in links {
+        threads[source].events[event].child_thread_id = Some(id.clone());
+        threads[source].report.calls[record].child_thread_id = Some(id);
+        threads[source].report.calls[record].child_link_basis = Some(basis);
     }
 }
 
