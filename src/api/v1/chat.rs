@@ -1,4 +1,4 @@
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::extract::Query;
 use axum::{
     extract::State,
@@ -8,10 +8,8 @@ use axum::{
 };
 use axum::{http::StatusCode, Json};
 use axum::{response::IntoResponse, response::Response};
-use futures::stream;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::convert::Infallible;
 use std::path::Path;
 use std::time::Duration;
 use uuid::Uuid;
@@ -93,6 +91,10 @@ pub(crate) struct ChatCompletionRequest {
 
 #[derive(Debug, Deserialize)]
 struct DocdexOptions {
+    token_budget: Option<usize>,
+    #[serde(default)]
+    strict: bool,
+    counter: Option<String>,
     limit: Option<usize>,
     force_web: Option<bool>,
     skip_local_search: Option<bool>,
@@ -377,6 +379,41 @@ pub(crate) async fn chat_completions_handler(
     let compress_results = docdex
         .and_then(|opts| opts.compress_results)
         .unwrap_or(false);
+    let packet_budget = if let Some(DocdexOptions {
+        token_budget: Some(limit),
+        counter,
+        strict,
+        ..
+    }) = docdex
+    {
+        use crate::orchestrator::Counter;
+        if !compress_results {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "invalid_token_budget",
+                "token_budget requires compress_results",
+            );
+        }
+        let counter = match counter.as_deref() {
+            Some("utf8_bytes") => Counter::Utf8Bytes,
+            Some("unicode_scalars") => Counter::UnicodeScalars,
+            Some("cl100k_base") => Counter::Cl100kBase,
+            Some("o200k_base") => Counter::O200kBase,
+            None if !strict => Counter::Utf8Bytes,
+            _ => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request_error",
+                    "unsupported_counter",
+                    "Specify utf8_bytes or unicode_scalars for the context packet",
+                )
+            }
+        };
+        Some((*limit, counter))
+    } else {
+        None
+    };
     let diff_request =
         match diff::resolve_diff_request_from_options(docdex.and_then(|opts| opts.diff.as_ref())) {
             Ok(value) => value,
@@ -444,7 +481,7 @@ pub(crate) async fn chat_completions_handler(
             }),
         );
     }
-    let response = match run_waterfall(WaterfallRequest {
+    let mut response = match run_waterfall(WaterfallRequest {
         request_id: &request_id,
         dag_session_id: Some(dag_session_id.as_str()),
         global_state_dir: state.global_state_dir.clone(),
@@ -643,15 +680,31 @@ pub(crate) async fn chat_completions_handler(
                 if model.trim().is_empty() {
                     model = "docdex".to_string();
                 }
-                let content = format_compressed_results(
-                    &result.search_response.hits,
-                    result.search_response.symbols_context.as_ref(),
-                    web_context.as_deref(),
-                    result.profile_context.as_ref(),
-                    result.memory_context.as_ref(),
-                    result.impact_context.as_ref(),
-                    &budgets,
-                );
+                let content = if let Some((limit, counter)) = packet_budget {
+                    let Some(packet) = crate::orchestrator::pack_context(
+                        &result.search_response.hits,
+                        limit,
+                        counter,
+                    ) else {
+                        return error_response(
+                            StatusCode::BAD_REQUEST,
+                            "invalid_request_error",
+                            "budget_too_small",
+                            "Context metadata exceeds token_budget",
+                        );
+                    };
+                    packet
+                } else {
+                    format_compressed_results(
+                        &result.search_response.hits,
+                        result.search_response.symbols_context.as_ref(),
+                        web_context.as_deref(),
+                        result.profile_context.as_ref(),
+                        result.memory_context.as_ref(),
+                        result.impact_context.as_ref(),
+                        &budgets,
+                    )
+                };
                 let prompt_tokens = estimate_tokens(&query);
                 let completion_tokens = estimate_tokens(&content);
                 let usage = Usage {
@@ -905,6 +958,16 @@ pub(crate) async fn chat_completions_handler(
         }
     };
 
+    if let Some((limit, counter)) = packet_budget {
+        if !fit_chat_response(&mut response, limit, counter, payload.stream) {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "budget_too_small",
+                "The complete response envelope exceeds token_budget",
+            );
+        }
+    }
     let capture = capture_chat_memories(
         &state,
         repo,
@@ -915,6 +978,33 @@ pub(crate) async fn chat_completions_handler(
         compress_results,
     );
     deliver_chat_response(repo_scope.as_ref(), &response, payload.stream, capture).await
+}
+
+fn fit_chat_response(
+    response: &mut ChatCompletionResponse,
+    limit: usize,
+    counter: crate::orchestrator::Counter,
+    stream: bool,
+) -> bool {
+    let mut packet: crate::orchestrator::budget::Packet =
+        serde_json::from_str(&response.choices[0].message.content).expect("context packet");
+    loop {
+        response.choices[0].message.content = packet.render();
+        let completion = estimate_tokens(&response.choices[0].message.content);
+        response.usage.completion_tokens = completion;
+        response.usage.total_tokens = response.usage.prompt_tokens + completion;
+        let serialized = if stream {
+            serialize_frames(chat_chunks(response))
+        } else {
+            serde_json::to_string(response).unwrap()
+        };
+        if counter.count(&serialized) <= limit {
+            return true;
+        }
+        if !packet.shorten() {
+            return false;
+        }
+    }
 }
 
 fn chat_access_error(err: AppError) -> Response {
@@ -947,6 +1037,10 @@ async fn deliver_chat_response(
     if !stream {
         return (StatusCode::OK, Json(response)).into_response();
     }
+    stream_response(chat_chunks(response))
+}
+
+fn chat_chunks(response: &ChatCompletionResponse) -> Vec<ChatCompletionChunk> {
     let id = response.id.clone();
     let model = &response.model;
     let created = response.created;
@@ -991,7 +1085,7 @@ async fn deliver_chat_response(
             finish_reason: Some("stop"),
         }],
     };
-    stream_response(content_iter.chain(std::iter::once(final_chunk)))
+    content_iter.chain(std::iter::once(final_chunk)).collect()
 }
 
 struct ChatQueryContext {
@@ -2777,18 +2871,25 @@ fn error_response(
     (status, Json(body)).into_response()
 }
 
-fn stream_response<I>(chunks: I) -> Response
+fn serialize_frames<I>(chunks: I) -> String
 where
     I: IntoIterator<Item = ChatCompletionChunk>,
-    I::IntoIter: Send + 'static,
 {
-    let frames = chunks
+    let mut frames = chunks
         .into_iter()
-        .filter_map(|chunk| serde_json::to_string(&chunk).ok())
-        .map(|json| Ok::<Bytes, Infallible>(Bytes::from(format!("data: {json}\n\n"))))
-        .chain(std::iter::once(Ok(Bytes::from("data: [DONE]\n\n"))));
-    let body = Body::from_stream(stream::iter(frames));
-    let mut response = Response::new(body);
+        .map(|chunk| {
+            format!(
+                "data: {}\n\n",
+                serde_json::to_string(&chunk).expect("serializable chat frame")
+            )
+        })
+        .collect::<String>();
+    frames.push_str("data: [DONE]\n\n");
+    frames
+}
+
+fn stream_response<I: IntoIterator<Item = ChatCompletionChunk>>(chunks: I) -> Response {
+    let mut response = Response::new(Body::from(serialize_frames(chunks)));
     response
         .headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));

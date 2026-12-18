@@ -78,6 +78,7 @@ tree-sitter-dart = "0.0.4"
 hdrhistogram = "7.5"
 ignore = "0.4"
 tokio-stream = "0.1"
+tiktoken-rs = "=0.12.1"
 
 [dev-dependencies]
 assert_cmd = "2.0"
