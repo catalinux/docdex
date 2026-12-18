@@ -44,9 +44,17 @@ statistics; raw event distributions remain available for every thread.
   family, and only to a preceding unmatched call. Multiple pending calls with
   one key remain ambiguous. Reuse across threads is counted but cannot link
   their calls. Repeated outputs, orphans and unmatched calls remain distinct.
-- Spawn results link to a child only through an explicit result ID/task path
-  matching thread metadata and the declared parent. Missing target evidence
-  yields `unresolved_spawn_target`; timestamps cannot create a link.
+- Spawn results first match an explicit result ID/task path against thread
+  metadata under the declared parent. When that has no candidate, an exact
+  `task_name` match against a child's local `agent_message.recipient` is a
+  structural fallback under the same parent. Repeated messages from one child
+  remain one candidate; multiple children remain unresolved. Inherited source
+  spawn copies and inherited recipient messages cannot establish links, even
+  with `--include-inherited`. Ambiguous direct identities cannot be overridden
+  by fallback. `calls[].child_link_basis` identifies either `id_or_agent_path`
+  or `agent_message_recipient`; recipient aliases and message bodies are not
+  emitted. Missing evidence yields `unresolved_spawn_target`; timestamps cannot
+  create a link.
 - Duplicate structural identities are flagged and retained, because equal IDs
   can represent revisions. They are not silently removed. Inherited history is
   excluded from local activity by default and can be inspected explicitly.
@@ -91,9 +99,12 @@ This module uses existing serde, serde_json (with its `raw_value` feature),
 clap, anyhow and walkdir dependencies. Existing conversation import, routing,
 normalization and SQLite schemas are unchanged.
 
-## Deferred to PR2
+## Follow-up scope
 
-Incremental source generations/checkpoints, transactional persistence,
-KnowledgeStore projection, temporal decisions, semantic interpretation and
-live navigator/review integration are outside this command. A structural
-observation cannot authorize an action or infer a user decision.
+- PR2: incremental persistence, source generations/checkpoints and idempotent replay.
+- PR3: KnowledgeStore projection.
+- PR4: semantic interpretation.
+
+Temporal decision reconstruction and live navigator/review integration remain
+outside this command. A structural observation cannot authorize an action or
+infer a user decision.

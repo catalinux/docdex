@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Resolve structural spawn targets through unique local child `agent_message.recipient` aliases when result IDs/paths are unavailable, enforcing parent scope and rejecting inherited or ambiguous evidence.
 - Added offline `session replay` for structural Codex JSONL inventories, fork history, thread hierarchy and tool-call correlation, without conversation-store writes.
 - Proposed a repo-scoped session graph contract for coding agents and replay tests.
 - Fixed MCP session recovery after idle expiry or backend loss. Stale sessions return HTTP 404 so clients can initialize again. Cleanup preserves queued and running requests, and Docdex does not replay tool calls.

@@ -521,3 +521,209 @@ fn large_ambiguous_bucket_preserves_every_unresolved_call() {
         .iter()
         .all(|c| c.status == "ambiguous"));
 }
+
+fn spawn_task_result(call_id: &str, task: &str) -> Value {
+    event(
+        "response_item",
+        json!({"type":"function_call_output","call_id":call_id,
+        "output":serde_json::to_string(&json!({"task_name":task})).unwrap()}),
+    )
+}
+
+fn agent_recipient(recipient: &str) -> Value {
+    event(
+        "response_item",
+        json!({"type":"agent_message","recipient":recipient,
+        "content":"PRIVATE_AGENT_MESSAGE"}),
+    )
+}
+
+fn write_spawn_parent(dir: &std::path::Path) {
+    write(
+        dir,
+        "a.jsonl",
+        &[
+            meta("parent", None, "user"),
+            event(
+                "response_item",
+                json!({"type":"function_call","name":"spawn_agent","call_id":"spawn"}),
+            ),
+            spawn_task_result("spawn", "opaque-task"),
+        ],
+    );
+}
+
+#[test]
+fn spawn_task_links_through_unique_local_child_recipient() {
+    let dir = tempfile::tempdir().unwrap();
+    write_spawn_parent(dir.path());
+    write(
+        dir.path(),
+        "b.jsonl",
+        &[
+            meta("child", Some("parent"), "subagent"),
+            agent_recipient("opaque-task"),
+            agent_recipient("opaque-task"),
+        ],
+    );
+    let report = run(dir.path());
+    assert_eq!(
+        report.threads[0].calls[0].child_thread_id.as_deref(),
+        Some("child")
+    );
+    assert_eq!(
+        report.threads[0].events[2].child_thread_id.as_deref(),
+        Some("child")
+    );
+    assert!(!has(&report, "unresolved_spawn_target"));
+    assert_eq!(
+        report.threads[0].calls[0].child_link_basis,
+        Some("agent_message_recipient")
+    );
+    assert!(!serde_json::to_string(&report)
+        .unwrap()
+        .contains("PRIVATE_AGENT_MESSAGE"));
+}
+
+#[test]
+fn recipient_fallback_rejects_ambiguous_foreign_and_inherited_evidence() {
+    for case in [
+        "ambiguous",
+        "foreign",
+        "missing_parent",
+        "inherited",
+        "guardian",
+        "ordinary_message",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        write_spawn_parent(dir.path());
+        let mut metadata = meta(
+            "child",
+            match case {
+                "foreign" => Some("another-parent"),
+                "missing_parent" => None,
+                _ => Some("parent"),
+            },
+            if case == "guardian" {
+                "guardian_review"
+            } else {
+                "subagent"
+            },
+        );
+        if case == "inherited" {
+            metadata["payload"]["subagent_history_start_ordinal"] = json!(2);
+        }
+        let mut message = agent_recipient("opaque-task");
+        if case == "ordinary_message" {
+            message["payload"]["type"] = json!("message");
+        }
+        write(dir.path(), "b.jsonl", &[metadata, message, call("local")]);
+        if case == "ambiguous" {
+            write(
+                dir.path(),
+                "c.jsonl",
+                &[
+                    meta("other-child", Some("parent"), "subagent"),
+                    agent_recipient("opaque-task"),
+                ],
+            );
+        }
+        let report = replay(
+            dir.path(),
+            ReplayOptions {
+                include_inherited: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            report.threads[0].calls[0].child_thread_id.is_none(),
+            "{case}"
+        );
+        assert!(has(&report, "unresolved_spawn_target"), "{case}");
+    }
+}
+
+#[test]
+fn recipient_alias_is_scoped_by_parent_and_cannot_override_direct_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    write_spawn_parent(dir.path());
+    write(
+        dir.path(),
+        "b.jsonl",
+        &[
+            meta("child", Some("parent"), "subagent"),
+            agent_recipient("opaque-task"),
+        ],
+    );
+    write(
+        dir.path(),
+        "c.jsonl",
+        &[
+            meta("foreign", Some("another-parent"), "subagent"),
+            agent_recipient("opaque-task"),
+        ],
+    );
+    assert_eq!(
+        run(dir.path()).threads[0].calls[0]
+            .child_thread_id
+            .as_deref(),
+        Some("child")
+    );
+    write(
+        dir.path(),
+        "d.jsonl",
+        &[meta("opaque-task", Some("parent"), "subagent")],
+    );
+    assert_eq!(
+        run(dir.path()).threads[0].calls[0]
+            .child_thread_id
+            .as_deref(),
+        Some("opaque-task")
+    );
+    write(
+        dir.path(),
+        "e.jsonl",
+        &[meta("opaque-task", Some("parent"), "subagent")],
+    );
+    assert!(run(dir.path()).threads[0].calls[0]
+        .child_thread_id
+        .is_none());
+}
+
+#[test]
+fn inherited_spawn_copies_do_not_create_child_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut parent = meta("parent", Some("ancestor"), "subagent");
+    parent["payload"]["subagent_history_start_ordinal"] = json!(3);
+    write(
+        dir.path(),
+        "a.jsonl",
+        &[
+            parent,
+            event(
+                "response_item",
+                json!({"type":"function_call","name":"spawn_agent","call_id":"spawn"}),
+            ),
+            spawn_task_result("spawn", "opaque-task"),
+            call("local"),
+        ],
+    );
+    write(
+        dir.path(),
+        "b.jsonl",
+        &[
+            meta("child", Some("parent"), "subagent"),
+            agent_recipient("opaque-task"),
+        ],
+    );
+    let report = replay(
+        dir.path(),
+        ReplayOptions {
+            include_inherited: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(report.threads[0].calls[0].child_thread_id.is_none());
+}

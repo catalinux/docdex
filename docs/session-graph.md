@@ -91,3 +91,12 @@ Repeat with a different repo and require zero leaked records.
 Ship the read-only replay and evidence checks first. Evaluate incremental
 latency, storage and missed events before enabling a live integration.
 Keep semantic classification and alert evaluation in the companion pilot.
+
+## Implementation stages after PR1
+
+- PR2 is limited to incremental persistence, checkpoints and idempotent replay.
+- PR3 adds KnowledgeStore projection.
+- PR4 adds semantic interpretation.
+
+The structural replay command and its delegation-link correction do not implement
+these later stages or advertise `session_graph_v1`.
