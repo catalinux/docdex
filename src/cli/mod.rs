@@ -820,6 +820,11 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: ConversationCommand,
     },
+    /// Replay local Codex JSONL without a daemon or database writes.
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
+    },
     /// Manage repo-scoped agent diary entries.
     Diary {
         #[command(subcommand)]
@@ -2245,6 +2250,28 @@ pub(crate) enum DagCommand {
     },
 }
 
+#[derive(Subcommand, Debug)]
+pub(crate) enum SessionCommand {
+    /// Inspect thread structure and correlate tool calls, preserving source order.
+    Replay {
+        #[arg(long, value_name = "FILE_OR_DIRECTORY")]
+        input: PathBuf,
+        #[arg(long)]
+        include_guardian: bool,
+        #[arg(long)]
+        include_inherited: bool,
+        #[arg(long, help = "Omit event inventories; keep thread and call statistics")]
+        stats_only: bool,
+        #[arg(long, default_value = "json", value_parser = ["json"])]
+        format: String,
+        #[arg(
+            long,
+            help = "Return failure after emitting the report if error diagnostics exist"
+        )]
+        strict: bool,
+    },
+}
+
 pub async fn run() -> Result<()> {
     let matches = match Cli::command().try_get_matches() {
         Ok(matches) => matches,
@@ -2306,7 +2333,7 @@ pub async fn run() -> Result<()> {
             args.enable_memory_explicit = enable_memory_explicit;
         }
     }
-    let config = if !matches!(cli.command, Command::HelpAll) {
+    let config = if !matches!(cli.command, Command::HelpAll | Command::Session { .. }) {
         Some(config::AppConfig::load_default().map_err(|err| {
             StartupError::new(
                 "startup_config_invalid",
@@ -2356,6 +2383,7 @@ fn should_ensure_daemon(command: &Command) -> bool {
     !matches!(
         command,
         Command::Serve { .. }
+            | Command::Session { .. }
             | Command::Daemon { .. }
             | Command::HelpAll
             | Command::Llm { .. }
