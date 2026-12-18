@@ -35,6 +35,7 @@ Most AI tools rely on "grep" (fast but dumb) or hosted RAG (slow and requires up
 * **👤 Agent Memory:** Remembers user preferences (e.g., "Use concise bullet points") across different repositories.
 * **🗂️ Conversation Memory:** Imports transcripts, keeps wake-up bundles compact, and derives repo-scoped summaries, diary entries, and working memory.
 * **🕸️ Temporal Knowledge Graph:** Extracts entities, edges, episodes, and code-facing links from archived conversations for timeline and neighborhood queries.
+  See the [session graph proposal](docs/session-graph.md) for planned coding-agent support.
 * **🧭 Wake-Up + Project Map Context:** Injects compact wake-up bundles, profile truth, and cached `Project map:` context into OpenAI-compatible chat completions.
 * **🔌 MCP Native:** Auto-configures for tools like Claude Desktop, Cursor, and Windsurf.
 * **🌐 Web Enrichment:** Optional web search with local LLM filtering through detected local LLM services.
