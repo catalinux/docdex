@@ -27,6 +27,7 @@ pub mod run_tests;
 pub mod search;
 pub mod self_check;
 pub mod serve;
+pub mod session;
 pub mod state_prune;
 pub mod symbols;
 pub mod telemetry;
@@ -211,6 +212,7 @@ pub(crate) async fn dispatch(command: super::Command) -> Result<()> {
             query,
         } => memory_route::run(scope, intent, query).await,
         super::Command::Conversations { command } => conversations::run(command).await,
+        super::Command::Session { command } => session::run(command),
         super::Command::Diary { command } => diary::run(command).await,
         super::Command::Profile { command } => profile::run(command).await,
         super::Command::PersonalPreferences { command } => personal_preferences::run(command).await,

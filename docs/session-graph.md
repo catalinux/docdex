@@ -2,7 +2,10 @@
 
 Design proposal for the Docdex daemon. The companion [skill proposal](https://github.com/catalinux/codex-skill/pull/6)
 covers interruption policy and retrospective review. The capability below is
-proposed and unavailable until implemented and tested.
+proposed and unavailable until implemented and tested. The separate
+[offline structural replay](session-replay.md) implements the PR1 inspection
+foundation; it does not advertise `session_graph_v1` or implement sync,
+snapshot, explain, persistence or semantic decisions.
 
 ## Why extend the daemon
 

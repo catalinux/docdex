@@ -6,6 +6,7 @@ pub mod import;
 pub mod recall;
 pub mod repo;
 pub mod routing;
+pub mod session;
 pub mod types;
 
 pub use db::ConversationStore;
