@@ -1,8 +1,14 @@
 mod content;
 mod documents;
+mod extension_stats;
 pub use documents::DocumentLinks;
+pub use extension_stats::{
+    ExtensionCoverage, ExtractionCoverage, IndexExtensionStats, StatsOptions,
+};
 mod generated;
 mod generation;
+mod indexing_stats;
+pub use indexing_stats::IndexingRun;
 pub(crate) mod intent;
 pub(crate) mod pdf_text;
 mod references;
@@ -1376,6 +1382,20 @@ impl Indexer {
     }
 
     fn reindex_all_uncoordinated(&self) -> Result<()> {
+        let started_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+        let timer = std::time::Instant::now();
+        let mut processed_files = 0;
+        let result = self.reindex_all_contents(&mut processed_files);
+        self.record_indexing_run(
+            started_at,
+            timer.elapsed().as_millis(),
+            processed_files,
+            &result,
+        );
+        result
+    }
+
+    fn reindex_all_contents(&self, processed_files: &mut u64) -> Result<()> {
         let _operation = crate::resources::Operation::enter(&self.repo_root, "full_reindex");
         self.begin_update(true)?;
         let writer_arc = self.writer()?;
@@ -1408,9 +1428,8 @@ impl Indexer {
             let ingest = self.add_document(&mut writer, path, fs::read_to_string(path))?;
             stamp.bind(&ingest, self.config.repo_encryption().is_enabled());
             stamps.insert(ingest.rel_path.clone(), stamp);
-            if !ingest.lfs_pointer {
-                self.maybe_update_symbols(&ingest);
-            }
+            *processed_files = stamps.len() as u64;
+            self.maybe_update_symbols(&ingest);
             if let Some(job) = self.reindex_job.lock().as_mut() {
                 if job.status == "running" {
                     job.processed_files = stamps.len() as u64;
@@ -1614,11 +1633,7 @@ impl Indexer {
         writer.delete_term(term);
         let ingest = self.add_document(&mut writer, path, Ok(content))?;
         stamp.bind(&ingest, self.config.repo_encryption().is_enabled());
-        if ingest.lfs_pointer {
-            self.delete_symbols_record(&rel);
-        } else {
-            self.maybe_update_symbols(&ingest);
-        }
+        self.maybe_update_symbols(&ingest);
         writer.commit()?;
         self.reader.reload()?;
         if self.symbols_store.is_some() {
@@ -2603,7 +2618,13 @@ impl Indexer {
 
     pub fn stats(&self) -> Result<IndexStats> {
         let searcher = self.reader.searcher();
-        let num_docs = self.num_docs();
+        self.stats_in(&searcher)
+    }
+
+    fn stats_in(&self, searcher: &tantivy::Searcher) -> Result<IndexStats> {
+        let num_docs = self
+            .file_count(searcher)
+            .unwrap_or_else(|_| searcher.num_docs());
         let mut segments: usize = 0;
         for _ in searcher.segment_readers() {
             segments += 1;

@@ -38,7 +38,8 @@ strings do not create symbols. AST names expose selectors, property names and
 keyframe names for queries. Parsing is best effort: syntax errors remain visible
 as AST `ERROR`/missing nodes and do not imply that the stylesheet is valid CSS.
 Grammar support does not validate browser rendering or the cascade. Inline HTML
-and Vue style blocks and SCSS AST extraction are outside this CSS implementation.
+and Vue style blocks are outside this CSS implementation. SCSS has its own grammar
+and extraction path, described below.
 
 Before parsing, literal braces in quoted strings and comments are masked with
 same-width characters to avoid the grammar's nested-rule lookahead ambiguity.
@@ -47,18 +48,23 @@ Returned ranges and symbol names always refer to the original source.
 The CSS grammar and symbol-extractor versions participate in parser drift
 detection; upgrading from a build without CSS requires reindexing.
 
-### SCSS (partial structural support)
+### SCSS
 
-`.scss` files are indexed by default as code text and use a separate SCSS class
-extractor. They expose the following capabilities:
+`.scss` files are indexed by default as code. AST extraction uses a dedicated
+SCSS grammar, while class navigation uses the existing lexical SCSS extractor.
+They expose the following capabilities:
 
 - **Symbols:** literal class selectors are stored as `scss_class_selector`, with
   a bare class name such as `shared` and the original selector in `signature`.
   Comments, strings and interpolated selectors are excluded. This lexical
   extractor does not evaluate Sass variables, mixins or interpolation.
-- **AST:** responses identify the language as `scss` and return an empty node
-  list with `outcome.status: skipped` and `outcome.reason: text_only`. Class
-  navigation symbols remain available even though SCSS AST extraction is skipped.
+- **AST:** MCP/HTTP responses identify the language as `scss` and return syntax
+  nodes for variables, mixins, functions, includes, module directives, maps,
+  nesting and interpolation. Names support queries for declarations such as
+  `$accent` or a named mixin. Coordinates refer to the original source, including
+  UTF-8 byte columns and CRLF line breaks. Parsing is best effort; syntax errors
+  remain visible in the tree. Sass evaluation and CSS generation remain compiler
+  responsibilities.
 - **Imports:** the impact graph supports relative literal `@use`, `@forward` and
   `@import` targets resolving to `.scss` files, including underscore partials. It
   considers the first literal target per directive.
@@ -70,6 +76,12 @@ extractor. They expose the following capabilities:
 CSS and SCSS are selected by their file extensions; the CSS grammar is used only
 for `.css` files. For example, `.shared` in both file types yields a CSS `selector`
 named `.shared` and an SCSS `scss_class_selector` named `shared`.
+
+The [vendored SCSS grammar](../vendor/tree-sitter-scss-modern/README.md) is pinned
+to tree-sitter-scss-modern 0.4.0 and regenerated for ABI 14, preserving Docdex's
+existing Tree-sitter runtime. SCSS parser/extractor versions participate in drift
+detection. Projects indexed by older builds with `skipped/text_only` SCSS AST
+outcomes require reindexing after upgrading.
 
 ## Store location and lifecycle
 
@@ -358,7 +370,7 @@ Symbol extraction is attempted only for:
 - Lua (`.lua`)
 - Dart (`.dart`)
 - CSS (`.css`): selectors, custom-property declarations and keyframes; full grammar AST
-- SCSS (`.scss`): literal class navigation symbols only; AST is `skipped/text_only`
+- SCSS (`.scss`): literal class navigation symbols and a dedicated SCSS grammar AST
 
 Other extensions are recorded as `skipped` with `reason: unsupported_language`.
 

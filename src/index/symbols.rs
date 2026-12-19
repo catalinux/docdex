@@ -59,8 +59,12 @@ impl Indexer {
         };
 
         let language = doc_symbols::language_for_path(&ingest.rel_path);
-        let Some(language) = language else {
-            let reason = "unsupported_language";
+        if ingest.lfs_pointer || language.is_none() {
+            let reason = if ingest.lfs_pointer {
+                "lfs_pointer"
+            } else {
+                "unsupported_language"
+            };
             let payload = doc_symbols::build_symbols_payload(
                 store.repo_id(),
                 &ingest.rel_path,
@@ -93,7 +97,8 @@ impl Indexer {
                 warn!(target: "docdexd", error = ?err, rel_path = %ingest.rel_path, "failed to persist ast outcome");
             }
             return;
-        };
+        }
+        let language = language.expect("supported language was checked above");
 
         if let Some(err) = ingest.read_error.as_ref() {
             let payload = doc_symbols::build_symbols_payload(
@@ -170,10 +175,7 @@ impl Indexer {
             }
         };
 
-        if matches!(
-            language,
-            doc_symbols::SourceLanguage::Markdown | doc_symbols::SourceLanguage::Scss
-        ) {
+        if language == doc_symbols::SourceLanguage::Markdown {
             let ast_payload = doc_symbols::build_ast_payload(
                 store.repo_id(),
                 &ingest.rel_path,
@@ -183,14 +185,7 @@ impl Indexer {
                 false,
                 SymbolOutcome {
                     status: SymbolOutcomeStatus::Skipped,
-                    reason: Some(
-                        if language == doc_symbols::SourceLanguage::Scss {
-                            "text_only"
-                        } else {
-                            "unsupported_language"
-                        }
-                        .to_string(),
-                    ),
+                    reason: Some("unsupported_language".to_string()),
                     error_summary: None,
                 },
             );

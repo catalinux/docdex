@@ -252,6 +252,31 @@ pub struct AstSearchMatch {
     pub match_count: usize,
 }
 
+/// Compact coverage metadata; no source text or AST payloads are loaded.
+#[derive(Debug, Default)]
+pub(crate) struct FileExtractionSummary {
+    pub symbols_status: Option<SymbolOutcomeStatus>,
+    pub ast_status: Option<SymbolOutcomeStatus>,
+    pub symbols_reason: Option<String>,
+    pub ast_reason: Option<String>,
+    pub symbols_error: Option<String>,
+    pub ast_error: Option<String>,
+    pub has_symbols: bool,
+    pub has_ast: bool,
+    pub has_ast_errors: bool,
+    pub has_ast_missing: bool,
+    pub diagnostics: Vec<AstDiagnostic>,
+}
+
+/// First stored recovery node of a given kind in a file.
+#[derive(Debug, Clone, Serialize)]
+pub struct AstDiagnostic {
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_token: Option<String>,
+    pub range: SymbolRange,
+}
+
 #[derive(Debug, Clone)]
 pub struct AstQuery {
     pub kinds: Vec<String>,
@@ -679,6 +704,88 @@ impl SymbolsStore {
         Ok(self
             .read_meta_bool(&conn, "symbols_reindex_required")?
             .unwrap_or(false))
+    }
+
+    pub(crate) fn file_extraction_summaries(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, FileExtractionSummary>> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        let mut summaries = std::collections::BTreeMap::new();
+        {
+            let mut stmt = tx.prepare(
+                "WITH files AS (SELECT file_path FROM symbols_files UNION SELECT file_path FROM ast_files)
+                 SELECT f.file_path, s.outcome_status, a.outcome_status,
+                    EXISTS(SELECT 1 FROM symbols WHERE file_path=f.file_path),
+                    EXISTS(SELECT 1 FROM ast_nodes WHERE file_path=f.file_path),
+                    substr(s.outcome_reason,1,256), substr(a.outcome_reason,1,256),
+                    substr(s.outcome_error_summary,1,512), substr(a.outcome_error_summary,1,512)
+                 FROM files f LEFT JOIN symbols_files s ON s.file_path=f.file_path
+                 LEFT JOIN ast_files a ON a.file_path=f.file_path",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let symbols: Option<String> = row.get(1)?;
+                let ast: Option<String> = row.get(2)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    FileExtractionSummary {
+                        symbols_status: symbols.as_deref().and_then(outcome_status_from_str),
+                        ast_status: ast.as_deref().and_then(outcome_status_from_str),
+                        symbols_reason: row.get(5)?,
+                        ast_reason: row.get(6)?,
+                        symbols_error: row.get(7)?,
+                        ast_error: row.get(8)?,
+                        has_symbols: row.get(3)?,
+                        has_ast: row.get(4)?,
+                        has_ast_errors: false,
+                        has_ast_missing: false,
+                        diagnostics: Vec::new(),
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (path, summary) = row?;
+                summaries.insert(path, summary);
+            }
+        }
+        {
+            let mut stmt = tx.prepare(
+                "SELECT n.file_path, n.kind, substr(n.name,1,256), n.line_start, n.start_col, n.line_end, n.end_col
+                 FROM ast_nodes n JOIN (
+                    SELECT file_path, kind, MIN(node_id) AS node_id FROM ast_nodes
+                    WHERE kind IN ('ERROR','MISSING') GROUP BY file_path, kind
+                 ) first ON n.file_path=first.file_path AND n.node_id=first.node_id
+                 ORDER BY n.file_path,n.kind",
+            )?;
+            for row in stmt.query_map([], |row| {
+                let kind: String = row.get(1)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    AstDiagnostic {
+                        expected_token: if kind == "MISSING" { row.get(2)? } else { None },
+                        kind,
+                        range: SymbolRange {
+                            start_line: row.get(3)?,
+                            start_col: row.get(4)?,
+                            end_line: row.get(5)?,
+                            end_col: row.get(6)?,
+                        },
+                    },
+                ))
+            })? {
+                let (path, diagnostic) = row?;
+                if let Some(summary) = summaries.get_mut(&path) {
+                    match diagnostic.kind.as_str() {
+                        "ERROR" => summary.has_ast_errors = true,
+                        "MISSING" => summary.has_ast_missing = true,
+                        _ => unreachable!(),
+                    }
+                    summary.diagnostics.push(diagnostic);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(summaries)
     }
 
     pub(crate) fn scss_class_selectors(
@@ -1687,8 +1794,12 @@ fn unique_legacy_path(base: &Path) -> PathBuf {
 pub(crate) fn current_parser_versions() -> serde_json::Value {
     serde_json::json!({
         "tree_sitter": TREE_SITTER_VERSION,
+        "ast_missing_node_extractor": "1",
+        "lfs_pointer_outcome_extractor": "1",
         "tree_sitter_css": "0.23.2",
         "css_symbol_extractor": "1",
+        "tree_sitter_scss_modern": "0.4.0-abi14",
+        "scss_ast_extractor": "1",
         "tree_sitter_html": "0.23.2",
         "vue_script_extractor": vue::VERSION,
         "scss_class_selector_extractor": "1",
@@ -1981,6 +2092,7 @@ pub fn extract_ast_nodes_best_effort(
     collect_ast_nodes(
         &mut nodes,
         content,
+        language,
         tree.root_node(),
         None,
         None,
@@ -2133,6 +2245,10 @@ pub(crate) fn tree_sitter_language(language: SourceLanguage, rel_path: &str) -> 
         SourceLanguage::Css => {
             Some(unsafe { Language::from_raw(tree_sitter_css::LANGUAGE.into_raw()().cast()) })
         }
+        // This vendored grammar is regenerated for ABI 14; CSS uses its own grammar.
+        SourceLanguage::Scss => Some(unsafe {
+            Language::from_raw(tree_sitter_scss_modern::LANGUAGE.into_raw()().cast())
+        }),
         SourceLanguage::Rust => Some(ts_rust::language()),
         SourceLanguage::Python => Some(ts_python::language()),
         SourceLanguage::JavaScript => {
@@ -2157,7 +2273,7 @@ pub(crate) fn tree_sitter_language(language: SourceLanguage, rel_path: &str) -> 
         SourceLanguage::Ruby => Some(ts_ruby::language()),
         SourceLanguage::Lua => Some(ts_lua::language()),
         SourceLanguage::Dart => Some(ts_dart::language()),
-        SourceLanguage::Markdown | SourceLanguage::Vue | SourceLanguage::Scss => None,
+        SourceLanguage::Markdown | SourceLanguage::Vue => None,
     }
 }
 
@@ -2716,6 +2832,7 @@ fn is_identifier_kind(kind: &str) -> bool {
 fn collect_ast_nodes<'a>(
     nodes: &mut Vec<AstNode>,
     content: &str,
+    language: SourceLanguage,
     node: Node<'a>,
     parent_id: Option<u32>,
     field_name: Option<String>,
@@ -2723,7 +2840,6 @@ fn collect_ast_nodes<'a>(
     total_nodes: &mut usize,
     truncated: &mut bool,
 ) {
-    let css_tree = node.kind() == "stylesheet";
     struct AstStackItem<'a> {
         node: Node<'a>,
         parent_id: Option<u32>,
@@ -2746,15 +2862,23 @@ fn collect_ast_nodes<'a>(
         *total_nodes = (*total_nodes).saturating_add(1);
         if nodes.len() < AST_NODE_STORE_LIMIT {
             let (start_line, start_col, end_line, end_col) = node_range(node);
-            let name = if css_tree {
-                css::node_name(content, node)
+            // Tree-sitter can recover from invalid syntax by inserting a missing
+            // token instead of producing ERROR. Preserve it as a queryable kind,
+            // with the expected token in name and its original zero-width range.
+            let (kind, name) = if node.is_missing() {
+                ("MISSING".to_string(), Some(node.kind().to_string()))
             } else {
-                node_name_value(content, node)
+                let name = match language {
+                    SourceLanguage::Css => css::node_name(content, node),
+                    SourceLanguage::Scss => scss::node_name(content, node),
+                    _ => node_name_value(content, node),
+                };
+                (node.kind().to_string(), name)
             };
             nodes.push(AstNode {
                 id,
                 parent_id,
-                kind: node.kind().to_string(),
+                kind,
                 field: field_name,
                 name,
                 is_named: node.is_named(),

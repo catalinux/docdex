@@ -38,7 +38,11 @@ with tempfile.TemporaryDirectory(prefix="docdex-vue-mcp-") as directory:
         ".msg--fsbo .request-detail-placeholder { color: blue; }\n"
         ".request-detail-placeholder--line { color: green; }\n"
         ".one .other { color: red; }\n"
-        ".two .other { color: blue; }\n",
+        ".two .other { color: blue; }\n"
+        "$accent: blue;\n"
+        "@mixin themed($color: $accent) { color: $color; }\n"
+        ".extra { @include themed; }\n"
+        "@each $state in ready, waiting { .state-#{$state} { color: $accent; } }\n",
         encoding="utf-8",
     )
     env = dict(os.environ)
@@ -129,8 +133,11 @@ with tempfile.TemporaryDirectory(prefix="docdex-vue-mcp-") as directory:
             assert css_ast["language"] == "css" and css_ast["outcome"]["status"] == "ok", css_ast
             assert any(node["kind"] == "rule_set" for node in css_ast["nodes"]), css_ast
             assert scss_ast["language"] == "scss", scss_ast
-            assert scss_ast["outcome"]["status"] == "skipped", scss_ast
-            assert scss_ast["outcome"]["reason"] == "text_only" and scss_ast["nodes"] == [], scss_ast
+            assert scss_ast["outcome"]["status"] == "ok", scss_ast
+            for kind in ("mixin_statement", "include_statement", "interpolation"):
+                assert any(node["kind"] == kind for node in scss_ast["nodes"]), scss_ast
+                assert not any(node["kind"] == kind for node in css_ast["nodes"]), css_ast
+            assert not any(node["kind"] == "ERROR" for node in scss_ast["nodes"]), scss_ast
 
             # Identical CSS class names must not add SCSS navigation candidates.
             definition = at(20, "request-detail-placeholder")
@@ -190,6 +197,8 @@ with tempfile.TemporaryDirectory(prefix="docdex-vue-mcp-") as directory:
                 "server": initialized["serverInfo"],
                 "mcp_search": "passed",
                 "css_scss_separation": "passed",
+                "scss_ast_outcome": scss_ast["outcome"],
+                "scss_ast_nodes": len(scss_ast["nodes"]),
                 "vue_class_definition": definition,
                 "matched_path": hit["path"],
                 "kind": hit["kind"],
