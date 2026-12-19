@@ -1,0 +1,13 @@
+{"type":"thread.started","thread_id":"thread-edit"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"[redacted]","phase":"commentary"}}
+{"type":"item.started","item":{"id":"item_1","type":"tool_call","tool":"exec"}}
+{"type":"item.started","item":{"id":"item_2","type":"file_change","changes":[{"path":"probe.txt","kind":"add"}],"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"file_change","changes":[{"path":"probe.txt","kind":"add"}],"status":"completed"}}
+{"type":"item.started","item":{"id":"item_3","type":"command_execution","command":"pwsh.exe -NoProfile -Command 'Get-Content -LiteralPath ./probe.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_3","type":"command_execution","command":"pwsh.exe -NoProfile -Command 'Get-Content -LiteralPath ./probe.txt'","aggregated_output":"PROBE_OK\r\n","exit_code":0,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_4","type":"command_execution","command":"pwsh.exe -NoProfile -Command 'exit 7'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_4","type":"command_execution","command":"pwsh.exe -NoProfile -Command 'exit 7'","aggregated_output":"","exit_code":7,"status":"failed"}}
+{"type":"item.completed","item":{"id":"item_1","type":"tool_call","tool":"exec"}}
+{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"[redacted]","phase":"final_answer"}}
+{"type":"turn.completed","usage":{"input_tokens":31106,"cached_input_tokens":24281,"cache_write_input_tokens":0,"output_tokens":167,"reasoning_output_tokens":0}}

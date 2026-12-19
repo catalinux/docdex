@@ -77,6 +77,41 @@ normalizing a repeated prefix. The new guard includes the chain state and
 cannot resume from a previous helper version.
 No daemon reads arbitrary file paths. No observer starts automatically.
 
+### Codex exec captures
+
+The default format remains a rollout. For one explicitly selected invocation,
+read the thread ID from the first complete line. For example, from the checkout
+root, prepare the anonymized edit fixture with
+
+```console
+python scripts/session_batch.py scripts/fixtures/codex_exec_json/edit.jsonl --format codex_exec_json --client-version 0.179.0-alpha.5.1 --project-root /work/example --root-thread thread-edit --thread thread-edit --source exec-one --generation g1
+```
+
+Use a distinct source for each invocation, even after resuming the same
+thread. Keep it stable on rotation. The guard binds format and version.
+Omit the version if it was not recorded at capture time. The adapter reports
+`unknown` in that case. Do not infer it from today's installed CLI. A mismatched
+thread or concatenated capture is rejected. Unknown records become gaps.
+
+Check that the sync tool schema includes `codex_exec_json` before sending.
+Each event carries its transport stage and client version. Item types are
+stored as `operation`. The item ID is hashed within the thread, source and
+operation. The sender of a collaboration call must match the selected thread.
+Only explicit receiver IDs are retained. The generic exec wrapper and nested
+commands are separate records. A file change reports a count, leaving paths,
+contents, command strings, outputs, prompts and agent text at the source.
+
+The stream establishes observation order only. Snapshot returns the last
+64 records in `codex_exec_json.observations` through the requested cursor,
+with `total`, `truncated`, partial coverage and unknown time. The effective
+cutoff applies only to dated evidence. Explain accepts earlier event IDs and
+can link a result to its unique pending call. Unknown timing keeps verification
+conservative. Use a separate, verified source for task and revision changes.
+The [capture manifest](../scripts/fixtures/codex_exec_json/manifest.json)
+records the original environment, redactions and pre-adapter gap counts.
+
+### Semantic labels for rollouts
+
 Review the batch locally **before** sending it. The helper maps structure
 only. The caller verifies the thread and original evidence, marks fork copies
 with `inherited` and `origin_id`, and supplies the semantic labels. Keep the

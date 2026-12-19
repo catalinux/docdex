@@ -49,6 +49,11 @@ jobs:
       - name: Build CLI for HTTP and MCP contracts
         run: cargo build --locked --bin docdexd
 
+      - name: Session batch and Codex exec capture regressions
+        env:
+          DOCDEX_TEST_BINARY: ${{ github.workspace }}/target/debug/docdexd
+        run: python -B scripts/test_session_batch.py
+
       - name: Install PDF integration tools
         run: |
           sudo apt-get update

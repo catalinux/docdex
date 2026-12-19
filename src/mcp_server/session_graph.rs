@@ -36,6 +36,17 @@ impl McpServer {
 
 pub(super) fn sync_tool() -> ToolDefinition {
     let token = json!({"type":"string","maxLength":160,"pattern":"^[a-zA-Z0-9._:/@-]+$"});
+    let exec = json!({
+        "type":"object","additionalProperties":false,"required":["client_version","event"],
+        "description":"Structural observations only. Use unknown for an unrecorded client version. Omit effective_ms and never set verified.",
+        "properties":{
+            "client_version":token,"event":token,"status":token,"tool":token,
+            "phase":token,"activity":token,"severity":token,
+            "exit_code":{"type":["integer","null"],"minimum":-2147483648i64,"maximum":2147483647},
+            "change_count":{"type":"integer","minimum":0,"maximum":4294967295u64},
+            "receiver_thread_ids":{"type":"array","maxItems":256,"items":token}
+        }
+    });
     ToolDefinition {
         name:"docdex_session_sync",
         title:"Sync Session Evidence",
@@ -58,7 +69,7 @@ pub(super) fn sync_tool() -> ToolDefinition {
                         "kind":{"enum":["restrict","approve","decision","open","pause","resume","close","action","edit","verify","delegate","call","result","compact","message","gap"]},
                         "task":token,"operation":token,"revision":token,"call_id":token,
                         "supersedes":token,"origin_id":token,"verified":{"type":"boolean"},
-                        "inherited":{"type":"boolean"}
+                        "inherited":{"type":"boolean"},"codex_exec_json":exec
                     }
                 }}
             }

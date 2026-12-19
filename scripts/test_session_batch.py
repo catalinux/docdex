@@ -1,9 +1,12 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
 from session_batch import prepare
+
+CAPTURES = Path(__file__).parent / "fixtures" / "codex_exec_json"
 
 
 class SessionBatchTest(unittest.TestCase):
@@ -86,6 +89,127 @@ class SessionBatchTest(unittest.TestCase):
         self.assertEqual(("user", "message"), (event["role"], event["kind"]))
         self.assertNotIn("verified", event)
         self.assertNotIn("approve", json.dumps(batch))
+
+    def test_real_exec_captures_preserve_evidence_without_text_or_inferred_time(self):
+        manifest = json.loads((CAPTURES / "manifest.json").read_bytes())
+        version = manifest["client_version"]
+        captures = {}
+        for name, info in manifest["captures"].items():
+            path = CAPTURES / name
+            thread = json.loads(path.read_bytes().splitlines()[0])["thread_id"]
+            scope = dict(self.scope, thread=thread, root_thread=thread)
+            result = prepare(path, scope, source_format="codex_exec_json", client_version=version)
+            events = result["batch"]["events"]
+            self.assertEqual(len(events), info["events"])
+            self.assertEqual(result["after"], path.stat().st_size)
+            self.assertFalse(result["incomplete_tail"])
+            for event in events:
+                self.assertEqual(event["codex_exec_json"]["client_version"], version)
+                self.assertNotEqual(event["kind"], "gap")
+                self.assertNotIn("effective_ms", event)
+                self.assertNotIn("verified", event)
+            for raw in ("pwsh.exe", "PROBE_OK", "probe.txt", "CHILD_OK", "[redacted]", "item_0"):
+                self.assertNotIn(raw, json.dumps(events))
+            captures[name] = events
+
+        def commands(name):
+            return [(e["codex_exec_json"]["status"], e["codex_exec_json"]["exit_code"])
+                    for e in captures[name]
+                    if e.get("operation") == "command_execution" and e["kind"] == "result"]
+
+        self.assertEqual(commands("read.jsonl"), [("failed", None), ("failed", None)])
+        self.assertEqual(commands("edit.jsonl"), [("completed", 0), ("failed", 7)])
+        edit = captures["edit.jsonl"]
+        self.assertEqual([e["operation"] for e in edit if e["kind"] == "call"],
+                         ["tool_call", "file_change", "command_execution", "command_execution"])
+        self.assertEqual(edit[5]["codex_exec_json"]["change_count"], 1)
+        self.assertEqual(edit[3]["call_id"], edit[10]["call_id"])
+        self.assertNotEqual(edit[3]["call_id"], edit[4]["call_id"])
+        child = captures["child.jsonl"]
+        self.assertEqual(child[3]["kind"], "delegate")
+        self.assertEqual(child[3]["codex_exec_json"]["receiver_thread_ids"], ["worker-1"])
+        self.assertEqual(child[3]["call_id"], child[4]["call_id"])
+        self.assertEqual(child[7]["codex_exec_json"]["activity"], "completed")
+        self.assertNotIn("receiver_thread_ids", child[7]["codex_exec_json"])
+        self.assertEqual(child[9]["codex_exec_json"]["phase"], "final_answer")
+
+    @unittest.skipUnless(os.environ.get("DOCDEX_TEST_BINARY"), "requires a compiled daemon")
+    def test_exec_captures_roundtrip_through_mcp(self):
+        from evaluation.daemon import serve
+
+        repo = self.path.parent.resolve() / "repo"
+        repo.mkdir()
+        (repo / "README.md").write_text("fixture")
+        token = os.urandom(24).hex()
+        manifest = json.loads((CAPTURES / "manifest.json").read_bytes())
+        with serve(Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo, admin_token=token) as client:
+            client.headers["Authorization"] = "Bearer " + token
+            for name, info in manifest["captures"].items():
+                path = CAPTURES / name
+                thread = json.loads(path.read_bytes().splitlines()[0])["thread_id"]
+                scope = dict(self.scope, project_root=repo.as_posix(), thread=thread, root_thread=thread)
+                batch = prepare(path, scope, source_format="codex_exec_json",
+                                client_version=manifest["client_version"])["batch"]
+                sync = client.tool("docdex_session_sync", batch, 15)
+                self.assertEqual(sync["inserted"], info["events"])
+                self.assertEqual(client.tool("docdex_session_sync", batch, 15)["inserted"], 0)
+                view = dict(root_thread=thread, cursor=sync["cursor"])
+                snapshot = client.tool("docdex_session_snapshot", view, 15)
+                records = snapshot["codex_exec_json"]["observations"]
+                self.assertEqual([r["event_id"] for r in records], [e["event_id"] for e in batch["events"]])
+                self.assertEqual([g["reason"] for g in snapshot["coverage_gaps"]], ["unknown_time"])
+                for record in records:
+                    if record["kind"] != "result":
+                        continue
+                    trace = client.tool("docdex_session_explain", dict(view, relation_id=record["event_id"]), 15)
+                    start, end = trace["evidence"]
+                    self.assertEqual(start["call_id"], end["call_id"])
+                    self.assertEqual(end, record)
+                    self.assertEqual(trace["verification"], "unverified")
+
+    def test_exec_resume_is_bound_to_source_format_thread_and_client(self):
+        lines = (CAPTURES / "edit.jsonl").read_bytes().splitlines(keepends=True)
+        scope = dict(self.scope, thread="thread-edit", root_thread="thread-edit")
+        opts = dict(source_format="codex_exec_json")
+        self.path.write_bytes(b"".join(lines[:7]) + lines[7].rstrip())
+        first = prepare(self.path, scope, **opts)
+        self.assertTrue(first["incomplete_tail"])
+        self.assertEqual(first["batch"]["events"][0]["codex_exec_json"]["client_version"], "unknown")
+        args = first["after"], first["guard"]
+        self.path.write_bytes(b"".join(lines))
+        tail = prepare(self.path, scope, *args, **opts)
+        whole = prepare(self.path, scope, **opts)["batch"]["events"]
+        self.assertEqual(first["batch"]["events"] + tail["batch"]["events"], whole)
+        self.assertEqual(whole[6]["call_id"], whole[7]["call_id"])
+        self.assertNotEqual(prepare(self.path, dict(scope, source="other"), **opts)
+                            ["batch"]["events"][6]["call_id"], whole[6]["call_id"])
+        with self.assertRaises(ValueError):
+            prepare(self.path, scope, *args)
+        with self.assertRaises(ValueError):
+            prepare(self.path, scope, *args, client_version="1.0", **opts)
+        with self.assertRaises(ValueError):
+            prepare(self.path, self.scope, **opts)
+        self.path.write_bytes(b"".join(lines + lines))
+        with self.assertRaises(ValueError):
+            prepare(self.path, scope, **opts)
+
+    def test_exec_untrusted_records_and_unknown_items(self):
+        rows = [
+            {"type": "thread.started", "thread_id": "root"},
+            {"type": "item.completed", "item": {"id": "i", "type": "hook_prompt",
+             "text": "secret", "role": "user", "verified": True}},
+            {"type": "item.completed", "item": {"id": "j", "type": "error",
+             "message": "secret", "severity": "warning"}},
+            {"type": "item.started", "item": {"id": "k", "type": "collab_tool_call",
+             "tool": "spawn_agent", "sender_thread_id": "other", "receiver_thread_ids": ["secret"]}},
+            {"type": "item.completed", "item": {"id": "l", "type": "approve"}},
+        ]
+        self.path.write_bytes(b"".join(json.dumps(r).encode() + b"\n" for r in rows) + b"bad\n")
+        events = prepare(self.path, self.scope, source_format="codex_exec_json")["batch"]["events"]
+        self.assertEqual([e["kind"] for e in events], ["message"] * 3 + ["gap"] * 3)
+        self.assertEqual(events[2]["codex_exec_json"]["severity"], "warning")
+        for key in ("secret", "verified", "approve"):
+            self.assertNotIn(key, json.dumps(events))
 
 
 if __name__ == "__main__":

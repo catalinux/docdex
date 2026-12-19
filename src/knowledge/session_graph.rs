@@ -5,7 +5,7 @@ use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -96,6 +96,24 @@ enum Kind {
     Gap,
 }
 
+// A bounded, text-free projection of the CLI transport. In particular there
+// is no field for a command, prompt, path, tool arguments or tool output.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ExecObservation {
+    client_version: String,
+    event: String,
+    status: Option<String>,
+    exit_code: Option<i32>,
+    tool: Option<String>,
+    phase: Option<String>,
+    activity: Option<String>,
+    severity: Option<String>,
+    change_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    receiver_thread_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Event {
@@ -116,6 +134,9 @@ struct Event {
     verified: bool,
     #[serde(default)]
     inherited: bool,
+    // Keep legacy payload bytes stable for idempotent retries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codex_exec_json: Option<ExecObservation>,
 }
 
 #[derive(Deserialize)]
@@ -195,6 +216,32 @@ impl Batch {
                 "invalid event"
             );
             use Kind::*;
+            if let Some(exec) = &e.codex_exec_json {
+                ensure!(
+                    e.effective_ms.is_none()
+                        && !e.verified
+                        && !e.inherited
+                        && e.role != Role::User
+                        && e.task.is_none()
+                        && e.revision.is_none()
+                        && matches!(e.kind, Message | Gap | Call | Delegate | Result)
+                        && valid(&exec.client_version)
+                        && valid(&exec.event)
+                        && exec.receiver_thread_ids.len() <= 256
+                        && exec.receiver_thread_ids.iter().all(|id| valid(id))
+                        && [
+                            &exec.status,
+                            &exec.tool,
+                            &exec.phase,
+                            &exec.activity,
+                            &exec.severity
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .all(|v| valid(v)),
+                    "invalid exec observation"
+                );
+            }
             ensure!(
                 e.inherited || e.origin_id.is_none(),
                 "unexpected inherited origin"
@@ -404,7 +451,7 @@ impl KnowledgeStore {
                 tx.execute("DELETE FROM session_links WHERE root=?1", [root])?;
             }
             let mut stmt = tx.prepare(
-                "SELECT thread,event_id,payload,unavailable FROM session_events
+                "SELECT thread,event_id,payload,unavailable,source FROM session_events
                  WHERE root=?1 AND observed>?2 AND observed<=?3
                  ORDER BY json_extract(payload,'$.effective_ms'),observed",
             )?;
@@ -419,7 +466,8 @@ impl KnowledgeStore {
                 let e: Event = serde_json::from_str(&payload)?;
                 if view.includes_time(&e) {
                     let thread: String = row.get(0)?;
-                    state.apply(&tx, &view, end, &thread, e)?;
+                    let source: String = row.get(4)?;
+                    state.apply(&tx, &view, end, &thread, &source, e)?;
                 }
             }
             if current {
@@ -468,6 +516,10 @@ struct Projection {
     calls: BTreeMap<String, Vec<String>>,
     conflicts: Vec<Value>,
     gaps: Vec<Value>,
+    #[serde(default)]
+    exec_recent: VecDeque<String>,
+    #[serde(default)]
+    exec_count: usize,
     #[serde(skip)]
     links: HashMap<String, String>,
     #[serde(skip)]
@@ -592,6 +644,7 @@ impl Projection {
         view: &View,
         end: i64,
         thread: &str,
+        source: &str,
         e: Event,
     ) -> Result<()> {
         use Kind::*;
@@ -615,11 +668,24 @@ impl Projection {
             }
             return Ok(());
         }
-        if e.effective_ms.is_none() {
+        if e.codex_exec_json.is_some() {
+            // Observation order can pair a call, but cannot date it or
+            // change effective decisions, revisions or obligations.
+            if self.exec_count == 0 {
+                gap("unknown_time");
+            }
+            self.exec_count += 1;
+            if self.exec_recent.len() == 64 {
+                self.exec_recent.pop_front();
+            }
+            self.exec_recent.push_back(id.clone());
+        } else if e.effective_ms.is_none() {
             gap("unknown_time");
             return Ok(());
         }
-        self.last_ms = e.effective_ms;
+        if e.effective_ms.is_some() {
+            self.last_ms = e.effective_ms;
+        }
         match e.kind {
             Restrict | Approve | Decision => {
                 if !root_user {
@@ -680,7 +746,12 @@ impl Projection {
                 }
             }
             Delegate | Call | Result => {
-                let call = format!("{}#{}", thread, e.call_id.as_deref().unwrap());
+                let key = e.call_id.as_deref().unwrap();
+                let call = if e.codex_exec_json.is_some() {
+                    format!("exec#{thread}#{source}#{key}")
+                } else {
+                    format!("{thread}#{key}")
+                };
                 if e.kind != Result {
                     self.calls.entry(call).or_default().push(id);
                 } else if self
@@ -821,13 +892,24 @@ impl Projection {
             .values()
             .filter(selected)
             .partition(|e| e.kind == Kind::Restrict);
-        Ok(
-            json!({"status":"ok","cursor":cursor,"root_thread":view.root_thread,
+        let mut snapshot = json!({"status":"ok","cursor":cursor,"root_thread":view.root_thread,
             "effective_ms":view.effective_ms,"decisions":decisions,"restrictions":restrictions,
             "obligations":self.obligations.values().filter(selected).collect::<Vec<_>>(),
             "revisions":self.revisions.values().filter(selected).collect::<Vec<_>>(),
             "checks":checks,"conflicts":self.conflicts.iter().filter(visible).collect::<Vec<_>>(),
-            "coverage_gaps":gaps}),
-        )
+            "coverage_gaps":gaps});
+        if self.exec_count > 0 {
+            let mut observations = Vec::new();
+            for id in &self.exec_recent {
+                if let Some(record) = lookup(conn, view, end, id)? {
+                    observations.push(record);
+                }
+            }
+            snapshot["codex_exec_json"] = json!({
+                "coverage":"partial", "time":"unknown", "total":self.exec_count,
+                "truncated":self.exec_count > observations.len(), "observations":observations
+            });
+        }
+        Ok(snapshot)
     }
 }

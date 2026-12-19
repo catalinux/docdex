@@ -15,6 +15,14 @@ Work only within the selected project and root thread. At activation, on a chang
 
 When a rollout contains both a message and a telemetry copy of it, classify the original once. Leave the copy structural. Missing canonical identity is a coverage gap. Record the selected generation and byte position so a reviewer can trace each assertion to its source. Preserve the source ID and the original event IDs for a common prefix when the file rotates. Supply the actual conversation archive ID for archived evidence.
 
+For a selected `codex exec --json` capture, check that the sync schema accepts
+`events[].codex_exec_json`. Use `scripts/session_batch.py --format codex_exec_json`
+with one source ID per invocation and the thread from `thread.started`. Add
+`--client-version` only if known at capture. Preserve these structural records
+as emitted. Inspect the snapshot's recent observations separately from timed
+state. Use independently verified originals for decisions, edits and checks.
+If the schema is missing, use the local fallback.
+
 ## Without the graph
 
 If unsupported, unavailable or stale, keep a temporary list in working context using only visible conversation or the authorized local interval. Stop reading any denied source. Never widen to global memory. Deduplicate origins, apply verified changes by task and operation, and match results to their original revision. Compare each next action against the restrictions known so far. State coverage and gaps when reporting. Mark missing evidence unverified. Do not promise recovery across compaction or create a second database.

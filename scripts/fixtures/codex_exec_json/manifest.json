@@ -1,0 +1,39 @@
+{
+  "client_version": "0.179.0-alpha.5.1",
+  "source_format": "codex exec --json",
+  "ephemeral": true,
+  "ignore_user_config": true,
+  "coverage": "partial",
+  "time": "unknown",
+  "redactions": [
+    "thread ids consistently replaced",
+    "local paths replaced",
+    "agent prose omitted except fixed child marker",
+    "stderr summarized separately"
+  ],
+  "captures": {
+    "read.jsonl": {
+      "events": 13,
+      "cli_exit": 0,
+      "sandbox": "read-only",
+      "subagents": false,
+      "session_batch_gaps": 13,
+      "stderr": "Two approval request failures before execution. The JSONL records failed commands with null exit codes."
+    },
+    "edit.jsonl": {
+      "events": 13,
+      "cli_exit": 0,
+      "sandbox": "workspace-write",
+      "subagents": false,
+      "session_batch_gaps": 13
+    },
+    "child.jsonl": {
+      "events": 11,
+      "cli_exit": 0,
+      "sandbox": "read-only",
+      "subagents": true,
+      "session_batch_gaps": 11,
+      "stderr": "Warning resolving parent transcript in ephemeral mode."
+    }
+  }
+}

@@ -14,6 +14,100 @@ fn read(store: &KnowledgeStore, mut args: Value) -> Result<Value> {
 }
 
 #[test]
+fn exec_observations_link_across_checkpoints_without_establishing_effective_time() -> Result<()> {
+    let dir = tempdir()?;
+    let store = KnowledgeStore::new(dir.path());
+    let start = json!({"event_id":"start","position":3,"role":"assistant","kind":"call",
+        "operation":"command_execution","call_id":"item2",
+        "codex_exec_json":{"client_version":"0.179.0-alpha.5.1","event":"item.started","status":"in_progress"}});
+    let first = store.session_sync(batch(json!([
+        {"event_id":"edit","position":1,"role":"assistant","kind":"edit","task":"A","operation":"edit","revision":"R1","effective_ms":7},
+        {"event_id":"check","position":2,"role":"tool","kind":"verify","task":"A","operation":"test","revision":"R1","effective_ms":8,"verified":true},
+        start
+    ])))?;
+    let before = read(&store, json!({}))?;
+    assert_eq!(before["codex_exec_json"]["total"], 1);
+    assert_eq!(before["checks"][0]["current"], false);
+    assert!(before["coverage_gaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|g| g["reason"] == "pending_call"));
+    drop(store);
+    let store = KnowledgeStore::new(dir.path());
+    let result = json!({"event_id":"end","position":4,"role":"tool","kind":"result",
+        "operation":"command_execution","call_id":"item2",
+        "codex_exec_json":{"client_version":"0.179.0-alpha.5.1","event":"item.completed","status":"failed","exit_code":7}});
+    let mut other = batch(json!([result]));
+    other.source = "another".into();
+    other.events[0].event_id = "other".into();
+    store.session_sync(other)?;
+    assert_eq!(
+        read(&store, json!({"relation_id":"other"}))?["evidence"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    store.session_sync(batch(json!([result])))?;
+    assert_eq!(store.session_sync(batch(json!([result])))?["inserted"], 0);
+    let trace = read(&store, json!({"relation_id":"end"}))?;
+    assert_eq!(trace["verification"], "unverified");
+    assert_eq!(trace["evidence"][0]["event_id"], "start");
+    assert_eq!(trace["evidence"][1]["codex_exec_json"]["exit_code"], 7);
+    assert_eq!(
+        trace["evidence"][1]["codex_exec_json"]["client_version"],
+        "0.179.0-alpha.5.1"
+    );
+    assert_eq!(read(&store, json!({"cursor":first["cursor"]}))?, before);
+    let snapshot = read(&store, json!({"effective_ms":0}))?;
+    assert_eq!(snapshot["codex_exec_json"]["time"], "unknown");
+    assert_eq!(snapshot["codex_exec_json"]["coverage"], "partial");
+    assert_eq!(snapshot["codex_exec_json"]["total"], 3);
+    assert_eq!(snapshot["conflicts"], json!([]));
+    assert_eq!(snapshot["decisions"], json!([]));
+    assert_eq!(snapshot["checks"], json!([]));
+    for (field, value) in [
+        ("verified", json!(true)),
+        ("effective_ms", json!(1)),
+        ("role", json!("user")),
+        ("kind", json!("approve")),
+    ] {
+        let mut bad = start.clone();
+        bad[field] = value;
+        assert!(batch(json!([bad])).validate().is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn exec_snapshot_bounds_recent_observations_but_keeps_earlier_evidence() -> Result<()> {
+    let dir = tempdir()?;
+    let store = KnowledgeStore::new(dir.path());
+    let events = (1..=65)
+        .map(|i| {
+            json!({
+                "event_id":format!("m{i}"),"position":i,"role":"system","kind":"message",
+                "codex_exec_json":{"client_version":"unknown","event":"turn.started"}
+            })
+        })
+        .collect();
+    store.session_sync(batch(Value::Array(events)))?;
+    let snapshot = read(&store, json!({}))?;
+    let exec = &snapshot["codex_exec_json"];
+    assert_eq!(exec["total"], 65);
+    assert_eq!(exec["truncated"], true);
+    assert_eq!(exec["observations"][0]["event_id"], "m2");
+    assert_eq!(exec["observations"][63]["event_id"], "m65");
+    assert_eq!(snapshot["coverage_gaps"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        read(&store, json!({"relation_id":"m1"}))?["evidence"][0]["event_id"],
+        "m1"
+    );
+    Ok(())
+}
+
+#[test]
 fn archive_cleanup_recovers_after_failure_and_restart() -> Result<()> {
     use crate::conversations::ConversationStore;
     for redact in [true, false] {
