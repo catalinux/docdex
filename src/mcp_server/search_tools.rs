@@ -220,9 +220,10 @@ impl McpServer {
         &self,
         _args: CapabilitiesArgs,
     ) -> Result<serde_json::Value> {
-        Ok(serde_json::to_value(
-            capabilities::current_capabilities_with_repo_encryption_config(&self.repo_encryption),
-        )?)
+        let mut caps =
+            capabilities::current_capabilities_with_repo_encryption_config(&self.repo_encryption);
+        caps.mcp.session_graph_v1 = self.conversations.is_some();
+        Ok(serde_json::to_value(caps)?)
     }
 
     pub(super) async fn handle_rerank(&self, args: RerankArgs) -> Result<serde_json::Value> {

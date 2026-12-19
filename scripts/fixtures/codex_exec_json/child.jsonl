@@ -1,0 +1,11 @@
+{"type":"thread.started","thread_id":"thread-child"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"[redacted]","phase":"commentary"}}
+{"type":"item.started","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","sender_thread_id":"thread-child","receiver_thread_ids":["worker-1"],"prompt":null,"agents_states":{},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","sender_thread_id":"thread-child","receiver_thread_ids":["worker-1"],"prompt":null,"agents_states":{},"status":"completed"}}
+{"type":"item.started","item":{"id":"item_2","type":"collab_tool_call","tool":"wait","sender_thread_id":"thread-child","receiver_thread_ids":[],"prompt":null,"agents_states":{},"status":"in_progress"}}
+{"type":"item.started","item":{"id":"item_3","type":"sub_agent_activity","kind":"completed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"sub_agent_activity","kind":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"collab_tool_call","tool":"wait","sender_thread_id":"thread-child","receiver_thread_ids":[],"prompt":null,"agents_states":{},"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_4","type":"agent_message","text":"CHILD_OK","phase":"final_answer"}}
+{"type":"turn.completed","usage":{"input_tokens":51725,"cached_input_tokens":34391,"cache_write_input_tokens":0,"output_tokens":93,"reasoning_output_tokens":0}}

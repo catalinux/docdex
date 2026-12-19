@@ -76,6 +76,7 @@ mod profile;
 mod repo_memory;
 #[path = "mcp_server/search_tools.rs"]
 mod search_tools;
+mod session_graph;
 #[cfg(test)]
 #[path = "mcp_server/tests.rs"]
 mod tests;
@@ -2651,6 +2652,21 @@ impl McpServer {
                                         &err,
                                         Some("docdex_conversation_hook"),
                                     )),
+                                }))
+                            }
+                        }
+                    }
+                    name @ ("docdex_session_sync"
+                    | "docdex_session_snapshot"
+                    | "docdex_session_explain") => {
+                        match self.handle_session_graph(name, params.arguments).await {
+                            Ok(value) => value,
+                            Err(err) => {
+                                return Ok(Some(RpcResponse {
+                                    jsonrpc: JSONRPC_VERSION,
+                                    id: id.clone(),
+                                    result: None,
+                                    error: Some(rpc_tool_error(&err, Some(name))),
                                 }))
                             }
                         }
@@ -5406,6 +5422,9 @@ impl McpServer {
                                         "docdex_diary_read",
                                         "docdex_conversation_hook",
                                         "docdex_wakeup",
+                                        "docdex_session_sync",
+                                        "docdex_session_snapshot",
+                                        "docdex_session_explain",
                                         "docdex_kg_query",
                                         "docdex_kg_search_nodes",
                                         "docdex_kg_search_edges",
@@ -5515,6 +5534,9 @@ impl McpServer {
 
     fn tool_defs(&self) -> Vec<ToolDefinition> {
         vec![
+            session_graph::sync_tool(),
+            session_graph::view_tool(false),
+            session_graph::view_tool(true),
             ToolDefinition {
                 name: "docdex_search",
                 title: "Search Repo",

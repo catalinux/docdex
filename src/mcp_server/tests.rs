@@ -425,6 +425,61 @@ fn authenticated_test_service(temp: &TempDir) -> Result<McpService> {
 }
 
 #[tokio::test]
+async fn session_graph_v1_mcp_scope_and_history() -> Result<()> {
+    let temp = TempDir::new()?;
+    let service = authenticated_test_service(&temp)?;
+    let root = temp.path().join("repo");
+    let session = "graph";
+    service
+        .handle_json_for_session(
+            session,
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"initialize","params":{"auth_token":"secret-token"}
+            }),
+        )
+        .await?;
+    let call = |name: &str, arguments: Value| {
+        let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":name,"arguments":arguments}});
+        service.handle_json_for_session(session, request)
+    };
+    let result = |rpc: Option<Value>| -> Result<Value> {
+        let rpc = rpc.unwrap();
+        assert!(rpc.get("error").is_none(), "{rpc}");
+        Ok(serde_json::from_str(
+            rpc["result"]["content"][0]["text"].as_str().unwrap(),
+        )?)
+    };
+    let caps = result(call("docdex_capabilities", json!({"project_root":root})).await?)?;
+    assert_eq!(caps["mcp"]["session_graph_v1"], true);
+    let mut scope = json!({"project_root":root,"root_thread":"main"});
+    let sync = result(
+        call(
+            "docdex_session_sync",
+            json!({
+                "project_root":root,"root_thread":"main","thread":"main","source":"rollout",
+                "generation":"1","events":[{"position":1,"effective_ms":1,"event_id":"E1",
+                "task":"A","operation":"commit","kind":"restrict","role":"user","verified":true}]
+            }),
+        )
+        .await?,
+    )?;
+    scope["cursor"] = sync["cursor"].clone();
+    let snapshot = result(call("docdex_session_snapshot", scope.clone()).await?)?;
+    assert_eq!(snapshot["restrictions"][0]["event_id"], "E1");
+    scope["relation_id"] = json!("E1");
+    let trace = result(call("docdex_session_explain", scope.clone()).await?)?;
+    assert_eq!(trace["evidence"][0]["source"], "rollout");
+    scope["project_root"] = json!(temp.path());
+    assert!(call("docdex_session_explain", scope)
+        .await?
+        .unwrap()
+        .get("error")
+        .is_some());
+    Ok(())
+}
+
+#[tokio::test]
 async fn serialized_tools_match_policy_with_and_without_client_capabilities() -> Result<()> {
     use crate::mcp_tool_policy::{operation_for_tool, MCP_TOOL_POLICIES};
 

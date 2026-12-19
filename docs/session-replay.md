@@ -99,11 +99,10 @@ This module uses existing serde, serde_json (with its `raw_value` feature),
 clap, anyhow and walkdir dependencies. Existing conversation import, routing,
 normalization and SQLite schemas are unchanged.
 
-## Follow-up scope
+## Session graph integration
 
-- PR2: incremental persistence, source generations/checkpoints and idempotent replay.
-- PR3: KnowledgeStore projection.
-- PR4: semantic interpretation.
+Use the [session graph MCP tools](session-graph.md) for opt-in persistence,
+source checkpoints, historical views and explanations of normalized assertions.
 
 Temporal decision reconstruction and live navigator/review integration remain
 outside this command. A structural observation cannot authorize an action or

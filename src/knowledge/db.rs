@@ -27,7 +27,10 @@ use std::sync::Arc;
 use tracing::warn;
 use uuid::Uuid;
 
-const KNOWLEDGE_SCHEMA_VERSION: u32 = 2;
+#[path = "session_graph.rs"]
+pub(crate) mod session_graph;
+
+const KNOWLEDGE_SCHEMA_VERSION: u32 = 8;
 
 #[derive(Clone)]
 pub struct KnowledgeStore {
@@ -604,6 +607,18 @@ impl KnowledgeStore {
     }
 
     pub fn delete_facts_for_sessions(&self, session_ids: &[String]) -> Result<usize> {
+        self.remove_session_evidence(session_ids, "expired")
+    }
+
+    pub fn redact_facts_for_session(&self, session_id: &str) -> Result<usize> {
+        self.remove_session_evidence(&[session_id.to_owned()], "redacted")
+    }
+
+    pub(crate) fn remove_session_evidence(
+        &self,
+        session_ids: &[String],
+        reason: &str,
+    ) -> Result<usize> {
         let cleaned = session_ids
             .iter()
             .map(|item| item.trim())
@@ -620,6 +635,7 @@ impl KnowledgeStore {
         let tx = conn.transaction()?;
         let mut deleted = 0usize;
         for session_id in &cleaned {
+            session_graph::forget_session(&tx, session_id, reason)?;
             let mut edge_stmt =
                 tx.prepare("SELECT id, episode_id FROM knowledge_edges WHERE session_id = ?1")?;
             let edge_rows = edge_stmt.query_map(params![session_id], |row| {
@@ -837,6 +853,10 @@ impl KnowledgeStore {
         let mut conn = self.open_connection()?;
         let tx = conn.transaction()?;
 
+        tx.execute_batch(
+            "DELETE FROM session_links; DELETE FROM session_checkpoints;
+            DELETE FROM session_positions; DELETE FROM session_events;",
+        )?;
         let deleted_aliases = tx.execute("DELETE FROM knowledge_aliases", [])?;
         let deleted_evidence = tx.execute("DELETE FROM knowledge_edge_evidence", [])?;
         let deleted_invalidations = tx.execute("DELETE FROM knowledge_edge_invalidations", [])?;
@@ -913,6 +933,7 @@ impl KnowledgeStore {
 }
 
 fn ensure_schema(conn: &Connection) -> Result<()> {
+    conn.execute_batch(session_graph::SCHEMA)?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;
@@ -1059,6 +1080,39 @@ fn ensure_schema(conn: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS knowledge_entity_links_entity_idx
              ON knowledge_entity_links(entity_id, updated_at_ms DESC, id);",
     )?;
+    let version = conn
+        .query_row(
+            "SELECT value FROM knowledge_meta WHERE key='schema_version'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    let version = version
+        .as_deref()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or_default();
+    if version < 5 {
+        session_graph::migrate_positions(conn)?;
+        conn.execute_batch(
+            "INSERT OR IGNORE INTO session_erased(observed,scope_key)
+            SELECT observed,'*' FROM session_events WHERE payload IS NULL;",
+        )?;
+    }
+    if version < 6 {
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_erased')
+             WHERE name='replacement_rule')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            conn.execute_batch("ALTER TABLE session_erased ADD COLUMN replacement_rule TEXT")?;
+        }
+    }
+    if version < KNOWLEDGE_SCHEMA_VERSION {
+        // Replay erased replacement constraints and file change updates.
+        // The canonical event log is unchanged.
+        conn.execute_batch("DELETE FROM session_links; DELETE FROM session_checkpoints;")?;
+    }
     conn.execute(
         "INSERT OR REPLACE INTO knowledge_meta(key, value) VALUES('schema_version', ?1)",
         params![KNOWLEDGE_SCHEMA_VERSION.to_string()],

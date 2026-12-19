@@ -6,6 +6,7 @@ mod repo;
 mod timeline;
 mod types;
 
+pub(crate) use db::session_graph;
 pub use db::KnowledgeStore;
 pub use entity_registry::{
     extract_entity_hints, infer_fact_shape, normalize_entity_name, normalize_relation_name,
