@@ -219,6 +219,13 @@ class SessionBatchTest(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("DOCDEX_TEST_BINARY"), "requires a compiled daemon")
     def test_interrupted_edit_capture_blocks_current_check_through_mcp(self):
+        self._check_interrupted_edit(update_only=False)
+
+    @unittest.skipUnless(os.environ.get("DOCDEX_TEST_BINARY"), "requires a compiled daemon")
+    def test_update_without_start_blocks_check_even_after_unmatched_failure(self):
+        self._check_interrupted_edit(update_only=True)
+
+    def _check_interrupted_edit(self, *, update_only):
         from evaluation.daemon import serve
 
         repo = self.path.parent.resolve() / "repo"
@@ -226,6 +233,12 @@ class SessionBatchTest(unittest.TestCase):
         (repo / "README.md").write_text("fixture")
         token = os.urandom(24).hex()
         lines = (CAPTURES / "edit.jsonl").read_bytes().splitlines(keepends=True)
+        if update_only:
+            # Synthetic partial stream derived from the recorded file change.
+            update, result = map(json.loads, lines[4:6])
+            update["type"] = "item.updated"
+            result["item"]["status"] = "failed"
+            lines[4:6] = [(json.dumps(record) + "\n").encode() for record in (update, result)]
         version = json.loads((CAPTURES / "manifest.json").read_bytes())["client_version"]
         scope = dict(self.scope, project_root=repo.as_posix(), root_thread="thread-edit",
                      thread="thread-edit", source="exec")
@@ -243,12 +256,12 @@ class SessionBatchTest(unittest.TestCase):
             self.assertTrue(client.tool("docdex_session_snapshot", view, 15)["checks"][0]["current"])
             self.path.write_bytes(b"".join(lines[:5]))
             prefix = prepare(self.path, scope, **opts)
-            start = prefix["batch"]["events"][-1]
-            self.assertEqual((start["operation"], start["kind"]), ("file_change", "call"))
+            edit = prefix["batch"]["events"][-1]
+            self.assertEqual((edit["operation"], edit["kind"]), ("file_change", "message" if update_only else "call"))
             sync = client.tool("docdex_session_sync", prefix["batch"], 15)
             pending = client.tool("docdex_session_snapshot", view, 15)
             self.assertFalse(pending["checks"][0]["current"])
-            self.assertIn(dict(reason="untimed_edit", event_id=start["event_id"]), pending["coverage_gaps"])
+            self.assertIn(dict(reason="untimed_edit", event_id=edit["event_id"]), pending["coverage_gaps"])
             trace = client.tool("docdex_session_explain", dict(view, relation_id="check"), 15)
             self.assertEqual(trace["verification"], "unverified")
             with self.path.open("ab") as stream:
@@ -258,7 +271,7 @@ class SessionBatchTest(unittest.TestCase):
             complete = client.tool("docdex_session_snapshot", view, 15)
             self.assertFalse(complete["checks"][0]["current"])
             self.assertEqual([g["event_id"] for g in complete["coverage_gaps"] if g["reason"] == "untimed_edit"],
-                             [tail["batch"]["events"][0]["event_id"]])
+                             [edit["event_id"] if update_only else tail["batch"]["events"][0]["event_id"]])
             self.assertEqual(client.tool("docdex_session_snapshot", dict(view, cursor=sync["cursor"]), 15), pending)
 
     def test_exec_resume_is_bound_to_source_format_thread_and_client(self):

@@ -37,11 +37,13 @@ not prove inactivity. Coverage is partial even when the turn completed.
   a successful wrapper proves all commands passed.
 - A structural `unknown_time` for exec alone leaves independently dated checks
   intact. Treat `untimed_edit` as unresolved revision evidence. A pending
-  `file_change` blocks a current check even after `turn.failed`. Reassess
+  `file_change` blocks a current check even after `turn.failed` or when
+  only `item.updated` is available. Never count that update as a start. Reassess
   it at the next cursor using the matching item result. A redacted
   or expired decision cannot reinstate an older approval. Erasing a rejected
   replacement cannot lift a restriction. Keep a later verified restriction
-  that explicitly replaces an erased predecessor. Report the missing
+  that explicitly replaces an erased predecessor, including through a valid
+  intermediate decision. Report the missing
   evidence separately. Check that inherited copies name
   the original `supersedes` target. Follow explicit sender and receiver IDs
   for delegation.

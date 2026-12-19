@@ -59,25 +59,32 @@ fn decision_scope(root: &str, task: &str, operation: &str) -> String {
 }
 
 // A removed assertion can still be the target of an explicit replacement.
-// Only its existing opaque event ID survives, never a usable instruction.
+// Retain the opaque ID and replacement constraint, never a usable instruction.
 #[derive(Serialize, Deserialize)]
 enum DecisionHead {
     Live(Box<Event>),
-    Erased(String),
+    Erased { id: String, restrictive: bool },
 }
 
 impl DecisionHead {
     fn id(&self) -> &str {
         match self {
             Self::Live(event) => &event.event_id,
-            Self::Erased(id) => id,
+            Self::Erased { id, .. } => id,
         }
     }
 
     fn live(&self) -> Option<&Event> {
         match self {
             Self::Live(event) => Some(event),
-            Self::Erased(_) => None,
+            Self::Erased { .. } => None,
+        }
+    }
+
+    fn restrictive(&self) -> bool {
+        match self {
+            Self::Live(event) => event.kind == Kind::Restrict,
+            Self::Erased { restrictive, .. } => *restrictive,
         }
     }
 }
@@ -91,6 +98,8 @@ enum ReplacementRule {
     Named {
         target_digest: String,
         can_lift: bool,
+        #[serde(default)]
+        restrictive: Option<bool>,
     },
 }
 
@@ -100,9 +109,24 @@ impl ReplacementRule {
             Some(target) => Self::Named {
                 target_digest: format!("{:x}", Sha256::digest(target)),
                 can_lift: e.kind != Kind::Decision,
+                restrictive: Some(e.kind == Kind::Restrict),
             },
             None if e.kind == Kind::Restrict => Self::Always,
             None => Self::Never,
+        }
+    }
+
+    fn restrictive(&self) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Never => false,
+            // Before v8 a named approval and restriction shared can_lift=true.
+            // Only a generic decision (false) is known to be non-restrictive.
+            Self::Named {
+                restrictive,
+                can_lift,
+                ..
+            } => restrictive.unwrap_or(*can_lift),
         }
     }
 
@@ -113,8 +137,9 @@ impl ReplacementRule {
             Self::Named {
                 target_digest,
                 can_lift,
+                ..
             } => {
-                (*can_lift || old.live().is_some_and(|e| e.kind != Kind::Restrict))
+                (*can_lift || !old.restrictive())
                     && *target_digest == format!("{:x}", Sha256::digest(old.id()))
             }
         }
@@ -707,8 +732,15 @@ struct Record {
 struct ExecEndpoint {
     id: String,
     position: i64,
-    result: bool,
-    pending_edit: bool,
+    stage: ExecStage,
+}
+
+// At equal offsets neither a result nor an update can use the new start.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+enum ExecStage {
+    Result,
+    EditUpdate,
+    Start { edit: bool },
 }
 
 // Only active state and reportable results live in the checkpoint. Completed
@@ -823,24 +855,30 @@ fn confirmed_origin(
 
 impl Projection {
     fn apply_erasure(&mut self, key: String, id: String, rule: Option<ReplacementRule>) {
-        let accepted = match (self.decisions.get(&key), rule) {
-            (Some(old), Some(rule)) => rule.replaces(old),
-            (None, Some(ReplacementRule::Named { .. })) => false,
-            (None, Some(_)) => true,
+        let old = self.decisions.get(&key);
+        let Some(rule) = rule else {
             // v5 had no rule. Never use that uncertainty to lift a live
             // restriction or to establish a new replacement target.
-            (old, None) => {
-                if old
-                    .and_then(DecisionHead::live)
-                    .is_some_and(|e| e.kind != Kind::Restrict)
-                {
-                    self.decisions.remove(&key);
-                }
-                return;
+            if old
+                .and_then(DecisionHead::live)
+                .is_some_and(|e| e.kind != Kind::Restrict)
+            {
+                self.decisions.remove(&key);
             }
+            return;
+        };
+        let accepted = match old {
+            Some(old) => rule.replaces(old),
+            None => !matches!(rule, ReplacementRule::Named { .. }),
         };
         if accepted {
-            self.decisions.insert(key, DecisionHead::Erased(id));
+            self.decisions.insert(
+                key,
+                DecisionHead::Erased {
+                    id,
+                    restrictive: rule.restrictive(),
+                },
+            );
         }
     }
 
@@ -904,17 +942,28 @@ impl Projection {
                 .push(json!({"event_id":id,"reason":"incomplete_source"}));
             return;
         }
-        if !matches!(e.kind, Kind::Call | Kind::Delegate | Kind::Result) {
+        let edit = e.operation.as_deref() == Some("file_change");
+        let stage = match e.kind {
+            Kind::Call | Kind::Delegate => ExecStage::Start { edit },
+            Kind::Result => ExecStage::Result,
+            Kind::Message if edit => ExecStage::EditUpdate,
+            _ => return,
+        };
+        let Some(call_id) = &e.call_id else {
+            // A message without an identity can never be reconciled.
+            if edit {
+                self.gaps
+                    .push(json!({"event_id":id,"reason":"untimed_edit"}));
+            }
             return;
-        }
+        };
         let operation = e.operation.as_deref().expect("validated exec operation");
-        let result = e.kind == Kind::Result;
-        if operation == "file_change" && result && exec.status.as_deref() != Some("failed") {
+        if edit && stage == ExecStage::Result && exec.status.as_deref() != Some("failed") {
             self.gaps
                 .push(json!({"event_id":id,"reason":"untimed_edit"}));
         }
         let capture = format!("{thread}#{source}");
-        let key = format!("{capture}#{operation}#{}", e.call_id.as_deref().unwrap());
+        let key = format!("{capture}#{operation}#{call_id}");
         let last = self.exec_positions.entry(capture).or_default();
         *last = (*last).max(e.position);
         self.exec_pending
@@ -923,27 +972,33 @@ impl Projection {
             .push(ExecEndpoint {
                 id: id.clone(),
                 position: e.position,
-                result,
-                pending_edit: !result && operation == "file_change",
+                stage,
             });
     }
 
     fn match_exec_calls(&mut self) {
         // Pair in capture order only after all endpoints at this cursor are known.
-        // Results precede starts at equal offsets: a start must be strictly earlier.
         self.exec_pending.retain(|_, endpoints| {
-            if endpoints.len() < 2 {
+            if endpoints.len() == 1 && endpoints[0].stage != ExecStage::EditUpdate {
                 return true;
             }
-            endpoints.sort_by_key(|e| (e.position, !e.result));
+            endpoints.sort_by_key(|e| (e.position, e.stage));
             let mut starts = Vec::new();
             for endpoint in std::mem::take(endpoints) {
-                if !endpoint.result {
-                    starts.push(endpoint);
-                } else if starts.len() == 1 {
-                    self.links.insert(endpoint.id, starts.pop().unwrap().id);
-                } else {
-                    endpoints.push(endpoint);
+                match endpoint.stage {
+                    ExecStage::Start { .. } => starts.push(endpoint),
+                    ExecStage::EditUpdate => {
+                        // Pending starts already block verification. An orphan update
+                        // cannot pair with a result. A late earlier start triggers replay.
+                        if starts.is_empty() {
+                            self.gaps
+                                .push(json!({"event_id":endpoint.id,"reason":"untimed_edit"}));
+                        }
+                    }
+                    ExecStage::Result if starts.len() == 1 => {
+                        self.links.insert(endpoint.id, starts.pop().unwrap().id);
+                    }
+                    ExecStage::Result => endpoints.push(endpoint),
                 }
             }
             endpoints.extend(starts);
@@ -1098,10 +1153,10 @@ impl Projection {
         for endpoint in self.exec_pending.values().flatten() {
             // Derive this gap at the requested cursor. A later matched failure
             // resolves the uncertainty without rewriting historical views.
-            if endpoint.pending_edit {
+            if matches!(endpoint.stage, ExecStage::Start { edit: true }) {
                 gaps.push(json!({"event_id":endpoint.id,"reason":"untimed_edit"}));
             }
-            let reason = if endpoint.result {
+            let reason = if endpoint.stage == ExecStage::Result {
                 "unresolved_call"
             } else {
                 "pending_call"
