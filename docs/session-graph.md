@@ -1,11 +1,106 @@
 # Session graph for coding agents
 
-Design proposal for the Docdex daemon. The companion [skill proposal](https://github.com/catalinux/codex-skill/pull/6)
-covers interruption policy and retrospective review. The capability below is
-proposed and unavailable until implemented and tested. The separate
-[offline structural replay](session-replay.md) implements the PR1 inspection
-foundation; it does not advertise `session_graph_v1` or implement sync,
-snapshot, explain, persistence or semantic decisions.
+The MCP server exposes `mcp.session_graph_v1` through `docdex_capabilities`
+when conversation storage is enabled. Check it on the connected daemon before
+use. All three tools require repository admin access and an explicit
+`project_root`. Global conversation namespaces are excluded.
+
+The [navigator](../skills/session-navigator/SKILL.md) and
+[retrospective reviewer](../skills/review-session-drift/SKILL.md) are optional
+skill packages for the [companion design](https://github.com/catalinux/codex-skill/pull/6).
+Load them on request. With no graph they use the visible conversation or an
+authorized local interval in memory and state the coverage gaps.
+
+## Using the MCP tools
+
+1. Select the repository, root thread and local sources explicitly. Confirm
+   identity, ancestry, guardian exclusions and inherited boundaries with
+   [structural replay](session-replay.md). Sync the parent before its children.
+2. Call `docdex_session_sync` with a batch like the following. All IDs are
+   opaque tokens up to 160 ASCII characters using letters, digits or `._-:/@`.
+   Choose distinct event IDs across the root family. Use the same position
+   with different zero-based `part` values for multiple scopes in one record.
+
+```json
+{
+  "project_root": "/work/example", "root_thread": "root", "thread": "root",
+  "source": "main", "generation": "g1",
+  "events": [
+    {"event_id":"E1a","position":1,"effective_ms":1000,"role":"user","kind":"restrict","task":"A","operation":"commit","verified":true},
+    {"event_id":"E1b","position":1,"part":1,"effective_ms":1000,"role":"user","kind":"restrict","task":"B","operation":"commit","verified":true},
+    {"event_id":"E3","position":2,"effective_ms":3000,"role":"user","kind":"approve","task":"A","operation":"commit","verified":true,"supersedes":"E1a"},
+    {"event_id":"E4","position":3,"effective_ms":4000,"role":"assistant","kind":"action","task":"B","operation":"commit"}
+  ]
+}
+```
+
+3. Keep the opaque `cursor` and the per-source, per-generation high-water
+   `checkpoint` after the transaction succeeds. The daemon stores normalized
+   events in repository-local KnowledgeStore tables. Exact retries are safe.
+   A conflicting identity or source position rolls back the batch. Supply
+   `parent_thread` on every child batch and `archive_id` for material derived
+   from an archived conversation. Sync rejects an unknown or redacted archive.
+   Deletion, pruning and redaction queue cleanup in the archive transaction.
+   The next retry or graph operation finishes any pending cleanup before
+   serving data. If cleanup fails the operation returns an error. Graph
+   clear removes the history, links and checkpoints.
+4. Call `docdex_session_snapshot` with `project_root`, `root_thread`, optional
+   `task`, inclusive `effective_ms` and `cursor`. Omit either boundary to
+   use its latest value. Observation order breaks ties. The example returns
+   E3 for A, E1b for B and one conflict referencing E1b and E4.
+5. Call `docdex_session_explain` with the same arguments and
+   `"relation_id": "E4"`. Check the returned E1b and E4 references against
+   the original records. An explanation can include replacements observed by
+   the requested cursor. Repeat at a later cursor with the same effective time
+   to audit delayed events. Missing, stale_cursor, expired or
+   redacted results and access errors cannot establish permission.
+
+### Preparing a batch
+
+```console
+python scripts/session_batch.py rollout.jsonl --project-root /work/example --root-thread root --thread root --source main --generation g1
+```
+
+The optional standard-library helper reads at most 256 complete lines of up to
+16 MiB each. It prints a structural batch and a resume pair (`--after` and
+`--guard`). The position is the byte offset immediately after the newline.
+Retry an incomplete tail later. The guard checks scope, file identity, length
+and the last 4096 committed bytes. On truncation, replacement or a known
+rewrite, start a fresh generation. The guard cannot detect every in-place edit.
+Keep the same source ID when a file rotates. The helper chains the bytes of
+complete records from the root, thread and source IDs. Identical prefixes
+retain their event IDs across generations, including repeated identical lines
+at different positions. A change to a line changes all subsequent IDs. The
+daemon records each generation's positions independently and keeps the first
+observation of each canonical event. Reuse the same IDs and parts when
+normalizing a repeated prefix. The new guard includes the chain state and
+cannot resume from a previous helper version.
+No daemon reads arbitrary file paths. No observer starts automatically.
+
+Review the batch locally **before** sending it. The helper maps structure
+only. The caller verifies the thread and original evidence, marks fork copies
+with `inherited` and `origin_id`, and supplies the semantic labels. Keep the
+same normalization on retries. Send all parts of each complete record together,
+splitting batches at record boundaries if they exceed 256 events.
+
+| Kind | Interpretation |
+| --- | --- |
+| `restrict`, `approve`, `decision` | Verified root user assertions for a task and operation. Approval replacing a restriction must cite it with `supersedes`. |
+| `open`, `pause`, `resume`, `close` | Verified root user task changes. A child report cannot close a parent obligation. |
+| `action`, `edit`, `verify` | Task and operation required. Edits and checks carry a revision. Only verified checks at the current known revision count. |
+| `delegate`, `call`, `result` | Correlate by thread and `call_id`. Ambiguous or orphan results leave gaps. |
+| `compact`, `message`, `gap` | Structural markers and missing coverage. Unknown times cannot change decisions. |
+
+Verification is an assertion by the authorized normalizer. The daemon cannot
+authenticate an original transcript from its metadata. It stores no free-text
+decision bodies. Use opaque IDs and verify consequential evidence at source.
+The first current view streams events in effective order and saves its state
+and evidence links in one transaction. Subsequent current views resume at
+that checkpoint, including after a restart. Late events, newly resolved
+origins and archive cleanup can require rebuilding the affected root.
+Historical cursors and explicit time bounds replay independently and never
+overwrite the current checkpoint. There is no 50,000-record cutoff.
+The projection is isolated from ordinary fact search and automatic wakeup.
 
 ## Why extend the daemon
 
@@ -14,18 +109,16 @@ task it covered. A reviewer needs the exact instruction, its scope and the
 action. A live navigator also needs to know which instructions had arrived
 before the action. Both clients should read the same evidence.
 
-| Existing component | Proposed change |
+| Component | Session graph behavior |
 | --- | --- |
-| [Codex import](../src/conversations/import.rs) | Keep message import compatible. Capture tool calls, results, delegation, agent replies and compaction boundaries in a separate event projection. The current response item filter accepts messages only. |
-| [Fact extraction](../src/conversations/extract.rs) | Use the source event time for each decision. The current candidate builder uses the last message time. Preserve unknown times explicitly. |
-| [Knowledge store](../src/knowledge/db.rs) and [ontology](../src/knowledge/ontology.rs) | Reuse repo storage, episode evidence and temporal edges. Scope conflict checks to the same task and operation before applying cardinality rules. |
-| [Wakeup](../src/conversations/recall.rs) | Include active constraints, paused obligations and unresolved evidence only when the caller requests the session view. |
+| [Codex import](../src/conversations/import.rs) | Message import remains independent. Session sync takes selected structural and semantic records. |
+| [Projection](../src/knowledge/session_graph.rs) | Use the source event time for each decision and retain unknowns as coverage gaps. |
+| [Knowledge store](../src/knowledge/db.rs) | Store history in the repository database. Scope conflicts to a root family, task and operation. |
+| [MCP](../src/mcp_server/session_graph.rs) | Return active constraints and paused obligations on explicit snapshot requests. |
 
-## Proposed contract v1
+## Contract v1
 
-Advertise `session_graph_v1` through capability negotiation after the replay
-tests pass. The names below describe logical operations. Transport bindings
-can follow the existing MCP or HTTP conventions.
+The logical operations below use the MCP bindings above.
 
 - **sync** accepts a bounded batch of normalized events from an explicitly
   selected local source. Require repository identity, root thread, source
@@ -46,22 +139,21 @@ cannot authorize a command or change the project's execution policy.
 
 ## Ingestion and history
 
-Start with opt-in replay. Add incremental reads only after replay is stable.
-Checkpoint complete JSONL lines per source generation. Commit event records
-and offsets together. If graph updates use a separate database, replay a
-durable pending batch idempotently and publish the snapshot cursor only
-after projection succeeds. A truncated or replaced file needs a fresh
-generation. Retry incomplete final lines on the next read.
+Sync is opt-in. The maximum committed position in a generation is its
+checkpoint. The SQLite transaction covers both events and positions.
+The observation cursor identifies a boundary in that same log.
 
-Deduplicate by canonical origin, including inherited prefixes across forks.
-Use call IDs within a thread to join results. Keep ambiguous origins and
-orphan results unresolved. A child report cannot close a parent obligation
+Inherited origins must be on the parent chain and match the original
+assertion. Correlate calls within a thread across all tasks before applying
+the requested task filter. Ambiguous calls and orphan results remain
+unresolved in filtered views. A child report cannot close a parent obligation
 by itself. A compacted summary cannot introduce new user permissions.
 
 Following [Zep, section 2.2.3](https://arxiv.org/abs/2501.13956), distinguish
 effective time from observation time. Retain versions of corrected edges so
 an earlier snapshot remains reproducible. Keep the original assertion even
-after its validity ends. Use a monotonic observation cursor for ties. A
+after its validity ends. A monotonic sequence behind the opaque cursor
+breaks ties. A
 model suggestion may link evidence, but only a verified instruction in the
 same scope can supersede a restriction.
 
@@ -88,15 +180,5 @@ restart between indexing and projection, compact the parent, and replay an
 inherited prefix. Assert identical final relations and no duplicate evidence.
 Repeat with a different repo and require zero leaked records.
 
-Ship the read-only replay and evidence checks first. Evaluate incremental
-latency, storage and missed events before enabling a live integration.
-Keep semantic classification and alert evaluation in the companion pilot.
-
-## Implementation stages after PR1
-
-- PR2 is limited to incremental persistence, checkpoints and idempotent replay.
-- PR3 adds KnowledgeStore projection.
-- PR4 adds semantic interpretation.
-
-The structural replay command and its delegation-link correction do not implement
-these later stages or advertise `session_graph_v1`.
+The original PR1 command remains a read-only structural inspector. The daemon
+projects the normalized log on demand in the same store as its checkpoints.

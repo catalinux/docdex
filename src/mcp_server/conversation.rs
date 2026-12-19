@@ -218,9 +218,7 @@ impl McpServer {
         let knowledge = conversations.knowledge.clone();
         let deleted = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
             let deleted = store.delete_session(&session_id_for_task)?;
-            if deleted {
-                let _ = knowledge.delete_facts_for_session(&session_id_for_task)?;
-            }
+            store.recover_knowledge(&knowledge)?;
             Ok(deleted)
         })
         .await??;
@@ -297,9 +295,7 @@ impl McpServer {
         let result = tokio::task::spawn_blocking(
             move || -> anyhow::Result<Option<crate::conversations::ConversationRedactResult>> {
                 let result = store.redact_session(&session_id_for_task)?;
-                if result.as_ref().map(|item| item.redacted).unwrap_or(false) {
-                    let _ = knowledge.delete_facts_for_session(&session_id_for_task)?;
-                }
+                store.recover_knowledge(&knowledge)?;
                 Ok(result)
             },
         )

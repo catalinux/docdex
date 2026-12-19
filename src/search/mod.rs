@@ -3496,10 +3496,10 @@ pub(crate) fn build_search_meta(
 }
 
 async fn capabilities_handler(State(state): State<AppState>) -> impl IntoResponse {
-    Json(capabilities::current_capabilities_with_config(
-        &state.repo_encryption,
-        state.auth.config(),
-    ))
+    let mut caps =
+        capabilities::current_capabilities_with_config(&state.repo_encryption, state.auth.config());
+    caps.mcp.session_graph_v1 = state.conversations.is_some();
+    Json(caps)
 }
 
 pub(crate) async fn authorize_encrypted_repo_http(

@@ -784,9 +784,7 @@ pub(crate) async fn conversation_redact_handler(
     match tokio::task::spawn_blocking(
         move || -> anyhow::Result<Option<ConversationRedactResult>> {
             let result = store.redact_session(&session_id_for_task)?;
-            if result.as_ref().map(|item| item.redacted).unwrap_or(false) {
-                let _ = knowledge.delete_facts_for_session(&session_id_for_task)?;
-            }
+            store.recover_knowledge(&knowledge)?;
             Ok(result)
         },
     )
@@ -1055,9 +1053,7 @@ pub(crate) async fn conversation_delete_handler(
     let session_id_for_task = session_id.clone();
     match tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
         let deleted = store.delete_session(&session_id_for_task)?;
-        if deleted {
-            let _ = knowledge.delete_facts_for_session(&session_id_for_task)?;
-        }
+        store.recover_knowledge(&knowledge)?;
         Ok(deleted)
     })
     .await

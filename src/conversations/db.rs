@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
-const CONVERSATION_SCHEMA_VERSION: u32 = 3;
+const CONVERSATION_SCHEMA_VERSION: u32 = 4;
 const REDACTION_PLACEHOLDER: &str = "[redacted]";
 
 #[derive(Clone)]
@@ -392,6 +392,43 @@ impl ConversationStore {
         }))
     }
 
+    // Lock order is archive, then knowledge. Keep the archive locked through
+    // the graph operation so no deletion can slip between recovery and a read.
+    pub(crate) fn with_clean_knowledge<T>(
+        &self,
+        knowledge: &crate::knowledge::KnowledgeStore,
+        operation: impl FnOnce(&Connection, usize) -> Result<T>,
+    ) -> Result<T> {
+        let _guard = self.lock.lock();
+        let _file = self.lock_exclusive()?;
+        let mut conn = self.open_connection()?;
+        let tx = conn.transaction()?;
+        let mut deleted = 0;
+        for reason in ["redacted", "expired"] {
+            let mut stmt =
+                tx.prepare("SELECT session_id FROM pending_knowledge_cleanup WHERE reason=?1")?;
+            let ids = stmt
+                .query_map([reason], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if !ids.is_empty() {
+                deleted += knowledge.remove_session_evidence(&ids, reason)?;
+                tx.execute(
+                    "DELETE FROM pending_knowledge_cleanup WHERE reason=?1",
+                    [reason],
+                )?;
+            }
+        }
+        tx.commit()?;
+        operation(&conn, deleted)
+    }
+
+    pub(crate) fn recover_knowledge(
+        &self,
+        knowledge: &crate::knowledge::KnowledgeStore,
+    ) -> Result<usize> {
+        self.with_clean_knowledge(knowledge, |_, deleted| Ok(deleted))
+    }
+
     pub fn redact_session(&self, session_id: &str) -> Result<Option<ConversationRedactResult>> {
         let session_id = session_id.trim();
         if session_id.is_empty() {
@@ -419,6 +456,10 @@ impl ConversationStore {
         }
         let redacted_at_ms = now_epoch_ms();
         let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO pending_knowledge_cleanup VALUES (?1, 'redacted')",
+            [session_id],
+        )?;
         tx.execute(
             "UPDATE conversation_sessions
              SET title = ?2,
@@ -501,6 +542,12 @@ impl ConversationStore {
             "DELETE FROM conversation_sessions WHERE id = ?1",
             params![session_id],
         )?;
+        if deleted > 0 {
+            tx.execute(
+                "INSERT OR REPLACE INTO pending_knowledge_cleanup VALUES (?1, 'expired')",
+                [session_id],
+            )?;
+        }
         tx.commit()?;
         Ok(deleted > 0)
     }
@@ -555,6 +602,10 @@ impl ConversationStore {
             detach_diary_entries_for_sessions(&tx, &manual_ids)?;
             detach_diary_entries_for_sessions(&tx, &auto_ids)?;
             for session_id in manual_ids.iter().chain(auto_ids.iter()) {
+                tx.execute(
+                    "INSERT OR REPLACE INTO pending_knowledge_cleanup VALUES (?1, 'expired')",
+                    [session_id],
+                )?;
                 tx.execute(
                     "DELETE FROM conversation_sessions WHERE id = ?1",
                     params![session_id],
@@ -799,6 +850,10 @@ fn ensure_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;
+         CREATE TABLE IF NOT EXISTS pending_knowledge_cleanup (
+            session_id TEXT PRIMARY KEY,
+            reason TEXT NOT NULL CHECK(reason IN ('redacted','expired'))
+         );
          CREATE TABLE IF NOT EXISTS conversation_meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL

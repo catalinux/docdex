@@ -160,9 +160,8 @@ pub fn prune_with_knowledge(
     compact: bool,
 ) -> anyhow::Result<ConversationPruneResult> {
     let mut result = store.prune_retention(policy, apply)?;
-    if apply && !result.deleted_session_ids.is_empty() {
-        result.deleted_knowledge_facts =
-            knowledge.delete_facts_for_sessions(&result.deleted_session_ids)?;
+    if apply {
+        result.deleted_knowledge_facts = store.recover_knowledge(knowledge)?;
     }
     if apply && compact && result.has_deletions() {
         store.compact()?;
