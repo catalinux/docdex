@@ -45,9 +45,14 @@ authorized local interval in memory and state the coverage gaps.
    serving data. If cleanup fails the operation returns an error. Graph
    clear removes the history, links and checkpoints. Erasing a verified
    decision removes its payload but retains its effective ordering boundary
-   and a digest of its scope. Replay clears that scope at the boundary, so
-   older approvals cannot reappear. A pre-v5 erasure with no recoverable
-   scope makes positive decisions uncertain across the root family.
+   and a digest of its scope. Schema v6 also keeps the replacement rule,
+   using a digest for any named predecessor. Replay applies the same rule
+   as for a live assertion, even if an earlier decision arrives late.
+   Erasing a rejected approval cannot lift a restriction. An erased valid
+   replacement cannot restore an older grant. Where a v5 erasure has no
+   rule, retain restrictions and suppress prior grants in that scope.
+   A pre-v5 erasure with no recoverable scope makes positive decisions
+   uncertain across the root family.
 4. Call `docdex_session_snapshot` with `project_root`, `root_thread`, optional
    `task`, inclusive `effective_ms` and `cursor`. Omit either boundary to
    use its latest value. Observation order breaks ties. The example returns
@@ -109,7 +114,9 @@ thread or concatenated capture is rejected. Unknown records become gaps.
 
 Check that the sync tool schema includes `codex_exec_json` before sending.
 Each event carries its transport stage and client version. Item types are
-stored as `operation`. The item ID is hashed within the thread, source and
+stored as `operation`. For tool operations, map `item.started` to a call or
+delegation and `item.completed` to a result. Only `item.updated` can be a
+message for those operations. The item ID is hashed within the thread, source and
 operation. The sender of a collaboration call must match the selected thread.
 Only explicit receiver IDs are retained. The generic exec wrapper and nested
 commands are separate records. A file change reports a count, leaving paths,
@@ -122,11 +129,12 @@ cutoff applies only to dated evidence. Explain accepts earlier event IDs and
 links a result only to a unique matching start with a smaller original byte
 position in the same thread, source and operation. If the result arrives
 first, earlier cursors retain the unresolved result even after the start
-arrives. Exec evidence itself remains unverified. A structural observation
-alone does not invalidate independent dated checks. A successful or uncertain
-file change with no effective time produces `untimed_edit` and blocks a
-current-verification claim. Use a separate, verified source for task and
-revision changes.
+arrives. A second eligible start makes the result unresolved at the new
+cursor, including after a restart. Exec evidence itself remains unverified.
+A structural observation alone does not invalidate independent dated checks.
+A successful or uncertain file change with no effective time produces
+`untimed_edit` and blocks a current-verification claim. Use a separate,
+verified source for task and revision changes.
 The [capture manifest](../scripts/fixtures/codex_exec_json/manifest.json)
 records the original environment, redactions and pre-adapter gap counts.
 
@@ -199,8 +207,9 @@ checkpoint. The SQLite transaction covers both events and positions.
 The observation cursor identifies a boundary in that same log.
 
 Inherited origins must be on the parent chain and match the original
-assertion. Correlate calls within a thread across all tasks before applying
-the requested task filter. Ambiguous calls and orphan results remain
+assertion, including its canonical `supersedes` target. Correlate calls
+within a thread across all tasks before applying the requested task filter.
+Ambiguous calls and orphan results remain
 unresolved in filtered views. A child report cannot close a parent obligation
 by itself. A compacted summary cannot introduce new user permissions.
 

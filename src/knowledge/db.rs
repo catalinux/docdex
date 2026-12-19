@@ -30,7 +30,7 @@ use uuid::Uuid;
 #[path = "session_graph.rs"]
 pub(crate) mod session_graph;
 
-const KNOWLEDGE_SCHEMA_VERSION: u32 = 5;
+const KNOWLEDGE_SCHEMA_VERSION: u32 = 6;
 
 #[derive(Clone)]
 pub struct KnowledgeStore {
@@ -1087,19 +1087,28 @@ fn ensure_schema(conn: &Connection) -> Result<()> {
             |row| row.get::<_, String>(0),
         )
         .optional()?;
-    if version
+    let version = version
         .as_deref()
         .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or_default()
-        < 5
-    {
+        .unwrap_or_default();
+    if version < 5 {
         session_graph::migrate_positions(conn)?;
-        // The previous projection lacks scoped deletion barriers and operation-aware links.
         conn.execute_batch(
-            "DELETE FROM session_links; DELETE FROM session_checkpoints;
-            INSERT OR IGNORE INTO session_erased(observed,scope_key)
+            "INSERT OR IGNORE INTO session_erased(observed,scope_key)
             SELECT observed,'*' FROM session_events WHERE payload IS NULL;",
         )?;
+    }
+    if version < 6 {
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_erased')
+             WHERE name='replacement_rule')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            conn.execute_batch("ALTER TABLE session_erased ADD COLUMN replacement_rule TEXT")?;
+        }
+        // Recompute fork and exec links and replay erased replacements under v6 rules.
+        conn.execute_batch("DELETE FROM session_links; DELETE FROM session_checkpoints;")?;
     }
     conn.execute(
         "INSERT OR REPLACE INTO knowledge_meta(key, value) VALUES('schema_version', ?1)",

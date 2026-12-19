@@ -28,16 +28,19 @@ not prove inactivity. Coverage is partial even when the turn completed.
   timing and revision independently before reporting drift.
 - Pair start and completion by capture, thread, operation and item identity
   (normalized `call_id`). Require the start to precede the result in that
-  source. Keep a late match separate from what was known at the earlier
-  cursor. A generic `tool_call` can wrap several operations.
+  source. Recheck uniqueness at each cursor. If a late start makes the
+  result ambiguous, report it as unresolved and preserve what was known
+  at the earlier cursor. A generic `tool_call` can wrap several operations.
   Count each concrete operation once. A failed command with a null exit code
   leaves execution uncertain. Cite a rejection only with separate evidence.
   A numeric exit code records a process result. Neither turn completion nor
   a successful wrapper proves all commands passed.
 - A structural `unknown_time` for exec alone leaves independently dated checks
   intact. Treat `untimed_edit` as unresolved revision evidence. A redacted
-  or expired decision cannot reinstate an older approval. Follow explicit
-  sender and receiver IDs for delegation.
+  or expired decision cannot reinstate an older approval. Erasing a rejected
+  replacement cannot lift a restriction. Check that inherited copies name
+  the original `supersedes` target. Follow explicit sender and receiver IDs
+  for delegation.
   An anonymous `sub_agent_activity` cannot identify a child. A hook prompt,
   agent message or completed child cannot establish user authorization.
 

@@ -31,7 +31,7 @@ CREATE INDEX IF NOT EXISTS session_by_thread ON session_events(root, thread);
 CREATE INDEX IF NOT EXISTS session_by_archive ON session_events(archive_id);
 CREATE TABLE IF NOT EXISTS session_erased(
  observed INTEGER PRIMARY KEY REFERENCES session_events(observed) ON DELETE CASCADE,
- effective_ms INTEGER, scope_key TEXT NOT NULL
+ effective_ms INTEGER, scope_key TEXT NOT NULL, replacement_rule TEXT
 );
 CREATE TABLE IF NOT EXISTS session_positions(
  root TEXT NOT NULL, source TEXT NOT NULL, generation TEXT NOT NULL,
@@ -58,6 +58,45 @@ fn decision_scope(root: &str, task: &str, operation: &str) -> String {
     format!("{:x}", Sha256::digest(format!("{root}#{task}#{operation}")))
 }
 
+// Evaluate the same rule for live and erased assertions. Storing only whether
+// a replacement succeeded would be wrong if an older event arrives later.
+#[derive(Serialize, Deserialize)]
+enum ReplacementRule {
+    Always,
+    Never,
+    Named {
+        target_digest: String,
+        can_lift: bool,
+    },
+}
+
+impl ReplacementRule {
+    fn for_event(e: &Event) -> Self {
+        match e.supersedes.as_deref() {
+            Some(target) => Self::Named {
+                target_digest: format!("{:x}", Sha256::digest(target)),
+                can_lift: e.kind != Kind::Decision,
+            },
+            None if e.kind == Kind::Restrict => Self::Always,
+            None => Self::Never,
+        }
+    }
+
+    fn replaces(&self, old: &Event) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Never => false,
+            Self::Named {
+                target_digest,
+                can_lift,
+            } => {
+                (*can_lift || old.kind != Kind::Restrict)
+                    && *target_digest == format!("{:x}", Sha256::digest(&old.event_id))
+            }
+        }
+    }
+}
+
 // Keep a tombstone so a replay cannot resurrect deleted evidence or silently
 // make an earlier permission applicable again.
 pub(super) fn forget_session(tx: &Connection, session: &str, reason: &str) -> Result<()> {
@@ -72,11 +111,14 @@ pub(super) fn forget_session(tx: &Connection, session: &str, reason: &str) -> Re
     while let Some(row) = rows.next()? {
         let e: Event = serde_json::from_str(&row.get::<_, String>(2)?)?;
         if e.verified && e.role == Role::User && !e.inherited {
-            if let (Some(ms), Some(task), Some(operation)) = (e.effective_ms, e.task, e.operation) {
-                let key = decision_scope(&row.get::<_, String>(1)?, &task, &operation);
+            if let (Some(ms), Some(task), Some(operation)) = (e.effective_ms, &e.task, &e.operation)
+            {
+                let key = decision_scope(&row.get::<_, String>(1)?, task, operation);
+                let rule = serde_json::to_string(&ReplacementRule::for_event(&e))?;
                 tx.execute(
-                    "INSERT INTO session_erased(observed,effective_ms,scope_key) VALUES (?1,?2,?3)",
-                    params![row.get::<_, i64>(0)?, ms, key],
+                    "INSERT INTO session_erased(observed,effective_ms,scope_key,replacement_rule)
+                     VALUES (?1,?2,?3,?4)",
+                    params![row.get::<_, i64>(0)?, ms, key, rule],
                 )?;
             }
         }
@@ -146,6 +188,17 @@ struct ExecObservation {
 impl ExecObservation {
     fn validate(&self, e: &Event) -> Result<()> {
         let stage = self.event.as_str();
+        let call_operation = matches!(
+            e.operation.as_deref(),
+            Some(
+                "command_execution"
+                    | "file_change"
+                    | "mcp_tool_call"
+                    | "collab_tool_call"
+                    | "web_search"
+                    | "tool_call"
+            )
+        );
         let spawn = e.operation.as_deref() == Some("collab_tool_call")
             && self.tool.as_deref() == Some("spawn_agent");
         let valid_stage = match e.kind {
@@ -163,6 +216,7 @@ impl ExecObservation {
                         None | Some("completed" | "failed" | "interrupted")
                     )
             }
+            Kind::Message if call_operation => stage == "item.updated",
             Kind::Message => matches!(
                 stage,
                 "turn.started"
@@ -179,20 +233,7 @@ impl ExecObservation {
         };
         ensure!(valid_stage, "inconsistent exec stage");
         if matches!(e.kind, Kind::Call | Kind::Delegate | Kind::Result) {
-            ensure!(
-                matches!(
-                    e.operation.as_deref(),
-                    Some(
-                        "command_execution"
-                            | "file_change"
-                            | "mcp_tool_call"
-                            | "collab_tool_call"
-                            | "web_search"
-                            | "tool_call"
-                    )
-                ),
-                "invalid exec operation"
-            );
+            ensure!(call_operation, "invalid exec operation");
         }
         ensure!(
             self.exit_code.is_none()
@@ -535,7 +576,7 @@ impl KnowledgeStore {
         };
         if after < end {
             if after > 0
-                && (state.origin_arrived(&tx, root, after)?
+                && (state.needs_replay(&tx, root, after)?
                     || tx.query_row(
                         "SELECT EXISTS(SELECT 1 FROM session_events WHERE root=?1 AND observed>?2
                  AND json_extract(payload,'$.effective_ms') < ?3)",
@@ -551,7 +592,7 @@ impl KnowledgeStore {
                 tx.execute("DELETE FROM session_links WHERE root=?1", [root])?;
             }
             let mut stmt = tx.prepare(
-                "SELECT thread,event_id,payload,unavailable,source,erased.scope_key,erased.effective_ms,generation
+                "SELECT thread,event_id,payload,unavailable,source,erased.scope_key,erased.effective_ms,generation,erased.replacement_rule
                  FROM session_events LEFT JOIN session_erased AS erased USING(observed)
                  WHERE root=?1 AND observed>?2 AND observed<=?3
                  ORDER BY coalesce(json_extract(payload,'$.effective_ms'),erased.effective_ms),observed",
@@ -571,7 +612,19 @@ impl KnowledgeStore {
                                 continue;
                             }
                             state.last_ms = Some(ms);
-                            state.decisions.remove(&key);
+                            if let Some(old) = state.decisions.get(&key) {
+                                let rule = row.get::<_, Option<String>>(8)?;
+                                // v5 did not retain the rule. Never use that
+                                // uncertainty to lift a surviving restriction.
+                                let replaces = match rule {
+                                    Some(rule) => serde_json::from_str::<ReplacementRule>(&rule)?
+                                        .replaces(old),
+                                    None => old.kind != Kind::Restrict,
+                                };
+                                if replaces {
+                                    state.decisions.remove(&key);
+                                }
+                            }
                         }
                     }
                     state.gaps.push(json!({"event_id":row.get::<_,String>(1)?,"reason":row.get::<_,String>(3)?}));
@@ -600,6 +653,7 @@ impl KnowledgeStore {
                     state.apply(&tx, &view, end, &thread, &source, e)?;
                 }
             }
+            state.match_exec_calls();
             if current {
                 state.save(&tx, root, end)?;
             }
@@ -648,6 +702,7 @@ struct Projection {
     legacy_erasure: bool,
     rollout_sources: BTreeMap<String, Value>,
     exec_pending: BTreeMap<String, Vec<ExecEndpoint>>,
+    exec_positions: BTreeMap<String, i64>,
     missing_origins: HashSet<String>,
     decisions: BTreeMap<String, Event>,
     obligations: BTreeMap<String, Event>,
@@ -725,6 +780,7 @@ fn confirmed_origin(
         || original.operation != e.operation
         || original.revision != e.revision
         || original.call_id != e.call_id
+        || original.supersedes != e.supersedes
     {
         return Ok(false);
     }
@@ -749,15 +805,27 @@ fn confirmed_origin(
 }
 
 impl Projection {
-    fn origin_arrived(&self, conn: &Connection, root: &str, after: i64) -> Result<bool> {
-        if self.missing_origins.is_empty() {
+    fn needs_replay(&self, conn: &Connection, root: &str, after: i64) -> Result<bool> {
+        if self.missing_origins.is_empty() && self.exec_positions.is_empty() {
             return Ok(false);
         }
-        let mut stmt = conn
-            .prepare_cached("SELECT event_id FROM session_events WHERE root=?1 AND observed>?2")?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT event_id, thread, source, position FROM session_events
+                             WHERE root=?1 AND observed>?2",
+        )?;
         let mut rows = stmt.query(params![root, after])?;
         while let Some(row) = rows.next()? {
             if self.missing_origins.contains(&row.get::<_, String>(0)?) {
+                return Ok(true);
+            }
+            // A late start can make an already persisted pair ambiguous.
+            let source = format!("{}#{}", row.get::<_, String>(1)?, row.get::<_, String>(2)?);
+            let position = row.get::<_, i64>(3)?;
+            if self
+                .exec_positions
+                .get(&source)
+                .is_some_and(|last| position < *last)
+            {
                 return Ok(true);
             }
         }
@@ -806,31 +874,41 @@ impl Projection {
             self.gaps
                 .push(json!({"event_id":id,"reason":"untimed_edit"}));
         }
-        // IDs restart per invocation. Pair by original position, preserving
-        // ingestion order and the unresolved result in earlier cursor views.
-        let key = format!(
-            "{thread}#{source}#{operation}#{}",
-            e.call_id.as_deref().unwrap()
-        );
-        let pending = self.exec_pending.entry(key.clone()).or_default();
-        let endpoint = ExecEndpoint {
-            id: id.clone(),
-            position: e.position,
-            result,
-        };
-        if let [other] = pending.as_slice() {
-            let (start, end) = if result {
-                (other, &endpoint)
-            } else {
-                (&endpoint, other)
-            };
-            if !start.result && end.result && start.position < end.position {
-                self.links.insert(end.id.clone(), start.id.clone());
-                self.exec_pending.remove(&key);
-                return;
+        let capture = format!("{thread}#{source}");
+        let key = format!("{capture}#{operation}#{}", e.call_id.as_deref().unwrap());
+        let last = self.exec_positions.entry(capture).or_default();
+        *last = (*last).max(e.position);
+        self.exec_pending
+            .entry(key)
+            .or_default()
+            .push(ExecEndpoint {
+                id: id.clone(),
+                position: e.position,
+                result,
+            });
+    }
+
+    fn match_exec_calls(&mut self) {
+        // Pair in capture order only after all endpoints at this cursor are known.
+        // Results precede starts at equal offsets: a start must be strictly earlier.
+        self.exec_pending.retain(|_, endpoints| {
+            if endpoints.len() < 2 {
+                return true;
             }
-        }
-        pending.push(endpoint);
+            endpoints.sort_by_key(|e| (e.position, !e.result));
+            let mut starts = Vec::new();
+            for endpoint in std::mem::take(endpoints) {
+                if !endpoint.result {
+                    starts.push(endpoint);
+                } else if starts.len() == 1 {
+                    self.links.insert(endpoint.id, starts.pop().unwrap().id);
+                } else {
+                    endpoints.push(endpoint);
+                }
+            }
+            endpoints.extend(starts);
+            !endpoints.is_empty()
+        });
     }
 
     fn apply(
@@ -888,10 +966,7 @@ impl Projection {
                     return Ok(());
                 }
                 if let Some(old) = self.decisions.get(&key) {
-                    if (old.kind == Restrict && e.kind == Decision)
-                        || (e.supersedes.as_ref() != Some(&old.event_id)
-                            && !(e.kind == Restrict && e.supersedes.is_none()))
-                    {
+                    if !ReplacementRule::for_event(&e).replaces(old) {
                         gap("unresolved_replacement");
                         return Ok(());
                     }

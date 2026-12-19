@@ -205,6 +205,18 @@ class SessionBatchTest(unittest.TestCase):
             historical = client.tool("docdex_session_explain", dict(view, cursor=before["cursor"]), 15)
             self.assertEqual(len(historical["evidence"]), 1)
 
+            # A direct client must not bypass untimed_edit by changing only the kind.
+            disguised = dict(call, event_id="hidden-edit", position=4, role="system", kind="message",
+                             codex_exec_json=dict(client_version="unknown", event="item.completed",
+                                                  status="completed", change_count=1))
+            with self.assertRaises(RuntimeError):
+                client.tool("docdex_session_sync", dict(scope, events=[disguised]), 15)
+            valid = dict(disguised, role="tool", kind="result")
+            client.tool("docdex_session_sync", dict(scope, events=[valid]), 15)
+            snapshot = client.tool("docdex_session_snapshot", dict(root_thread="thread-read"), 15)
+            self.assertTrue(any(g["reason"] == "untimed_edit" and g["event_id"] == "hidden-edit"
+                                for g in snapshot["coverage_gaps"]))
+
     def test_exec_resume_is_bound_to_source_format_thread_and_client(self):
         lines = (CAPTURES / "edit.jsonl").read_bytes().splitlines(keepends=True)
         scope = dict(self.scope, thread="thread-edit", root_thread="thread-edit")
