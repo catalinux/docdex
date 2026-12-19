@@ -22,17 +22,23 @@ def fingerprint(stream, offset, identity):
     return hashlib.sha256(prefix + tail).hexdigest()
 
 
-def normalize(line, identity, position):
+def normalize(line, identity, position, thread=None):
     event = dict(event_id=identity, position=position, role="system", kind="gap")
     try:
         record = json.loads(line)
         if not isinstance(record, dict):
             return event
+        payload = record.get("payload")
+        if record.get("type") == "session_meta" and isinstance(payload, dict):
+            owner = payload.get("thread_id") or payload.get("id")
+            version = payload.get("cli_version")
+            if (owner in (None, thread) and isinstance(version, str)
+                    and TOKEN.fullmatch(version)):
+                event["rollout_client_version"] = version
         timestamp = datetime.fromisoformat(record["timestamp"])
         if timestamp.tzinfo is None:
             return event
         event["effective_ms"] = int(timestamp.timestamp() * 1000)
-        payload = record.get("payload")
         if not isinstance(payload, dict):
             return event
         outer, inner = record.get("type"), payload.get("type")
@@ -120,6 +126,9 @@ def normalize_exec(line, identity, position, scope, client_version, first):
     elif kind == "error" and item.get("severity") == "warning":
         meta["severity"] = "warning"
     if kind in EXEC_CALLS and item.get("status") in ("in_progress", "completed", "failed", "interrupted"):
+        if ((tag == "item.started" and item["status"] != "in_progress")
+                or (tag == "item.completed" and item["status"] == "in_progress")):
+            return event
         meta["status"] = item["status"]
     if kind == "command_execution" and tag == "item.completed":
         code = item.get("exit_code")
@@ -144,24 +153,34 @@ def prepare(path, scope, after=0, guard=None, *, source_format="rollout", client
     # preserving the common prefix across file replacement and generation changes.
     origin = [scope["root_thread"], scope["thread"], scope["source"]]
     binding_scope = scope
+    if client_version is not None and not TOKEN.fullmatch(client_version):
+        raise ValueError("invalid client version")
     if source_format == "codex_exec_json":
-        if client_version is None:
-            client_version = "unknown"
-        if not TOKEN.fullmatch(client_version):
-            raise ValueError("invalid client version")
+        client_version = client_version or "unknown"
         origin.extend([source_format, client_version])
         binding_scope = dict(scope, source_format=source_format, client_version=client_version)
-    elif source_format != "rollout" or client_version is not None:
-        raise ValueError("client version requires codex_exec_json format")
+    elif source_format != "rollout":
+        raise ValueError("unknown source format")
+    elif client_version is not None:
+        binding_scope = dict(scope, client_version=client_version)
     chain = hashlib.sha256(json.dumps(origin).encode()).hexdigest()
     binding = hashlib.sha256(json.dumps(binding_scope, sort_keys=True).encode()).hexdigest()
     events = []
+    # Carry the last owner metadata across batches, including metadata late
+    # in a fork. Keep the original guard shape when the version is unknown.
+    version = client_version or "unknown"
+    suffix = ""
     with path.open("rb") as stream:
         if after:
-            if not guard or len(guard) != 128:
+            if not guard or len(guard) < 128:
                 raise ValueError("missing resume guard, restart this generation")
+            suffix = guard[128:]
+            if suffix:
+                if source_format != "rollout" or not suffix.startswith("|") or not TOKEN.fullmatch(suffix[1:]):
+                    raise ValueError("invalid rollout version in guard")
+                version = suffix[1:]
             chain = guard[:64]
-            if guard[64:] != fingerprint(stream, after, binding + chain):
+            if guard[64:128] != fingerprint(stream, after, binding + chain + suffix):
                 raise ValueError("source changed, select a new generation")
         offset = after
         while len(events) < 256 and offset - after < 2 * LIMIT:
@@ -176,9 +195,18 @@ def prepare(path, scope, after=0, guard=None, *, source_format="rollout", client
                 events.append(normalize_exec(line, chain, offset, scope, client_version,
                                              first=not after and not events))
             else:
-                events.append(normalize(line, chain, offset))
+                event = normalize(line, chain, offset, scope["thread"])
+                recorded = event.get("rollout_client_version")
+                if recorded and recorded != "unknown":
+                    if client_version and client_version != recorded:
+                        raise ValueError("client version conflicts with rollout metadata")
+                    version = recorded
+                event["rollout_client_version"] = version
+                events.append(event)
+        if source_format == "rollout" and version != "unknown":
+            suffix = "|" + version
         return {"batch": dict(scope, events=events) if events else None,
-                "after": offset, "guard": chain + fingerprint(stream, offset, binding + chain),
+                "after": offset, "guard": chain + fingerprint(stream, offset, binding + chain + suffix) + suffix,
                 "incomplete_tail": bool(line and not line.endswith(b"\n"))}
 
 
@@ -192,7 +220,7 @@ def main():
     parser.add_argument("--after", type=int, default=0)
     parser.add_argument("--guard")
     parser.add_argument("--format", choices=("rollout", "codex_exec_json"), default="rollout")
-    parser.add_argument("--client-version", help="Producing codex exec version, if recorded")
+    parser.add_argument("--client-version", help="Producing Codex version, if recorded")
     args = vars(parser.parse_args())
     source_format, version = args.pop("format"), args.pop("client_version")
     path, after, guard = args.pop("path"), args.pop("after"), args.pop("guard")

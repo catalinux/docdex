@@ -157,7 +157,8 @@ class SessionBatchTest(unittest.TestCase):
                 snapshot = client.tool("docdex_session_snapshot", view, 15)
                 records = snapshot["codex_exec_json"]["observations"]
                 self.assertEqual([r["event_id"] for r in records], [e["event_id"] for e in batch["events"]])
-                self.assertEqual([g["reason"] for g in snapshot["coverage_gaps"]], ["unknown_time"])
+                gaps = ["unknown_time", "untimed_edit"] if name == "edit.jsonl" else ["unknown_time"]
+                self.assertEqual([g["reason"] for g in snapshot["coverage_gaps"]], gaps)
                 for record in records:
                     if record["kind"] != "result":
                         continue
@@ -166,6 +167,43 @@ class SessionBatchTest(unittest.TestCase):
                     self.assertEqual(start["call_id"], end["call_id"])
                     self.assertEqual(end, record)
                     self.assertEqual(trace["verification"], "unverified")
+
+            # A native rollout and an exec capture may describe the same thread.
+            self.path.write_bytes(json.dumps(dict(type="session_meta", timestamp="2026-01-02T03:04:05Z",
+                                                  payload=dict(id="thread-read", cli_version="0.178.0"))).encode() + b"\n")
+            scope = dict(self.scope, project_root=repo.as_posix(), source="rollout",
+                         thread="thread-read", root_thread="thread-read")
+            native = prepare(self.path, scope)
+            client.tool("docdex_session_sync", native["batch"], 15)
+            with self.path.open("ab") as stream:
+                stream.write(self.line(type="message", role="user"))
+            tail = prepare(self.path, scope, native["after"], native["guard"])["batch"]
+            client.tool("docdex_session_sync", tail, 15)
+            view = dict(root_thread="thread-read")
+            snapshot = client.tool("docdex_session_snapshot", view, 15)
+            self.assertEqual(snapshot["rollout_sources"][0]["client_version"], "0.178.0")
+            self.assertEqual(snapshot["codex_exec_json"]["total"], 13)
+            trace = client.tool("docdex_session_explain", dict(view, relation_id=tail["events"][0]["event_id"]), 15)
+            self.assertEqual(trace["evidence"][0]["rollout_client_version"], "0.178.0")
+            self.assertEqual(trace["verification"], "supported")
+
+            # Direct MCP clients need not use the helper's operation-prefixed hash.
+            scope["source"] = "direct"
+            call = dict(event_id="different", position=1, role="assistant", kind="call",
+                        operation="file_change", call_id="shared",
+                        codex_exec_json=dict(client_version="unknown", event="item.started"))
+            result = dict(event_id="out", position=3, role="tool", kind="result",
+                          operation="command_execution", call_id="shared",
+                          codex_exec_json=dict(client_version="unknown", event="item.completed"))
+            before = client.tool("docdex_session_sync", dict(scope, events=[call, result]), 15)
+            view["relation_id"] = "out"
+            self.assertEqual(len(client.tool("docdex_session_explain", view, 15)["evidence"]), 1)
+            start = dict(call, event_id="start", operation="command_execution", position=2)
+            client.tool("docdex_session_sync", dict(scope, events=[start]), 15)
+            trace = client.tool("docdex_session_explain", view, 15)
+            self.assertEqual([e["event_id"] for e in trace["evidence"]], ["out", "start"])
+            historical = client.tool("docdex_session_explain", dict(view, cursor=before["cursor"]), 15)
+            self.assertEqual(len(historical["evidence"]), 1)
 
     def test_exec_resume_is_bound_to_source_format_thread_and_client(self):
         lines = (CAPTURES / "edit.jsonl").read_bytes().splitlines(keepends=True)
@@ -203,13 +241,42 @@ class SessionBatchTest(unittest.TestCase):
             {"type": "item.started", "item": {"id": "k", "type": "collab_tool_call",
              "tool": "spawn_agent", "sender_thread_id": "other", "receiver_thread_ids": ["secret"]}},
             {"type": "item.completed", "item": {"id": "l", "type": "approve"}},
+            {"type": "item.started", "item": {"id": "m", "type": "command_execution", "status": "failed"}},
+            {"type": "item.completed", "item": {"id": "n", "type": "file_change", "status": "in_progress"}},
         ]
         self.path.write_bytes(b"".join(json.dumps(r).encode() + b"\n" for r in rows) + b"bad\n")
         events = prepare(self.path, self.scope, source_format="codex_exec_json")["batch"]["events"]
-        self.assertEqual([e["kind"] for e in events], ["message"] * 3 + ["gap"] * 3)
+        self.assertEqual([e["kind"] for e in events], ["message"] * 3 + ["gap"] * 5)
         self.assertEqual(events[2]["codex_exec_json"]["severity"], "warning")
         for key in ("secret", "verified", "approve"):
             self.assertNotIn(key, json.dumps(events))
+
+    def test_rollout_version_survives_resume_without_borrowing_parent_version(self):
+        def metadata(thread, version):
+            return json.dumps(dict(type="session_meta", timestamp="2026-01-02T03:04:05Z",
+                                   payload=dict(id=thread, cli_version=version))).encode() + b"\n"
+
+        self.path.write_bytes(metadata("ancestor", "0.1.0") + metadata("root", "0.179.0-alpha.5.1"))
+        first = prepare(self.path, self.scope)
+        parent, owner = first["batch"]["events"]
+        self.assertEqual(parent["rollout_client_version"], "unknown")
+        self.assertEqual(owner["rollout_client_version"], "0.179.0-alpha.5.1")
+        with self.path.open("ab") as stream:
+            stream.write(self.line(type="message", role="user"))
+        tail = prepare(self.path, self.scope, first["after"], first["guard"])
+        event = tail["batch"]["events"][0]
+        self.assertEqual(event["rollout_client_version"], "0.179.0-alpha.5.1")
+        self.assertEqual(event, prepare(self.path, self.scope)["batch"]["events"][-1])
+        with self.assertRaises(ValueError):
+            prepare(self.path, self.scope, first["after"], first["guard"], client_version="0.1.0")
+        with self.assertRaises(ValueError):
+            prepare(self.path, self.scope, first["after"], first["guard"].replace("0.179.0-alpha.5.1", "0.1.0"))
+        with self.assertRaises(ValueError):
+            prepare(self.path, self.scope, client_version="0.1.0")
+        self.path.write_bytes(self.line(type="message", role="user"))
+        self.assertEqual(prepare(self.path, self.scope)["batch"]["events"][0]["rollout_client_version"], "unknown")
+        provided = prepare(self.path, self.scope, client_version="0.178.0")
+        self.assertEqual(provided["batch"]["events"][0]["rollout_client_version"], "0.178.0")
 
 
 if __name__ == "__main__":

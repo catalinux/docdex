@@ -43,7 +43,11 @@ authorized local interval in memory and state the coverage gaps.
    Deletion, pruning and redaction queue cleanup in the archive transaction.
    The next retry or graph operation finishes any pending cleanup before
    serving data. If cleanup fails the operation returns an error. Graph
-   clear removes the history, links and checkpoints.
+   clear removes the history, links and checkpoints. Erasing a verified
+   decision removes its payload but retains its effective ordering boundary
+   and a digest of its scope. Replay clears that scope at the boundary, so
+   older approvals cannot reappear. A pre-v5 erasure with no recoverable
+   scope makes positive decisions uncertain across the root family.
 4. Call `docdex_session_snapshot` with `project_root`, `root_thread`, optional
    `task`, inclusive `effective_ms` and `cursor`. Omit either boundary to
    use its latest value. Observation order breaks ties. The example returns
@@ -77,6 +81,16 @@ normalizing a repeated prefix. The new guard includes the chain state and
 cannot resume from a previous helper version.
 No daemon reads arbitrary file paths. No observer starts automatically.
 
+The native rollout adapter reads `session_meta.payload.cli_version` for the
+selected thread. Metadata identifying an ancestor cannot set the child's
+version. When no version was recorded, use `--client-version` only with
+independent capture evidence, otherwise the value is `unknown`. A conflicting
+explicit version stops ingestion. Reuse the full opaque guard and the same
+options on resume. Each new record carries `rollout_client_version`, and
+`snapshot.rollout_sources` reports the latest source position and version per
+thread, source and generation. Retrying an unchanged pre-upgrade record does
+not rewrite its historical metadata.
+
 ### Codex exec captures
 
 The default format remains a rollout. For one explicitly selected invocation,
@@ -105,8 +119,14 @@ The stream establishes observation order only. Snapshot returns the last
 64 records in `codex_exec_json.observations` through the requested cursor,
 with `total`, `truncated`, partial coverage and unknown time. The effective
 cutoff applies only to dated evidence. Explain accepts earlier event IDs and
-can link a result to its unique pending call. Unknown timing keeps verification
-conservative. Use a separate, verified source for task and revision changes.
+links a result only to a unique matching start with a smaller original byte
+position in the same thread, source and operation. If the result arrives
+first, earlier cursors retain the unresolved result even after the start
+arrives. Exec evidence itself remains unverified. A structural observation
+alone does not invalidate independent dated checks. A successful or uncertain
+file change with no effective time produces `untimed_edit` and blocks a
+current-verification claim. Use a separate, verified source for task and
+revision changes.
 The [capture manifest](../scripts/fixtures/codex_exec_json/manifest.json)
 records the original environment, redactions and pre-adapter gap counts.
 

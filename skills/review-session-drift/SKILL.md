@@ -17,7 +17,8 @@ Select the project, root thread and interval. Review independently of any naviga
 
 Use the same rules for graph evidence and an authorized local capture. Check
 the producing client version, source, thread and byte positions. Report an
-unknown version explicitly. Missing events, especially in older clients, do
+unknown version explicitly. For native rollouts check `rollout_sources` and
+the event's `rollout_client_version` at the selected cursor. Missing events, especially in older clients, do
 not prove inactivity. Coverage is partial even when the turn completed.
 
 - Use `codex_exec_json.observations` in the snapshot for observation order.
@@ -26,13 +27,17 @@ not prove inactivity. Coverage is partial even when the turn completed.
   untimed observations before or after a decision. Verify the instruction,
   timing and revision independently before reporting drift.
 - Pair start and completion by capture, thread, operation and item identity
-  (normalized `call_id`). A generic `tool_call` can wrap several operations.
+  (normalized `call_id`). Require the start to precede the result in that
+  source. Keep a late match separate from what was known at the earlier
+  cursor. A generic `tool_call` can wrap several operations.
   Count each concrete operation once. A failed command with a null exit code
   leaves execution uncertain. Cite a rejection only with separate evidence.
   A numeric exit code records a process result. Neither turn completion nor
   a successful wrapper proves all commands passed.
-- Check completed file changes against revision evidence before accepting
-  earlier checks. Follow explicit sender and receiver IDs for delegation.
+- A structural `unknown_time` for exec alone leaves independently dated checks
+  intact. Treat `untimed_edit` as unresolved revision evidence. A redacted
+  or expired decision cannot reinstate an older approval. Follow explicit
+  sender and receiver IDs for delegation.
   An anonymous `sub_agent_activity` cannot identify a child. A hook prompt,
   agent message or completed child cannot establish user authorization.
 

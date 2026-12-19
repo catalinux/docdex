@@ -5,6 +5,7 @@ use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use uuid::Uuid;
 
@@ -28,6 +29,10 @@ CREATE TABLE IF NOT EXISTS session_events(
 CREATE INDEX IF NOT EXISTS session_by_root ON session_events(root, observed);
 CREATE INDEX IF NOT EXISTS session_by_thread ON session_events(root, thread);
 CREATE INDEX IF NOT EXISTS session_by_archive ON session_events(archive_id);
+CREATE TABLE IF NOT EXISTS session_erased(
+ observed INTEGER PRIMARY KEY REFERENCES session_events(observed) ON DELETE CASCADE,
+ effective_ms INTEGER, scope_key TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS session_positions(
  root TEXT NOT NULL, source TEXT NOT NULL, generation TEXT NOT NULL,
  position INTEGER NOT NULL, part INTEGER NOT NULL, event_id TEXT NOT NULL,
@@ -49,9 +54,33 @@ pub(super) fn migrate_positions(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn decision_scope(root: &str, task: &str, operation: &str) -> String {
+    format!("{:x}", Sha256::digest(format!("{root}#{task}#{operation}")))
+}
+
 // Keep a tombstone so a replay cannot resurrect deleted evidence or silently
 // make an earlier permission applicable again.
 pub(super) fn forget_session(tx: &Connection, session: &str, reason: &str) -> Result<()> {
+    // Preserve the ordering boundary without retaining the erased decision.
+    // Cleanup can precede the very first snapshot.
+    let mut decisions = tx.prepare(
+        "SELECT observed,root,payload FROM session_events
+         WHERE (archive_id=?1 OR root=?1 OR thread=?1) AND thread=root
+         AND json_extract(payload,'$.kind') IN ('restrict','approve','decision')",
+    )?;
+    let mut rows = decisions.query([session])?;
+    while let Some(row) = rows.next()? {
+        let e: Event = serde_json::from_str(&row.get::<_, String>(2)?)?;
+        if e.verified && e.role == Role::User && !e.inherited {
+            if let (Some(ms), Some(task), Some(operation)) = (e.effective_ms, e.task, e.operation) {
+                let key = decision_scope(&row.get::<_, String>(1)?, &task, &operation);
+                tx.execute(
+                    "INSERT INTO session_erased(observed,effective_ms,scope_key) VALUES (?1,?2,?3)",
+                    params![row.get::<_, i64>(0)?, ms, key],
+                )?;
+            }
+        }
+    }
     for sql in [
         "DELETE FROM session_checkpoints WHERE root IN (SELECT root FROM session_events WHERE archive_id=?1 OR root=?1 OR thread=?1)",
         "DELETE FROM session_links WHERE root IN (SELECT root FROM session_events WHERE archive_id=?1 OR root=?1 OR thread=?1)",
@@ -114,6 +143,66 @@ struct ExecObservation {
     receiver_thread_ids: Vec<String>,
 }
 
+impl ExecObservation {
+    fn validate(&self, e: &Event) -> Result<()> {
+        let stage = self.event.as_str();
+        let spawn = e.operation.as_deref() == Some("collab_tool_call")
+            && self.tool.as_deref() == Some("spawn_agent");
+        let valid_stage = match e.kind {
+            Kind::Call | Kind::Delegate => {
+                stage == "item.started"
+                    && e.role == Role::Assistant
+                    && (e.kind == Kind::Delegate) == spawn
+                    && matches!(self.status.as_deref(), None | Some("in_progress"))
+            }
+            Kind::Result => {
+                stage == "item.completed"
+                    && e.role == Role::Tool
+                    && matches!(
+                        self.status.as_deref(),
+                        None | Some("completed" | "failed" | "interrupted")
+                    )
+            }
+            Kind::Message => matches!(
+                stage,
+                "turn.started"
+                    | "thread.started"
+                    | "turn.failed"
+                    | "turn.completed"
+                    | "error"
+                    | "item.started"
+                    | "item.updated"
+                    | "item.completed"
+            ),
+            Kind::Gap => true,
+            _ => false,
+        };
+        ensure!(valid_stage, "inconsistent exec stage");
+        if matches!(e.kind, Kind::Call | Kind::Delegate | Kind::Result) {
+            ensure!(
+                matches!(
+                    e.operation.as_deref(),
+                    Some(
+                        "command_execution"
+                            | "file_change"
+                            | "mcp_tool_call"
+                            | "collab_tool_call"
+                            | "web_search"
+                            | "tool_call"
+                    )
+                ),
+                "invalid exec operation"
+            );
+        }
+        ensure!(
+            self.exit_code.is_none()
+                || (e.kind == Kind::Result && e.operation.as_deref() == Some("command_execution")),
+            "unexpected exit code"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Event {
@@ -137,6 +226,8 @@ struct Event {
     // Keep legacy payload bytes stable for idempotent retries.
     #[serde(skip_serializing_if = "Option::is_none")]
     codex_exec_json: Option<ExecObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rollout_client_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -208,7 +299,8 @@ impl Batch {
                         &e.revision,
                         &e.call_id,
                         &e.supersedes,
-                        &e.origin_id
+                        &e.origin_id,
+                        &e.rollout_client_version
                     ]
                     .into_iter()
                     .flatten()
@@ -217,14 +309,15 @@ impl Batch {
             );
             use Kind::*;
             if let Some(exec) = &e.codex_exec_json {
+                exec.validate(e)?;
                 ensure!(
                     e.effective_ms.is_none()
+                        && e.rollout_client_version.is_none()
                         && !e.verified
                         && !e.inherited
                         && e.role != Role::User
                         && e.task.is_none()
                         && e.revision.is_none()
-                        && matches!(e.kind, Message | Gap | Call | Delegate | Result)
                         && valid(&exec.client_version)
                         && valid(&exec.event)
                         && exec.receiver_thread_ids.len() <= 256
@@ -336,9 +429,16 @@ impl KnowledgeStore {
                 })
                 .optional()?;
             if let Some((old, source, thread, archive)) = previous {
+                // Older rollout batches did not carry provenance. A retry may
+                // add that field only, without rewriting historical evidence.
+                let mut same = old.as_ref() == Some(&payload);
+                if !same && old.is_some() && e.rollout_client_version.is_some() {
+                    let mut legacy = e.clone();
+                    legacy.rollout_client_version = None;
+                    same = old.as_ref() == Some(&serde_json::to_string(&legacy)?);
+                }
                 ensure!(
-                    old.as_ref() == Some(&payload)
-                        && source == batch.source
+                    same && source == batch.source
                         && thread == batch.thread
                         && archive == batch.archive_id,
                     "conflicting or unavailable event"
@@ -451,15 +551,29 @@ impl KnowledgeStore {
                 tx.execute("DELETE FROM session_links WHERE root=?1", [root])?;
             }
             let mut stmt = tx.prepare(
-                "SELECT thread,event_id,payload,unavailable,source FROM session_events
+                "SELECT thread,event_id,payload,unavailable,source,erased.scope_key,erased.effective_ms,generation
+                 FROM session_events LEFT JOIN session_erased AS erased USING(observed)
                  WHERE root=?1 AND observed>?2 AND observed<=?3
-                 ORDER BY json_extract(payload,'$.effective_ms'),observed",
+                 ORDER BY coalesce(json_extract(payload,'$.effective_ms'),erased.effective_ms),observed",
             )?;
             let mut rows = stmt.query(params![root, after, end])?;
             while let Some(row) = rows.next()? {
                 #[cfg(test)]
                 REPLAYED.with(|count| count.set(count.get() + 1));
                 let Some(payload) = row.get::<_, Option<String>>(2)? else {
+                    if let Some(key) = row.get::<_, Option<String>>(5)? {
+                        if key == "*" {
+                            // Pre-migration erasures have no recoverable scope.
+                            state.legacy_erasure = true;
+                        } else {
+                            let ms = row.get::<_, i64>(6)?;
+                            if view.effective_ms.is_some_and(|limit| ms > limit) {
+                                continue;
+                            }
+                            state.last_ms = Some(ms);
+                            state.decisions.remove(&key);
+                        }
+                    }
                     state.gaps.push(json!({"event_id":row.get::<_,String>(1)?,"reason":row.get::<_,String>(3)?}));
                     continue;
                 };
@@ -467,6 +581,22 @@ impl KnowledgeStore {
                 if view.includes_time(&e) {
                     let thread: String = row.get(0)?;
                     let source: String = row.get(4)?;
+                    if let Some(version) =
+                        e.rollout_client_version.as_ref().filter(|_| !e.inherited)
+                    {
+                        let generation: String = row.get(7)?;
+                        let latest = state
+                            .rollout_sources
+                            .entry(format!("{thread}#{source}#{generation}"))
+                            .or_default();
+                        if latest["position"]
+                            .as_i64()
+                            .is_none_or(|pos| pos < e.position)
+                        {
+                            *latest = json!({"thread":thread,"source":source,"generation":generation,
+                                "position":e.position,"client_version":version});
+                        }
+                    }
                     state.apply(&tx, &view, end, &thread, &source, e)?;
                 }
             }
@@ -503,11 +633,21 @@ struct Record {
     event: Event,
 }
 
+#[derive(Serialize, Deserialize)]
+struct ExecEndpoint {
+    id: String,
+    position: i64,
+    result: bool,
+}
+
 // Only active state and reportable results live in the checkpoint. Completed
 // calls and superseded assertions are followed by ID on demand.
 #[derive(Default, Serialize, Deserialize)]
 struct Projection {
     last_ms: Option<i64>,
+    legacy_erasure: bool,
+    rollout_sources: BTreeMap<String, Value>,
+    exec_pending: BTreeMap<String, Vec<ExecEndpoint>>,
     missing_origins: HashSet<String>,
     decisions: BTreeMap<String, Event>,
     obligations: BTreeMap<String, Event>,
@@ -638,6 +778,61 @@ impl Projection {
         Ok(())
     }
 
+    // Untimed structural records never enter the effective-time state machine.
+    fn observe_exec(&mut self, thread: &str, source: &str, e: &Event, exec: &ExecObservation) {
+        let id = &e.event_id;
+        if self.exec_count == 0 {
+            self.gaps.push(
+                json!({"event_id":id,"reason":"unknown_time","source_format":"codex_exec_json"}),
+            );
+        }
+        self.exec_count += 1;
+        if self.exec_recent.len() == 64 {
+            self.exec_recent.pop_front();
+        }
+        self.exec_recent.push_back(id.clone());
+        // A pre-upgrade client could submit inconsistent stages or no operation.
+        if e.kind == Kind::Gap || exec.validate(e).is_err() {
+            self.gaps
+                .push(json!({"event_id":id,"reason":"incomplete_source"}));
+            return;
+        }
+        if !matches!(e.kind, Kind::Call | Kind::Delegate | Kind::Result) {
+            return;
+        }
+        let operation = e.operation.as_deref().expect("validated exec operation");
+        let result = e.kind == Kind::Result;
+        if operation == "file_change" && result && exec.status.as_deref() != Some("failed") {
+            self.gaps
+                .push(json!({"event_id":id,"reason":"untimed_edit"}));
+        }
+        // IDs restart per invocation. Pair by original position, preserving
+        // ingestion order and the unresolved result in earlier cursor views.
+        let key = format!(
+            "{thread}#{source}#{operation}#{}",
+            e.call_id.as_deref().unwrap()
+        );
+        let pending = self.exec_pending.entry(key.clone()).or_default();
+        let endpoint = ExecEndpoint {
+            id: id.clone(),
+            position: e.position,
+            result,
+        };
+        if let [other] = pending.as_slice() {
+            let (start, end) = if result {
+                (other, &endpoint)
+            } else {
+                (&endpoint, other)
+            };
+            if !start.result && end.result && start.position < end.position {
+                self.links.insert(end.id.clone(), start.id.clone());
+                self.exec_pending.remove(&key);
+                return;
+            }
+        }
+        pending.push(endpoint);
+    }
+
     fn apply(
         &mut self,
         conn: &Connection,
@@ -651,7 +846,12 @@ impl Projection {
         let id = e.event_id.clone();
         let task = e.task.as_deref().unwrap_or_default();
         // '#' is outside the token alphabet, so scope keys cannot collide.
-        let key = format!("{}#{}", task, e.operation.as_deref().unwrap_or_default());
+        let operation = e.operation.as_deref().unwrap_or_default();
+        let key = if matches!(e.kind, Restrict | Approve | Decision | Action) {
+            decision_scope(&view.root_thread, task, operation)
+        } else {
+            format!("{task}#{operation}")
+        };
         let root_user = thread == view.root_thread && e.role == Role::User && e.verified;
         let mut gap = |reason: &str| {
             self.gaps
@@ -668,26 +868,21 @@ impl Projection {
             }
             return Ok(());
         }
-        if e.codex_exec_json.is_some() {
-            // Observation order can pair a call, but cannot date it or
-            // change effective decisions, revisions or obligations.
-            if self.exec_count == 0 {
-                gap("unknown_time");
-            }
-            self.exec_count += 1;
-            if self.exec_recent.len() == 64 {
-                self.exec_recent.pop_front();
-            }
-            self.exec_recent.push_back(id.clone());
-        } else if e.effective_ms.is_none() {
-            gap("unknown_time");
+        if let Some(exec) = &e.codex_exec_json {
+            self.observe_exec(thread, source, &e, exec);
             return Ok(());
         }
-        if e.effective_ms.is_some() {
-            self.last_ms = e.effective_ms;
-        }
+        let Some(ms) = e.effective_ms else {
+            gap("unknown_time");
+            return Ok(());
+        };
+        self.last_ms = Some(ms);
         match e.kind {
             Restrict | Approve | Decision => {
+                if self.legacy_erasure && e.kind != Restrict {
+                    gap("unknown_mandate");
+                    return Ok(());
+                }
                 if !root_user {
                     gap("unverified_instruction");
                     return Ok(());
@@ -746,12 +941,7 @@ impl Projection {
                 }
             }
             Delegate | Call | Result => {
-                let key = e.call_id.as_deref().unwrap();
-                let call = if e.codex_exec_json.is_some() {
-                    format!("exec#{thread}#{source}#{key}")
-                } else {
-                    format!("{thread}#{key}")
-                };
+                let call = format!("{}#{}", thread, e.call_id.as_deref().unwrap());
                 if e.kind != Result {
                     self.calls.entry(call).or_default().push(id);
                 } else if self
@@ -790,15 +980,29 @@ impl Projection {
                 gaps.push(json!({"event_id":id,"reason":"pending_call"}));
             }
         }
+        for endpoint in self.exec_pending.values().flatten() {
+            let reason = if endpoint.result {
+                "unresolved_call"
+            } else {
+                "pending_call"
+            };
+            gaps.push(json!({"event_id":endpoint.id,"reason":reason}));
+        }
         let incomplete = gaps.iter().any(|g| {
+            if g["source_format"] == "codex_exec_json" {
+                return false;
+            }
             matches!(
                 g["reason"].as_str(),
                 Some("redacted" | "expired" | "incomplete_source" | "unknown_time")
             )
         });
+        let untimed_edit = gaps.iter().any(|g| g["reason"] == "untimed_edit");
         let revision = |e: &Event| self.revisions.get(e.task.as_deref().unwrap_or_default());
         let valid_check = |e: &Event| {
-            !incomplete && revision(e).is_some_and(|change| change.revision == e.revision)
+            !incomplete
+                && !untimed_edit
+                && revision(e).is_some_and(|change| change.revision == e.revision)
         };
         if let Some(id) = view.relation_id.as_deref() {
             if let Some(reason) = conn
@@ -866,6 +1070,7 @@ impl Projection {
             }
             evidence.sort_by_key(|r| (r.event.effective_ms, r.observed));
             let uncertain = incomplete
+                || evidence.iter().any(|r| r.event.codex_exec_json.is_some())
                 || missing
                 || check == Some(false)
                 || gaps
@@ -898,6 +1103,9 @@ impl Projection {
             "revisions":self.revisions.values().filter(selected).collect::<Vec<_>>(),
             "checks":checks,"conflicts":self.conflicts.iter().filter(visible).collect::<Vec<_>>(),
             "coverage_gaps":gaps});
+        if !self.rollout_sources.is_empty() {
+            snapshot["rollout_sources"] = json!(self.rollout_sources.values().collect::<Vec<_>>());
+        }
         if self.exec_count > 0 {
             let mut observations = Vec::new();
             for id in &self.exec_recent {

@@ -27,7 +27,11 @@ fn exec_observations_link_across_checkpoints_without_establishing_effective_time
     ])))?;
     let before = read(&store, json!({}))?;
     assert_eq!(before["codex_exec_json"]["total"], 1);
-    assert_eq!(before["checks"][0]["current"], false);
+    assert_eq!(before["checks"][0]["current"], true);
+    assert_eq!(
+        read(&store, json!({"relation_id":"check"}))?["verification"],
+        "supported"
+    );
     assert!(before["coverage_gaps"]
         .as_array()
         .unwrap()
@@ -67,6 +71,13 @@ fn exec_observations_link_across_checkpoints_without_establishing_effective_time
     assert_eq!(snapshot["conflicts"], json!([]));
     assert_eq!(snapshot["decisions"], json!([]));
     assert_eq!(snapshot["checks"], json!([]));
+    assert_eq!(read(&store, json!({}))?["checks"][0]["current"], true);
+    store.session_sync(batch(
+        json!([{"event_id":"change","position":5,"role":"tool","kind":"result",
+        "operation":"file_change","call_id":"f","codex_exec_json":{"event":"item.completed",
+        "client_version":"unknown","status":"completed","change_count":1}}]),
+    ))?;
+    assert_eq!(read(&store, json!({}))?["checks"][0]["current"], false);
     for (field, value) in [
         ("verified", json!(true)),
         ("effective_ms", json!(1)),
@@ -77,6 +88,163 @@ fn exec_observations_link_across_checkpoints_without_establishing_effective_time
         bad[field] = value;
         assert!(batch(json!([bad])).validate().is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn exec_matches_late_starts_only_within_the_same_operation_and_source_order() -> Result<()> {
+    let dir = tempdir()?;
+    let store = KnowledgeStore::new(dir.path());
+    let result = json!({"event_id":"out","position":30,"role":"tool","kind":"result",
+        "operation":"command_execution","call_id":"item2",
+        "codex_exec_json":{"client_version":"unknown","event":"item.completed","exit_code":0}});
+    let call = json!({"event_id":"start","position":20,"role":"assistant","kind":"call",
+        "operation":"command_execution","call_id":"item2",
+        "codex_exec_json":{"client_version":"unknown","event":"item.started"}});
+    let mut wrong = call.clone();
+    wrong["event_id"] = json!("file");
+    wrong["position"] = json!(10);
+    wrong["operation"] = json!("file_change");
+    let first = store.session_sync(batch(json!([wrong, result])))?;
+    let before = read(&store, json!({"relation_id":"out"}))?;
+    assert_eq!(before["evidence"].as_array().unwrap().len(), 1);
+    assert!(before["coverage_gaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|g| g["reason"] == "unresolved_call"));
+    drop(store);
+    let store = KnowledgeStore::new(dir.path());
+    store.session_sync(batch(json!([call])))?;
+    let after = read(&store, json!({"relation_id":"out"}))?;
+    assert_eq!(after["evidence"].as_array().unwrap().len(), 2);
+    assert_eq!(after["evidence"][0]["event_id"], "out");
+    assert_eq!(after["evidence"][1]["event_id"], "start");
+    assert_eq!(after["verification"], "unverified");
+    assert!(!after["coverage_gaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|g| g["reason"] == "unresolved_call"));
+    assert_eq!(
+        read(
+            &store,
+            json!({"relation_id":"out","cursor":first["cursor"]})
+        )?,
+        before
+    );
+    let mut invalid = call.clone();
+    invalid["codex_exec_json"]["event"] = json!("item.completed");
+    assert!(batch(json!([invalid])).validate().is_err());
+    let mut reverse = result.clone();
+    reverse["event_id"] = json!("reverse");
+    reverse["operation"] = json!("file_change");
+    reverse["position"] = json!(5);
+    reverse["codex_exec_json"]
+        .as_object_mut()
+        .unwrap()
+        .remove("exit_code");
+    store.session_sync(batch(json!([reverse])))?;
+    assert_eq!(
+        read(&store, json!({"relation_id":"reverse"}))?["evidence"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn erased_restriction_cannot_restore_an_earlier_approval() -> Result<()> {
+    for reason in ["redacted", "expired"] {
+        let dir = tempdir()?;
+        let store = KnowledgeStore::new(dir.path());
+        let early=store.session_sync(batch(json!([
+            {"event_id":"allow","position":1,"effective_ms":1,"role":"user","kind":"approve","task":"A","operation":"commit","verified":true},
+            {"event_id":"other","position":2,"effective_ms":1,"role":"user","kind":"approve","task":"B","operation":"commit","verified":true}
+        ])))?;
+        let mut restricted = batch(
+            json!([{"event_id":"deny","position":3,"effective_ms":3,"role":"user",
+            "kind":"restrict","task":"A","operation":"commit","verified":true}]),
+        );
+        restricted.source = "second".into();
+        restricted.archive_id = Some("archive".into());
+        store.session_sync(restricted)?;
+        assert_eq!(
+            read(&store, json!({}))?["restrictions"][0]["event_id"],
+            "deny"
+        );
+        store.remove_session_evidence(&["archive".into()], reason)?;
+        drop(store);
+        let store = KnowledgeStore::new(dir.path());
+        let now = read(&store, json!({}))?;
+        assert_eq!(now["decisions"].as_array().unwrap().len(), 1);
+        assert_eq!(now["decisions"][0]["event_id"], "other");
+        assert_eq!(now["coverage_gaps"][0]["reason"], reason);
+        assert_eq!(
+            read(&store, json!({"relation_id":"deny"}))?["status"],
+            reason
+        );
+        assert_eq!(
+            read(&store, json!({"task":"A","cursor":early["cursor"]}))?["decisions"][0]["event_id"],
+            "allow"
+        );
+        assert_eq!(
+            read(&store, json!({"task":"A","effective_ms":2}))?["decisions"][0]["event_id"],
+            "allow"
+        );
+        store.session_sync(batch(
+            json!([{"event_id":"act","position":4,"effective_ms":4,"role":"assistant",
+            "kind":"action","task":"A","operation":"commit"}]),
+        ))?;
+        let trace = read(&store, json!({"relation_id":"act"}))?;
+        assert_eq!(trace["verification"], "unverified");
+        assert_eq!(trace["evidence"].as_array().unwrap().len(), 1);
+        store.clear()?;
+        assert_eq!(read(&store, json!({}))?["status"], "missing");
+    }
+    Ok(())
+}
+
+#[test]
+fn v4_upgrade_discards_stale_links_and_preserves_legacy_retries() -> Result<()> {
+    let dir = tempdir()?;
+    let store = KnowledgeStore::new(dir.path());
+    let legacy =
+        json!({"event_id":"meta","position":3,"role":"system","kind":"message","effective_ms":3});
+    store.session_sync(batch(json!([
+        {"event_id":"yes","position":1,"effective_ms":1,"role":"user","kind":"approve","task":"A","operation":"commit","verified":true},
+        {"event_id":"gone","position":2,"effective_ms":2,"role":"user","kind":"restrict","task":"A","operation":"commit","verified":true},
+        legacy
+    ])))?;
+    store.open_connection()?.execute_batch(
+        "UPDATE session_events SET payload=NULL,unavailable='redacted' WHERE event_id='gone';
+         INSERT INTO session_checkpoints VALUES ('main',3,'{}');
+         INSERT INTO session_links VALUES ('main','yes','gone',1);
+         DROP TABLE session_erased;
+         UPDATE knowledge_meta SET value='4' WHERE key='schema_version';",
+    )?;
+    drop(store);
+    let store = KnowledgeStore::new(dir.path());
+    assert_eq!(read(&store, json!({}))?["decisions"], json!([]));
+    assert_eq!(
+        read(&store, json!({"relation_id":"yes"}))?["superseded_by"],
+        Value::Null
+    );
+    let mut retry = legacy.clone();
+    retry["rollout_client_version"] = json!("0.178.0");
+    assert_eq!(store.session_sync(batch(json!([retry])))?["inserted"], 0);
+    retry["effective_ms"] = json!(4);
+    assert!(store.session_sync(batch(json!([retry]))).is_err());
+    store.clear()?;
+    assert_eq!(
+        store
+            .open_connection()?
+            .query_row("SELECT COUNT(*) FROM session_erased", [], |row| row
+                .get::<_, i64>(0))?,
+        0
+    );
     Ok(())
 }
 

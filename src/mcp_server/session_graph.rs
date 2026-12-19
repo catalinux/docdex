@@ -69,7 +69,8 @@ pub(super) fn sync_tool() -> ToolDefinition {
                         "kind":{"enum":["restrict","approve","decision","open","pause","resume","close","action","edit","verify","delegate","call","result","compact","message","gap"]},
                         "task":token,"operation":token,"revision":token,"call_id":token,
                         "supersedes":token,"origin_id":token,"verified":{"type":"boolean"},
-                        "inherited":{"type":"boolean"},"codex_exec_json":exec
+                        "inherited":{"type":"boolean"},"codex_exec_json":exec,
+                        "rollout_client_version":token
                     }
                 }}
             }

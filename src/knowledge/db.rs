@@ -30,7 +30,7 @@ use uuid::Uuid;
 #[path = "session_graph.rs"]
 pub(crate) mod session_graph;
 
-const KNOWLEDGE_SCHEMA_VERSION: u32 = 4;
+const KNOWLEDGE_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Clone)]
 pub struct KnowledgeStore {
@@ -1087,8 +1087,19 @@ fn ensure_schema(conn: &Connection) -> Result<()> {
             |row| row.get::<_, String>(0),
         )
         .optional()?;
-    if version.as_deref() != Some("4") {
+    if version
+        .as_deref()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or_default()
+        < 5
+    {
         session_graph::migrate_positions(conn)?;
+        // The previous projection lacks scoped deletion barriers and operation-aware links.
+        conn.execute_batch(
+            "DELETE FROM session_links; DELETE FROM session_checkpoints;
+            INSERT OR IGNORE INTO session_erased(observed,scope_key)
+            SELECT observed,'*' FROM session_events WHERE payload IS NULL;",
+        )?;
     }
     conn.execute(
         "INSERT OR REPLACE INTO knowledge_meta(key, value) VALUES('schema_version', ?1)",

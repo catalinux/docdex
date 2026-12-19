@@ -15,6 +15,10 @@ Work only within the selected project and root thread. At activation, on a chang
 
 When a rollout contains both a message and a telemetry copy of it, classify the original once. Leave the copy structural. Missing canonical identity is a coverage gap. Record the selected generation and byte position so a reviewer can trace each assertion to its source. Preserve the source ID and the original event IDs for a common prefix when the file rotates. Supply the actual conversation archive ID for archived evidence.
 
+For native rollouts preserve `rollout_client_version` and the opaque resume
+guard. Check schema support before syncing. Use the local fallback if absent.
+Never revive an older approval across a redacted or expired replacement.
+
 For a selected `codex exec --json` capture, check that the sync schema accepts
 `events[].codex_exec_json`. Use `scripts/session_batch.py --format codex_exec_json`
 with one source ID per invocation and the thread from `thread.started`. Add
