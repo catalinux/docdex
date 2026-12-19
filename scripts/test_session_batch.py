@@ -217,6 +217,50 @@ class SessionBatchTest(unittest.TestCase):
             self.assertTrue(any(g["reason"] == "untimed_edit" and g["event_id"] == "hidden-edit"
                                 for g in snapshot["coverage_gaps"]))
 
+    @unittest.skipUnless(os.environ.get("DOCDEX_TEST_BINARY"), "requires a compiled daemon")
+    def test_interrupted_edit_capture_blocks_current_check_through_mcp(self):
+        from evaluation.daemon import serve
+
+        repo = self.path.parent.resolve() / "repo"
+        repo.mkdir()
+        (repo / "README.md").write_text("fixture")
+        token = os.urandom(24).hex()
+        lines = (CAPTURES / "edit.jsonl").read_bytes().splitlines(keepends=True)
+        version = json.loads((CAPTURES / "manifest.json").read_bytes())["client_version"]
+        scope = dict(self.scope, project_root=repo.as_posix(), root_thread="thread-edit",
+                     thread="thread-edit", source="exec")
+        opts = dict(source_format="codex_exec_json", client_version=version)
+        with serve(Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo, admin_token=token) as client:
+            client.headers["Authorization"] = "Bearer " + token
+            view = dict(root_thread=scope["root_thread"])
+            timed = dict(scope, source="rollout", events=[
+                dict(event_id="edit", position=1, effective_ms=1, role="assistant", kind="edit",
+                     task="A", operation="edit", revision="R1"),
+                dict(event_id="check", position=2, effective_ms=2, role="tool", kind="verify",
+                     task="A", operation="test", revision="R1", verified=True),
+            ])
+            client.tool("docdex_session_sync", timed, 15)
+            self.assertTrue(client.tool("docdex_session_snapshot", view, 15)["checks"][0]["current"])
+            self.path.write_bytes(b"".join(lines[:5]))
+            prefix = prepare(self.path, scope, **opts)
+            start = prefix["batch"]["events"][-1]
+            self.assertEqual((start["operation"], start["kind"]), ("file_change", "call"))
+            sync = client.tool("docdex_session_sync", prefix["batch"], 15)
+            pending = client.tool("docdex_session_snapshot", view, 15)
+            self.assertFalse(pending["checks"][0]["current"])
+            self.assertIn(dict(reason="untimed_edit", event_id=start["event_id"]), pending["coverage_gaps"])
+            trace = client.tool("docdex_session_explain", dict(view, relation_id="check"), 15)
+            self.assertEqual(trace["verification"], "unverified")
+            with self.path.open("ab") as stream:
+                stream.write(b"".join(lines[5:]))
+            tail = prepare(self.path, scope, prefix["after"], prefix["guard"], **opts)
+            client.tool("docdex_session_sync", tail["batch"], 15)
+            complete = client.tool("docdex_session_snapshot", view, 15)
+            self.assertFalse(complete["checks"][0]["current"])
+            self.assertEqual([g["event_id"] for g in complete["coverage_gaps"] if g["reason"] == "untimed_edit"],
+                             [tail["batch"]["events"][0]["event_id"]])
+            self.assertEqual(client.tool("docdex_session_snapshot", dict(view, cursor=sync["cursor"]), 15), pending)
+
     def test_exec_resume_is_bound_to_source_format_thread_and_client(self):
         lines = (CAPTURES / "edit.jsonl").read_bytes().splitlines(keepends=True)
         scope = dict(self.scope, thread="thread-edit", root_thread="thread-edit")

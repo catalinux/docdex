@@ -92,6 +92,58 @@ fn exec_observations_link_across_checkpoints_without_establishing_effective_time
 }
 
 #[test]
+fn pending_file_change_blocks_checks_until_a_definitive_result() -> Result<()> {
+    for (status, current) in [
+        ("failed", true),
+        ("completed", false),
+        ("interrupted", false),
+    ] {
+        let dir = tempdir()?;
+        let store = KnowledgeStore::new(dir.path());
+        store.session_sync(batch(json!([
+            {"event_id":"edit","position":1,"effective_ms":1,"role":"assistant","kind":"edit","task":"A","operation":"edit","revision":"R1"},
+            {"event_id":"check","position":2,"effective_ms":2,"role":"tool","kind":"verify","task":"A","operation":"test","verified":true,"revision":"R1"}
+        ])))?;
+        assert_eq!(read(&store, json!({}))?["checks"][0]["current"], true);
+        let pending = store.session_sync(batch(json!([
+            {"event_id":"start","position":3,"role":"assistant","kind":"call","operation":"file_change","call_id":"f",
+             "codex_exec_json":{"event":"item.started","client_version":"unknown","status":"in_progress"}},
+            {"event_id":"fail","position":5,"role":"system","kind":"message",
+             "codex_exec_json":{"event":"turn.failed","client_version":"unknown"}}
+        ])))?;
+        let before = read(&store, json!({}))?;
+        assert_eq!(before["checks"][0]["current"], false);
+        assert!(before["coverage_gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["event_id"] == "start" && g["reason"] == "untimed_edit"));
+        assert_eq!(
+            read(&store, json!({"relation_id":"check"}))?["verification"],
+            "unverified"
+        );
+        drop(store);
+        let store = KnowledgeStore::new(dir.path());
+        store.session_sync(batch(json!([
+            {"event_id":"end","position":4,"role":"tool","kind":"result","operation":"file_change","call_id":"f",
+             "codex_exec_json":{"event":"item.completed","client_version":"unknown","status":status}}
+        ])))?;
+        let after = read(&store, json!({}))?;
+        assert_eq!(after["checks"][0]["current"], current);
+        // Matching resolves the call, but cannot supply the capture's time.
+        let mut gaps = vec![
+            json!({"event_id":"start","reason":"unknown_time","source_format":"codex_exec_json"}),
+        ];
+        if !current {
+            gaps.push(json!({"event_id":"end","reason":"untimed_edit"}));
+        }
+        assert_eq!(after["coverage_gaps"], json!(gaps));
+        assert_eq!(read(&store, json!({"cursor":pending["cursor"]}))?, before);
+    }
+    Ok(())
+}
+
+#[test]
 fn exec_matches_late_starts_only_within_the_same_operation_and_source_order() -> Result<()> {
     let dir = tempdir()?;
     let store = KnowledgeStore::new(dir.path());
@@ -299,6 +351,56 @@ fn erased_restriction_cannot_restore_an_earlier_approval() -> Result<()> {
 }
 
 #[test]
+fn restriction_survives_erasure_of_its_named_predecessor() -> Result<()> {
+    for reason in ["redacted", "expired"] {
+        let dir = tempdir()?;
+        let store = KnowledgeStore::new(dir.path());
+        store.session_sync(batch(json!([
+            {"event_id":"R1","position":1,"effective_ms":1,"role":"user","kind":"restrict","task":"A","operation":"commit","verified":true}
+        ])))?;
+        let mut approval = batch(json!([
+            {"event_id":"A2","position":2,"effective_ms":2,"role":"user","kind":"approve","task":"A","operation":"commit","verified":true,"supersedes":"R1"}
+        ]));
+        approval.source = "second".into();
+        approval.archive_id = Some("archive".into());
+        let middle = store.session_sync(approval)?;
+        let tail = json!([
+            {"event_id":"R3","position":3,"effective_ms":3,"role":"user","kind":"restrict","task":"A","operation":"commit","verified":true,"supersedes":"A2"},
+            {"event_id":"act","position":4,"effective_ms":4,"role":"assistant","kind":"action","task":"A","operation":"commit"}
+        ]);
+        if reason == "redacted" {
+            store.session_sync(batch(tail.clone()))?;
+            assert_eq!(
+                read(&store, json!({}))?["conflicts"][0]["restriction"],
+                "R3"
+            );
+        }
+        store.remove_session_evidence(&["archive".into()], reason)?;
+        let erased = read(&store, json!({"cursor":middle["cursor"]}))?;
+        assert_eq!(erased["decisions"], json!([]));
+        assert_eq!(erased["restrictions"], json!([]));
+        drop(store);
+        let store = KnowledgeStore::new(dir.path());
+        store.session_sync(batch(tail))?;
+        store.session_sync(batch(json!([
+            {"event_id":"uncited","position":5,"effective_ms":5,"role":"user","kind":"approve","task":"A","operation":"commit","verified":true}
+        ])))?;
+        for view in [json!({}), json!({"effective_ms":4})] {
+            let snapshot = read(&store, view)?;
+            assert_eq!(snapshot["restrictions"][0]["event_id"], "R3");
+            assert_eq!(snapshot["conflicts"][0]["restriction"], "R3");
+            assert_eq!(snapshot["decisions"], json!([]));
+        }
+        let trace = read(&store, json!({"relation_id":"act"}))?;
+        assert_eq!(trace["evidence"][0]["event_id"], "R3");
+        assert_eq!(trace["verification"], "unverified");
+        assert_eq!(read(&store, json!({"relation_id":"A2"}))?["status"], reason);
+        assert_eq!(read(&store, json!({"cursor":middle["cursor"]}))?, erased);
+    }
+    Ok(())
+}
+
+#[test]
 fn erased_approval_only_lifts_its_named_predecessor() -> Result<()> {
     let dir = tempdir()?;
     let store = KnowledgeStore::new(dir.path());
@@ -323,6 +425,35 @@ fn erased_approval_only_lifts_its_named_predecessor() -> Result<()> {
         "second"
     );
     assert_eq!(read(&store, json!({"cursor":old["cursor"]}))?, erased);
+    Ok(())
+}
+
+#[test]
+fn v6_upgrade_rebuilds_pending_edits_and_discards_obsolete_links() -> Result<()> {
+    let dir = tempdir()?;
+    let store = KnowledgeStore::new(dir.path());
+    let synced = store.session_sync(batch(json!([
+        {"event_id":"start","position":1,"role":"assistant","kind":"call","operation":"file_change","call_id":"f",
+         "codex_exec_json":{"event":"item.started","client_version":"unknown","status":"in_progress"}}
+    ])))?;
+    store.open_connection()?.execute_batch(
+        "INSERT INTO session_checkpoints VALUES ('main',1,'{}');
+         INSERT INTO session_links VALUES ('main','start','obsolete',1);
+         UPDATE knowledge_meta SET value='6' WHERE key='schema_version';",
+    )?;
+    drop(store);
+    let store = KnowledgeStore::new(dir.path());
+    let trace = read(
+        &store,
+        json!({"relation_id":"start","cursor":synced["cursor"]}),
+    )?;
+    assert_eq!(trace["status"], "ok");
+    assert_eq!(trace["superseded_by"], Value::Null);
+    assert!(trace["coverage_gaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|g| g["event_id"] == "start" && g["reason"] == "untimed_edit"));
     Ok(())
 }
 

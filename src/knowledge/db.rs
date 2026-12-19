@@ -30,7 +30,7 @@ use uuid::Uuid;
 #[path = "session_graph.rs"]
 pub(crate) mod session_graph;
 
-const KNOWLEDGE_SCHEMA_VERSION: u32 = 6;
+const KNOWLEDGE_SCHEMA_VERSION: u32 = 7;
 
 #[derive(Clone)]
 pub struct KnowledgeStore {
@@ -1107,7 +1107,10 @@ fn ensure_schema(conn: &Connection) -> Result<()> {
         )? {
             conn.execute_batch("ALTER TABLE session_erased ADD COLUMN replacement_rule TEXT")?;
         }
-        // Recompute fork and exec links and replay erased replacements under v6 rules.
+    }
+    if version < KNOWLEDGE_SCHEMA_VERSION {
+        // Rebuild derived links and checkpoints with erased decision heads
+        // and pending file changes. The canonical event log is unchanged.
         conn.execute_batch("DELETE FROM session_links; DELETE FROM session_checkpoints;")?;
     }
     conn.execute(

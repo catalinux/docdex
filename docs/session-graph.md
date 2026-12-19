@@ -53,6 +53,13 @@ authorized local interval in memory and state the coverage gaps.
    rule, retain restrictions and suppress prior grants in that scope.
    A pre-v5 erasure with no recoverable scope makes positive decisions
    uncertain across the root family.
+
+   Schema v7 rebuilds links and checkpoints. If an erased assertion was
+   active, its opaque event ID remains a replacement target in that scope.
+   A later verified restriction naming that ID still applies and can
+   conflict with an action. The erased assertion stays out of the active
+   decisions and restrictions, and its missing content cannot support
+   verification. A rejected replacement never becomes the active target.
 4. Call `docdex_session_snapshot` with `project_root`, `root_thread`, optional
    `task`, inclusive `effective_ms` and `cursor`. Omit either boundary to
    use its latest value. Observation order breaks ties. The example returns
@@ -133,8 +140,11 @@ arrives. A second eligible start makes the result unresolved at the new
 cursor, including after a restart. Exec evidence itself remains unverified.
 A structural observation alone does not invalidate independent dated checks.
 A successful or uncertain file change with no effective time produces
-`untimed_edit` and blocks a current-verification claim. Use a separate,
-verified source for task and revision changes.
+`untimed_edit` and blocks a current-verification claim. This includes a
+pending `file_change` even if the turn failed. Only a uniquely matched
+failed result clears that pending change without leaving an unresolved
+edit. Earlier cursors retain the uncertainty. Use a separate, verified
+source for task and revision changes.
 The [capture manifest](../scripts/fixtures/codex_exec_json/manifest.json)
 records the original environment, redactions and pre-adapter gap counts.
 

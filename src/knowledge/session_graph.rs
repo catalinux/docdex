@@ -58,6 +58,30 @@ fn decision_scope(root: &str, task: &str, operation: &str) -> String {
     format!("{:x}", Sha256::digest(format!("{root}#{task}#{operation}")))
 }
 
+// A removed assertion can still be the target of an explicit replacement.
+// Only its existing opaque event ID survives, never a usable instruction.
+#[derive(Serialize, Deserialize)]
+enum DecisionHead {
+    Live(Box<Event>),
+    Erased(String),
+}
+
+impl DecisionHead {
+    fn id(&self) -> &str {
+        match self {
+            Self::Live(event) => &event.event_id,
+            Self::Erased(id) => id,
+        }
+    }
+
+    fn live(&self) -> Option<&Event> {
+        match self {
+            Self::Live(event) => Some(event),
+            Self::Erased(_) => None,
+        }
+    }
+}
+
 // Evaluate the same rule for live and erased assertions. Storing only whether
 // a replacement succeeded would be wrong if an older event arrives later.
 #[derive(Serialize, Deserialize)]
@@ -82,7 +106,7 @@ impl ReplacementRule {
         }
     }
 
-    fn replaces(&self, old: &Event) -> bool {
+    fn replaces(&self, old: &DecisionHead) -> bool {
         match self {
             Self::Always => true,
             Self::Never => false,
@@ -90,8 +114,8 @@ impl ReplacementRule {
                 target_digest,
                 can_lift,
             } => {
-                (*can_lift || old.kind != Kind::Restrict)
-                    && *target_digest == format!("{:x}", Sha256::digest(&old.event_id))
+                (*can_lift || old.live().is_some_and(|e| e.kind != Kind::Restrict))
+                    && *target_digest == format!("{:x}", Sha256::digest(old.id()))
             }
         }
     }
@@ -612,19 +636,11 @@ impl KnowledgeStore {
                                 continue;
                             }
                             state.last_ms = Some(ms);
-                            if let Some(old) = state.decisions.get(&key) {
-                                let rule = row.get::<_, Option<String>>(8)?;
-                                // v5 did not retain the rule. Never use that
-                                // uncertainty to lift a surviving restriction.
-                                let replaces = match rule {
-                                    Some(rule) => serde_json::from_str::<ReplacementRule>(&rule)?
-                                        .replaces(old),
-                                    None => old.kind != Kind::Restrict,
-                                };
-                                if replaces {
-                                    state.decisions.remove(&key);
-                                }
-                            }
+                            let rule = row
+                                .get::<_, Option<String>>(8)?
+                                .map(|s| serde_json::from_str::<ReplacementRule>(&s))
+                                .transpose()?;
+                            state.apply_erasure(key, row.get(1)?, rule);
                         }
                     }
                     state.gaps.push(json!({"event_id":row.get::<_,String>(1)?,"reason":row.get::<_,String>(3)?}));
@@ -692,6 +708,7 @@ struct ExecEndpoint {
     id: String,
     position: i64,
     result: bool,
+    pending_edit: bool,
 }
 
 // Only active state and reportable results live in the checkpoint. Completed
@@ -704,7 +721,7 @@ struct Projection {
     exec_pending: BTreeMap<String, Vec<ExecEndpoint>>,
     exec_positions: BTreeMap<String, i64>,
     missing_origins: HashSet<String>,
-    decisions: BTreeMap<String, Event>,
+    decisions: BTreeMap<String, DecisionHead>,
     obligations: BTreeMap<String, Event>,
     revisions: BTreeMap<String, Event>,
     checks: Vec<Event>,
@@ -805,6 +822,28 @@ fn confirmed_origin(
 }
 
 impl Projection {
+    fn apply_erasure(&mut self, key: String, id: String, rule: Option<ReplacementRule>) {
+        let accepted = match (self.decisions.get(&key), rule) {
+            (Some(old), Some(rule)) => rule.replaces(old),
+            (None, Some(ReplacementRule::Named { .. })) => false,
+            (None, Some(_)) => true,
+            // v5 had no rule. Never use that uncertainty to lift a live
+            // restriction or to establish a new replacement target.
+            (old, None) => {
+                if old
+                    .and_then(DecisionHead::live)
+                    .is_some_and(|e| e.kind != Kind::Restrict)
+                {
+                    self.decisions.remove(&key);
+                }
+                return;
+            }
+        };
+        if accepted {
+            self.decisions.insert(key, DecisionHead::Erased(id));
+        }
+    }
+
     fn needs_replay(&self, conn: &Connection, root: &str, after: i64) -> Result<bool> {
         if self.missing_origins.is_empty() && self.exec_positions.is_empty() {
             return Ok(false);
@@ -885,6 +924,7 @@ impl Projection {
                 id: id.clone(),
                 position: e.position,
                 result,
+                pending_edit: !result && operation == "file_change",
             });
     }
 
@@ -970,13 +1010,13 @@ impl Projection {
                         gap("unresolved_replacement");
                         return Ok(());
                     }
-                    self.links.insert(id.clone(), old.event_id.clone());
-                    self.replacements.insert(old.event_id.clone(), id);
+                    self.links.insert(id.clone(), old.id().to_owned());
+                    self.replacements.insert(old.id().to_owned(), id);
                 } else if e.supersedes.is_some() {
                     gap("missing_replacement_target");
                     return Ok(());
                 }
-                self.decisions.insert(key, e);
+                self.decisions.insert(key, DecisionHead::Live(Box::new(e)));
             }
             Open | Pause | Resume | Close => {
                 if !root_user {
@@ -996,7 +1036,7 @@ impl Projection {
                 }
             }
             Action => {
-                if let Some(d) = self.decisions.get(&key) {
+                if let Some(d) = self.decisions.get(&key).and_then(DecisionHead::live) {
                     self.links.insert(id.clone(), d.event_id.clone());
                     if d.kind == Restrict {
                         self.conflicts
@@ -1056,6 +1096,11 @@ impl Projection {
             }
         }
         for endpoint in self.exec_pending.values().flatten() {
+            // Derive this gap at the requested cursor. A later matched failure
+            // resolves the uncertainty without rewriting historical views.
+            if endpoint.pending_edit {
+                gaps.push(json!({"event_id":endpoint.id,"reason":"untimed_edit"}));
+            }
             let reason = if endpoint.result {
                 "unresolved_call"
             } else {
@@ -1170,6 +1215,7 @@ impl Projection {
         let (restrictions, decisions): (Vec<_>, Vec<_>) = self
             .decisions
             .values()
+            .filter_map(DecisionHead::live)
             .filter(selected)
             .partition(|e| e.kind == Kind::Restrict);
         let mut snapshot = json!({"status":"ok","cursor":cursor,"root_thread":view.root_thread,
