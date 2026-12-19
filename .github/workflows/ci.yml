@@ -6,7 +6,6 @@ on:
     branches:
       - main
       - master
-      - catalinux
 
 permissions: {}
 
@@ -49,6 +48,11 @@ jobs:
 
       - name: Build CLI for HTTP and MCP contracts
         run: cargo build --locked --bin docdexd
+
+      - name: Index coverage and Git LFS MCP contracts
+        env:
+          DOCDEX_TEST_BINARY: ${{ github.workspace }}/target/debug/docdexd
+        run: python -B scripts/evaluation/test_index_stats.py -v
 
       - name: Session batch and Codex exec capture regressions
         env:
@@ -95,7 +99,7 @@ jobs:
           node --test
 
   typescript:
-    runs-on: [self-hosted, Linux, X64, wodo-ci]
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
