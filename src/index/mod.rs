@@ -36,8 +36,9 @@ use ignore_rules::{build_ignore_matcher, IgnoreMatcher};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use regex::Regex;
+use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -263,7 +264,57 @@ const DEFAULT_EXCLUDED_RELATIVE_PREFIXES: &[&str] = &[
 const MAX_SUMMARY_CHARS: usize = 360;
 const MAX_SUMMARY_SEGMENTS: usize = 4;
 const MAX_SNIPPET_CHARS: usize = 420;
+const MAX_INDEXED_QUERY_SNIPPETS: usize = 128;
+const MAX_CACHED_QUERY_BYTES: usize = 4096;
 const FALLBACK_PREVIEW_LINES: usize = 60;
+
+type IndexedQuerySnippet = (String, bool, usize, usize);
+
+struct CachedQuerySnippet {
+    generation: u64,
+    address: DocAddress,
+    query: Box<str>,
+    snippet: IndexedQuerySnippet,
+}
+
+#[derive(Default)]
+struct QuerySnippetCache(Mutex<VecDeque<CachedQuerySnippet>>);
+
+impl QuerySnippetCache {
+    fn get_or_compute(
+        &self,
+        generation: u64,
+        address: DocAddress,
+        query: &str,
+        compute: impl FnOnce() -> Option<IndexedQuerySnippet>,
+    ) -> Option<IndexedQuerySnippet> {
+        if query.len() > MAX_CACHED_QUERY_BYTES {
+            return compute();
+        }
+        let matches = |entry: &CachedQuerySnippet| {
+            entry.generation == generation
+                && entry.address == address
+                && entry.query.as_ref() == query
+        };
+        if let Some(entry) = self.0.lock().iter().rev().find(|entry| matches(entry)) {
+            return Some(entry.snippet.clone());
+        }
+        let snippet = compute()?;
+        let mut entries = self.0.lock();
+        if !entries.iter().rev().any(matches) {
+            if entries.len() == MAX_INDEXED_QUERY_SNIPPETS {
+                entries.pop_front();
+            }
+            entries.push_back(CachedQuerySnippet {
+                generation,
+                address,
+                query: query.into(),
+                snippet: snippet.clone(),
+            });
+        }
+        Some(snippet)
+    }
+}
 
 #[derive(Clone)]
 pub struct IndexConfig {
@@ -299,6 +350,7 @@ pub struct Indexer {
     reindex_job: Arc<Mutex<Option<ReindexJobStatus>>>,
     generation: Arc<Mutex<IndexGeneration>>,
     freshness: Arc<generation::FreshnessCache>,
+    query_snippets: Arc<QuerySnippetCache>,
     #[cfg(test)]
     evidence_hashes: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
@@ -1094,6 +1146,7 @@ impl Indexer {
             reindex_job: Arc::new(Mutex::new(None)),
             generation: Arc::new(Mutex::new(generation)),
             freshness: Arc::default(),
+            query_snippets: Arc::default(),
             #[cfg(test)]
             evidence_hashes: Arc::default(),
             #[cfg(test)]
@@ -1918,6 +1971,7 @@ impl Indexer {
         let mut evidence = HashMap::new();
         let mut candidate_bytes = 0usize;
         let mut addresses = HashMap::new();
+        let encrypted = self.config.repo_encryption().is_enabled();
         let mut results = Vec::with_capacity(top_docs.len());
         for (score, addr) in top_docs {
             let retrieved = match searcher.doc(addr) {
@@ -2088,7 +2142,7 @@ impl Indexer {
             }
             let summary = &hit.summary;
             let (snippet, snippet_origin, snippet_truncated, line_start, line_end) =
-                if self.config.repo_encryption().is_enabled() {
+                if encrypted {
                     line_safe_snippet_for_query(&body_text, raw, MAX_SNIPPET_CHARS).map(
                         |(text, snippet_truncated, start_line, end_line)| {
                             (
@@ -2102,28 +2156,33 @@ impl Indexer {
                     )
                 } else {
                     snippet_generator.as_ref().and_then(|gen| {
-                        let snippet = gen.snippet_from_doc(&retrieved);
-                        let fragment = snippet.fragment().trim();
-                        if fragment.is_empty() {
-                            None
-                        } else {
-                            let inferred_truncated =
-                                fragment.chars().count() >= MAX_SNIPPET_CHARS.saturating_sub(1);
-                            line_safe_snippet_for_fragment(&body_text, fragment, MAX_SNIPPET_CHARS)
-                                .map(|(text, snippet_truncated, start_line, end_line)| {
-                                    (
-                                        text,
-                                        SearchSnippetOrigin::Query,
-                                        snippet_truncated || inferred_truncated,
-                                        Some(start_line),
-                                        Some(end_line),
-                                    )
-                                })
-                        }
+                        // The file has already passed this request's evidence check.
+                        // Reuse only fragments computed from this immutable reader snapshot.
+                        self.query_snippets
+                            .get_or_compute(searcher.generation().generation_id(), address, raw, || {
+                                let snippet = if retrieved.get_all(self.body_field).nth(1).is_none() {
+                                    gen.snippet(&body_text)
+                                } else {
+                                    gen.snippet_from_doc(&retrieved)
+                                };
+                                let fragment = snippet.fragment().trim();
+                                if fragment.is_empty() {
+                                    return None;
+                                }
+                                let inferred_truncated =
+                                    fragment.chars().count() >= MAX_SNIPPET_CHARS.saturating_sub(1);
+                                line_safe_snippet_for_fragment(&body_text, fragment, MAX_SNIPPET_CHARS)
+                                    .map(|(text, truncated, start, end)| {
+                                        (text, truncated || inferred_truncated, start, end)
+                                    })
+                            })
+                            .map(|(text, truncated, start, end)| {
+                                (text, SearchSnippetOrigin::Query, truncated, Some(start), Some(end))
+                            })
                     })
                 }
                 .or_else(|| {
-                    if self.config.repo_encryption().is_enabled() {
+                    if encrypted {
                         line_safe_snippet_preview_from_text(&body_text, MAX_SNIPPET_CHARS).map(
                             |(text, truncated, start_line, end_line)| {
                                 (
@@ -2933,13 +2992,13 @@ impl Indexer {
         })
     }
 
-    fn document_body_text(&self, doc: &Document, rel_path: &str) -> Result<String> {
+    fn document_body_text<'a>(&self, doc: &'a Document, rel_path: &str) -> Result<Cow<'a, str>> {
         if !self.config.repo_encryption().is_enabled() {
-            return Ok(doc
-                .get_first(self.body_field)
-                .and_then(|v| v.as_text())
-                .unwrap_or_default()
-                .to_string());
+            return Ok(Cow::Borrowed(
+                doc.get_first(self.body_field)
+                    .and_then(|v| v.as_text())
+                    .unwrap_or_default(),
+            ));
         }
         let key = self.config.repo_encryption().require_key()?;
         let Some(field) = self.protected_body_field else {
@@ -2954,13 +3013,16 @@ impl Indexer {
                     "encrypted repository document is missing protected body content",
                 )
             })?;
-        self.config.repo_encryption().unprotect_text(
-            &key,
-            &repo_encryption_domain_id(&self.repo_root),
-            rel_path,
-            "body",
-            protected,
-        )
+        self.config
+            .repo_encryption()
+            .unprotect_text(
+                &key,
+                &repo_encryption_domain_id(&self.repo_root),
+                rel_path,
+                "body",
+                protected,
+            )
+            .map(Cow::Owned)
     }
 
     fn document_summary_text(&self, doc: &Document, rel_path: &str) -> Result<String> {
@@ -4393,13 +4455,9 @@ fn line_safe_snippet_for_fragment(
     let lines = body
         .lines()
         .enumerate()
-        .filter_map(|(idx, line)| {
-            let line_no = idx + 1;
-            if line_no < start_line || line_no > end_line {
-                return None;
-            }
-            Some((line_no, line.to_string()))
-        })
+        .take(end_line)
+        .skip(start_line - 1)
+        .map(|(idx, line)| (idx + 1, line.to_string()))
         .collect::<Vec<_>>();
     let (snippet, truncated, safe_start, safe_end) =
         line_safe_snippet_from_lines(&lines, max_chars);
@@ -4576,7 +4634,7 @@ fn line_range_for_fragment(body: &str, fragment: &str) -> Option<(usize, usize)>
     }
     if let Some(idx) = body.find(fragment) {
         let prefix = &body[..idx];
-        let start_line = prefix.chars().filter(|&c| c == '\n').count() + 1;
+        let start_line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
         let lines_in_fragment = fragment.lines().count().max(1);
         let end_line = start_line + lines_in_fragment - 1;
         return Some((start_line, end_line));
@@ -4960,7 +5018,47 @@ mod tests {
 
 #[cfg(test)]
 mod snippet_integrity_tests {
-    use super::{line_safe_snippet_for_fragment, line_safe_snippet_from_lines, MAX_SNIPPET_CHARS};
+    use super::{
+        line_safe_snippet_for_fragment, line_safe_snippet_from_lines, DocAddress,
+        QuerySnippetCache, MAX_INDEXED_QUERY_SNIPPETS, MAX_SNIPPET_CHARS,
+    };
+
+    #[test]
+    fn query_snippets_are_scoped_to_the_snapshot_and_bounded() {
+        let cache = QuerySnippetCache::default();
+        let address = DocAddress::new(0, 0);
+        let snippet = |text: &str| Some((text.to_string(), false, 1, 1));
+        assert_eq!(
+            cache.get_or_compute(1, address, "help", || snippet("old")),
+            snippet("old")
+        );
+        assert_eq!(
+            cache.get_or_compute(1, address, "help", || panic!("cache miss")),
+            snippet("old")
+        );
+        assert_eq!(
+            cache.get_or_compute(2, address, "help", || snippet("new")),
+            snippet("new")
+        );
+        assert_eq!(
+            cache.get_or_compute(1, address, "other", || snippet("other")),
+            snippet("other")
+        );
+        assert_eq!(
+            cache.get_or_compute(1, DocAddress::new(0, 1), "help", || snippet(
+                "different address"
+            )),
+            snippet("different address")
+        );
+        for doc in 0..MAX_INDEXED_QUERY_SNIPPETS as u32 {
+            cache.get_or_compute(3, DocAddress::new(0, doc), "help", || snippet("current"));
+        }
+        assert_eq!(cache.0.lock().len(), MAX_INDEXED_QUERY_SNIPPETS);
+        assert_eq!(
+            cache.get_or_compute(1, address, "help", || snippet("recomputed")),
+            snippet("recomputed")
+        );
+    }
 
     #[test]
     fn line_safe_snippet_from_fragment_returns_full_line() {
@@ -4972,6 +5070,19 @@ mod snippet_integrity_tests {
         assert!(!truncated);
         assert_eq!(start, 2);
         assert_eq!(end, 2);
+    }
+
+    #[test]
+    fn line_safe_snippet_preserves_unicode_crlf_boundaries() {
+        let body = format!(
+            "préface\r\nleft αlpha\r\nβeta right\r\n{}",
+            "trailing text\r\n".repeat(4096)
+        );
+        let (snippet, truncated, start, end) =
+            line_safe_snippet_for_fragment(&body, "αlpha\r\nβeta", MAX_SNIPPET_CHARS)
+                .expect("snippet");
+        assert_eq!(snippet, "left αlpha\nβeta right");
+        assert_eq!((truncated, start, end), (false, 2, 3));
     }
 
     #[test]
