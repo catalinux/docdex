@@ -62,6 +62,7 @@ const DEFAULT_SNIPPET_WINDOW: usize = 40;
 const MIN_SNIPPET_WINDOW: usize = 10;
 const MAX_SNIPPET_WINDOW: usize = 400;
 const DAG_SESSION_HEADER: &str = "x-docdex-dag-session";
+pub(crate) const MEMORY_CURRENT_ONLY_HEADER: &str = "x-docdex-memory-current-only";
 const TOP_SCORE_NORMALIZATION_K: f32 = 8.0;
 const SYMBOL_MATCH_MAX_FILES: usize = 6;
 const SYMBOL_MATCH_MAX_PER_FILE: usize = 8;
@@ -1206,21 +1207,11 @@ struct MemoryStoreResponse {
 pub(crate) struct MemoryRecallRequest {
     query: String,
     #[serde(default)]
+    current_only: bool,
+    #[serde(default)]
     top_k: Option<usize>,
     #[serde(default)]
     repo_id: Option<String>,
-}
-
-#[derive(Serialize)]
-struct MemoryRecallResponse {
-    results: Vec<MemoryRecallItem>,
-}
-
-#[derive(Serialize)]
-struct MemoryRecallItem {
-    content: String,
-    score: f32,
-    metadata: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -1438,11 +1429,16 @@ pub(crate) async fn memory_recall_handler(
     };
 
     let store = memory.store.clone();
-    let read = tokio::task::spawn_blocking(move || store.recall(&query_embedding, top_k)).await;
+    let read = tokio::task::spawn_blocking(move || {
+        store.recall_page(&query_embedding, top_k, req.current_only)
+    })
+    .await;
     match read {
-        Ok(Ok(items)) => {
-            let (items, dropped) = filter_memory_items_by_repo(items, &repo.repo_id);
+        Ok(Ok(mut page)) => {
+            let (items, dropped) = filter_memory_items_by_repo(page.results, &repo.repo_id);
+            page.results = items;
             if dropped > 0 {
+                page.partial = true;
                 state.metrics.inc_memory_repo_mismatch(dropped as u64);
                 warn!(
                     target: "docdexd",
@@ -1451,25 +1447,20 @@ pub(crate) async fn memory_recall_handler(
                     "memory_recall dropped items with mismatched repo id"
                 );
             }
-            let results_len = items.len();
-            let results = items
-                .into_iter()
-                .map(|item| MemoryRecallItem {
-                    content: item.content,
-                    score: item.score,
-                    metadata: item.metadata,
-                })
-                .collect();
             info!(
                 target: "docdexd",
                 request_id = %request_id.0,
                 repo_root = %repo_root,
                 top_k,
-                results = results_len,
+                results = page.results.len(),
                 latency_ms = started.elapsed().as_millis(),
                 "memory_recall succeeded"
             );
-            Json(MemoryRecallResponse { results }).into_response()
+            if req.current_only {
+                ([(MEMORY_CURRENT_ONLY_HEADER, "true")], Json(page)).into_response()
+            } else {
+                Json(page).into_response()
+            }
         }
         Ok(Err(err)) => {
             state.metrics.inc_error();
@@ -2203,8 +2194,8 @@ async fn ai_help_handler(State(state): State<AppState>) -> impl IntoResponse {
             AiHelpMcpTool {
                 name: "docdex_memory_recall",
                 description: "Recall memory items by semantic similarity (requires DOCDEX_ENABLE_MEMORY=1).",
-                args: &["query (string, required)", "top_k (int, optional)", "project_root or repo_path (string, optional)"],
-                returns: &["results[]"],
+                args: &["query (string, required)", "top_k (int, optional)", "current_only (bool, optional)", "project_root or repo_path (string, optional)"],
+                returns: &["results[]", "partial"],
             },
             AiHelpMcpTool {
                 name: "docdex_conversation_import",

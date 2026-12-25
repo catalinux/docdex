@@ -5978,6 +5978,7 @@ impl McpServer {
                     "type": "object",
                     "properties": {
                         "query": { "type": "string", "minLength": 1, "description": "Query text to embed" },
+                        "current_only": { "type": "boolean", "default": false, "description": "Exclude superseded facts. Check partial for incomplete recall." },
                         "top_k": { "type": "integer", "minimum": 1, "maximum": 50, "default": 5, "description": "Max results to return" },
                         "project_root": { "type": "string", "description": "Repo root; must match the MCP server repo (required unless initialize set a default)" },
                         "repo_path": { "type": "string", "description": "Alias for project_root (same rules)" }

@@ -756,6 +756,8 @@ pub(crate) enum Command {
         query: String,
         #[arg(long, default_value_t = 5, help = "Max results to return (1..=50)")]
         top_k: usize,
+        #[arg(long, help = "Exclude superseded facts from recall")]
+        current_only: bool,
         #[arg(
             long,
             env = "DOCDEX_EMBEDDING_BASE_URL",

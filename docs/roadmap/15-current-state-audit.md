@@ -2,7 +2,9 @@
 
 **25 decembrie 2026 · Docdex 0.2.103 · ramura catalinux · `4d00743df22cea4461c76e51b3266c90397e1d6c`**
 
-Primul lucru de reparat este selectia memoriei curente (T47). Pachetul de context exista deja. Decizia ramasa este daca merita activat implicit (T16). Pentru 1.0 raman deschise inclusiv migrarea, recuperarea si verificarea pe platforme. Vezi [ordinea de lucru](16-consolidation-plan.md) si [decizia de lansare](17-release-readiness.md).
+**Actualizare Sprint 1.** [T47](06-evidence-memory.md) a trecut testele de stocare si integrare dupa audit. Rezultatele si totalurile de mai jos descriu exclusiv revizia `4d00743`. [Backlog-ul curent](13-implementation-backlog.md) include remedierea.
+
+La data auditului, primul lucru de reparat era selectia memoriei curente (T47). Pachetul de context exista deja. Decizia ramasa este daca merita activat implicit (T16). Pentru 1.0 raman deschise inclusiv migrarea, recuperarea si verificarea pe platforme. Vezi [ordinea de lucru](16-consolidation-plan.md) si [decizia de lansare](17-release-readiness.md).
 
 ## Ce am verificat
 
@@ -25,7 +27,7 @@ Am comparat cele 52 de livrabile si criteriile din [13](13-implementation-backlo
 | T05 | Finalizat | [Test catalog serializat](../../src/mcp_server/tests.rs#L483) fata de [politica](../../src/mcp_tool_policy.rs), F6 | Ruleaza cu si fara capabilitati la orice extindere MCP. |
 | T06 | Partial | [Chat criptat](../../src/api/v1/chat_tests.rs#L446) separa cai identice si principalii A/B, inclusiv revocare JSON si stream | Completeaza matricea pentru cache, harta, referinte si export la fiecare operatie compusa. |
 | T07 | Finalizat | [Manifest](07-egress-manifest.md) si [preview, transport simulat si refuz](../../src/egress.rs#L461) pentru rutele enumerate | Pastreaza zero transmisii la refuz, offline si secret sintetic. Browserul si executabilele externe necesita verificare separata in T44. |
-| T47 | Partial | [Cautare vectoriala](../../src/memory/db.rs#L128) cu [penalizare](../../src/memory/ops.rs#L178) si compactare. F2 reprodus mai jos | Acopera fereastra plina, completarea limitata si rezultatul partial explicit prin regresie permanenta. |
+| T47 | Partial | [Cautare vectoriala](../../src/memory/db.rs#L147) cu [penalizare](../../src/memory/ops.rs#L179) si compactare. F2 reprodus mai jos | Acopera fereastra plina, completarea limitata si rezultatul partial explicit prin regresie permanenta. |
 
 ### E1 · Context v0
 
@@ -149,7 +151,7 @@ Proba locala temporara foloseste implementarea Rust `MemoryStore` din acelasi bu
 | 1 | 1 vechi, 0 actuale | actual primul, apoi 1 vechi | 1 din 2 inlocuit, 0 sterse |
 | 5 | 5 vechi, 0 actuale | actual primul, apoi 5 vechi | 5 din 6 inlocuite, 0 sterse |
 
-Fisierul principal al bazei a ramas identic octet cu octet si rezultatele au ramas identice dupa simulare. `MATCH` limiteaza candidatii inainte de penalizarea cu factorul 0,1. Un rand eliminat atunci nu mai poate urca in rezultate. Verifica apelantii [MCP](../../src/mcp_server/repo_memory.rs#L108), [search](../../src/search/mod.rs#L1441) si [waterfall](../../src/orchestrator/waterfall.rs#L870) separat. Proba demonstreaza cauza in stocare. Marirea cu un singur loc nu rezolva un numar arbitrar de versiuni. Nu am modificat datele utilizatorului prin aceasta proba.
+Fisierul principal al bazei a ramas identic octet cu octet si rezultatele au ramas identice dupa simulare. `MATCH` limiteaza candidatii inainte de penalizarea cu factorul 0,1. Un rand eliminat atunci nu mai poate urca in rezultate. Verifica apelantii [MCP](../../src/mcp_server/repo_memory.rs#L109), [search](../../src/search/mod.rs#L1432) si [waterfall](../../src/orchestrator/waterfall.rs#L871) separat. Proba demonstreaza cauza in stocare. Marirea cu un singur loc nu rezolva un numar arbitrar de versiuni. Nu am modificat datele utilizatorului prin aceasta proba.
 
 ## Livrabile suplimentare de pastrat la consolidare
 

@@ -574,6 +574,7 @@ fn diff_context_ordering_and_budgeting() {
             metadata: json!({ "source": "test" }),
         }],
         prune_trace: MemoryContextPruneTrace {
+            partial: false,
             budget_tokens: 10,
             max_items: 5,
             candidates: 1,
@@ -706,6 +707,7 @@ fn profile_context_ordering_and_budgeting() {
             metadata: json!({ "source": "test" }),
         }],
         prune_trace: MemoryContextPruneTrace {
+            partial: false,
             budget_tokens: 10,
             max_items: 5,
             candidates: 1,
@@ -834,6 +836,7 @@ fn personal_preferences_context_precedes_profile_and_memory() {
             metadata: json!({ "source": "test" }),
         }],
         prune_trace: MemoryContextPruneTrace {
+            partial: false,
             budget_tokens: 10,
             max_items: 5,
             candidates: 1,
@@ -1032,6 +1035,7 @@ fn automatic_memory_route_precedes_core_memory_sections() {
             metadata: json!({ "source": "test" }),
         }],
         prune_trace: MemoryContextPruneTrace {
+            partial: false,
             budget_tokens: 10,
             max_items: 5,
             candidates: 1,

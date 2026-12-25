@@ -46,7 +46,7 @@ stable JSON schemas across all clients.
 | `docdex_impact_diagnostics` | `limit` clamped to `[1, 1000]` when listing all files | Diagnostics are bounded by stored impact entries | Clamp `limit`; file-scoped queries return one entry. |
 | `docdex_memory_save` | Single record | N/A | Rejects empty text (`invalid_argument`). |
 | `docdex_memory_store` | Alias for `docdex_memory_save` | N/A | Same limits/errors as `docdex_memory_save`. |
-| `docdex_memory_recall` | `top_k` clamped to `[1, 50]` | Returns stored text as-is | Clamp `top_k`; errors per `docs/mcp/errors.md`. |
+| `docdex_memory_recall` | `top_k` clamped to `[1, 50]`, one refill of up to 128 candidates | `current_only=true` excludes superseded items. Default recall penalizes and marks them. | Check `partial` for incomplete recall. See [repo memory](../http_api.md#repo-memory). |
 | `docdex_save_preference` | Single record | N/A | Rejects empty agent_id/content; requires category; uses default agent_id when configured. |
 | `docdex_get_profile` | Full profile list | N/A | Returns agents/preferences; filters by agent_id when provided. |
 

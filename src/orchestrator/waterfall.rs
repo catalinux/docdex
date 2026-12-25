@@ -565,6 +565,7 @@ async fn run_waterfall_inner(
                     json!({
                         "tool": "memory_recall",
                         "candidates": ctx.prune_trace.candidates,
+                        "partial": ctx.prune_trace.partial,
                         "kept": ctx.prune_trace.kept,
                         "dropped": ctx.prune_trace.dropped.len(),
                         "truncated": truncated,
@@ -869,12 +870,13 @@ async fn collect_memory_context(
     };
     let recall_limit = budget.recall_candidates.max(1);
     let store = memory.store.clone();
-    let recall = task::spawn_blocking(move || store.recall_candidates(&embedding, recall_limit))
-        .await
-        .map_err(|err| anyhow!("memory recall aborted: {err}"))?
-        .context("memory recall failed")?;
+    let page =
+        task::spawn_blocking(move || store.recall_candidate_page(&embedding, recall_limit, true))
+            .await
+            .map_err(|err| anyhow!("memory recall aborted: {err}"))?
+            .context("memory recall failed")?;
 
-    let (recall, dropped) = filter_memory_candidates_by_repo(recall, &memory.repo_id);
+    let (recall, dropped) = filter_memory_candidates_by_repo(page.results, &memory.repo_id);
     if dropped > 0 {
         metrics::global().inc_memory_repo_mismatch(dropped as u64);
         warn!(
@@ -884,8 +886,9 @@ async fn collect_memory_context(
             "memory context dropped items with mismatched repo id"
         );
     }
-    let (items, prune_trace) =
+    let (items, mut prune_trace) =
         prune_and_truncate_memory_context(&recall, budget.max_items.max(1), budget.token_budget);
+    prune_trace.partial = page.partial || dropped > 0;
 
     Ok(Some(MemoryContextAssembly { items, prune_trace }))
 }

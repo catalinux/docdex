@@ -2,6 +2,20 @@
 
 T47 si T26–T30. Separa ce era valabil in cod de ce stia sistemul la un moment dat. Nu copia conversatii intregi in memoria repo.
 
+## T47 · Sprint 1
+
+La `4d00743`, [proba F2](15-current-state-audit.md) pierdea versiunea curenta la k=1 si k=5. Primul test automat a reprodus esecul la k=1. In [MemoryStore](../../src/memory/db.rs), cautarea incepe cu k vecini. Daca fereastra este plina si contine versiuni inlocuite, o singura recitire sub acelasi lock adauga cel mult 128 de candidati si o pozitie de control. Pozitia de control detecteaza daca mai exista rezultate si nu intra in clasare. Plafonul ales limiteaza costul independent de lungimea istoricului.
+
+| Citire | Comportament |
+|---|---|
+| Implicita, inclusiv `current_only=false` | Pastreaza istoricul eligibil, marcat cu `metadata.superseded=true` si penalizat cu factorul 0,1. Aplica limita finala dupa reordonare. |
+| `current_only=true` pe HTTP/MCP sau `--current-only` in CLI | Elimina versiunile inlocuite inainte de limita finala. Verifica numai marcajele de supersesiune. Validarea prin digest ramane la T28. |
+| [Context automat](../../src/orchestrator/waterfall.rs) | Foloseste citirea stricta. Vezi `memoryContext.prune_trace.partial` si observatia din DAG. |
+
+Daca lipsesc rezultate curente si fereastra a fost trunchiata, `partial=true`. Daca s-a ajuns la finalul stocului, inclusiv atunci cand exista numai istoric, un raspuns strict poate fi gol si complet. HTTP si contextul automat semnaleaza si eliminarea rezultatelor cu repo nepotrivit. [Contractul HTTP](../http_api.md#repo-memory) descrie optiunile externe.
+
+[Testele de stocare](../../src/memory/db.rs) verifica k=1/5, istoricul, baza goala, simularea compactarii octet cu octet si pragul cu 129 de versiuni inlocuite. [Testul de integrare](../../tests/mcp_conversation_memory_durable.rs) verifica HTTP, MCP, CLI si contextul cautarii cu un embedder simulat. Nu este necesara migrare. Pentru revenire, restaureaza binarul anterior si evita injectia automata a memoriei afectate.
+
 ## Contract de date propus
 
 | Entitate | Cheie si continut minim | Restrictie |

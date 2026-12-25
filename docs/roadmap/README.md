@@ -1,13 +1,13 @@
 # Docdex 1.0 · Master plan
 
-**Sprint 0 · 25 decembrie 2026 · audit la `4d00743` · 0.2.103**
+**Sprint 1 · 25 decembrie 2026 · 0.2.103** · [Audit Sprint 0 la `4d00743`](15-current-state-audit.md)
 
 ## Ce avem si ce urmeaza
 
-**13 taskuri finalizate, 17 partiale, 12 neincepute si 10 propuse pentru amanare.** Din cele 42 de baza raman 29 deschise. Propunerea de amanare acopera cinci extensii conditionale si cinci experimente. Aceste numere descriu livrabile cu dimensiuni diferite.
+**14 taskuri finalizate, 16 partiale, 12 neincepute si 10 propuse pentru amanare.** Din cele 42 de baza raman 28 deschise. Propunerea de amanare acopera cinci extensii conditionale si cinci experimente. Aceste numere descriu livrabile cu dimensiuni diferite.
 
 - [15 · Audit si masuratori](15-current-state-audit.md) documenteaza fiecare T01–T52, probele si limitele verificarii. [13 · Backlog](13-implementation-backlog.md) pastreaza criteriile de acceptare si dependintele.
-- [16 · Plan de consolidare](16-consolidation-plan.md) incepe cu T47. In testele k=1 si k=5, versiunile inlocuite ocupa intreaga fereastra. In paralel, completam izolarea T06 si verificam reconcilierea T11 pe Windows, WSL si Linux.
+- [16 · Plan de consolidare](16-consolidation-plan.md) a inceput cu [T47](06-evidence-memory.md). Testele confirma recuperarea versiunii curente la k=1 si k=5. Urmeaza sa completam izolarea T06 si sa verificam reconcilierea T11 pe Windows, WSL si Linux.
 - [17 · Pregatirea lansarii](17-release-readiness.md) recomanda amanarea versiunii 1.0 pana la demonstrarea corectitudinii, a migrarii reversibile si a compatibilitatii pe platformele asumate.
 
 T13–T15 sunt implementate pentru context v0. Decizia ramasa este **T16**, evaluarea beneficiului pentru agent. Pe Docdex, activarea clasarii a crescut Top 1 de la 30 la 49 din 60 de cazuri pereche. Doar 6 din 15 descrieri au dus la fisierul corect pe primul loc. Pastram contextul la cerere pana la comparatia A3/A4.

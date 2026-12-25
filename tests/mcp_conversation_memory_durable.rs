@@ -78,8 +78,10 @@ impl ServerHarness {
         wait_for_health(host, port)?;
         Ok(Self { child })
     }
+}
 
-    fn shutdown(&mut self) {
+impl Drop for ServerHarness {
+    fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -95,6 +97,167 @@ fn parse_tool_result(body: &Value) -> Result<Value, Box<dyn Error>> {
         .and_then(|value| value.as_str())
         .ok_or_else(|| format!("missing MCP tool response: {body}"))?;
     Ok(serde_json::from_str(text)?)
+}
+
+#[test]
+fn recall_keeps_history_optional_across_transports() -> Result<(), Box<dyn Error>> {
+    let repo = TempDir::new()?;
+    let state = TempDir::new()?;
+    let home = TempDir::new()?;
+    let mock = MockOllama::spawn()?.ok_or("mock embedder unavailable")?;
+    write_repo(repo.path())?;
+    write_config(
+        home.path(),
+        &home.path().join(".docdex/state"),
+        &mock.base_url,
+    )?;
+    let port = pick_free_port().ok_or("no free port")?;
+    let host = "127.0.0.1";
+    let _server = ServerHarness::spawn(
+        state.path(),
+        home.path(),
+        repo.path(),
+        host,
+        port,
+        &mock.base_url,
+    )?;
+    let client = Client::builder().timeout(Duration::from_secs(5)).build()?;
+    let post = |path: &str, body: Value| {
+        client
+            .post(format!("http://{host}:{port}/v1/{path}"))
+            .json(&body)
+            .send()?
+            .error_for_status()?
+            .json::<Value>()
+    };
+    let old = post("memory/store", json!({"text":"old rule"}))?;
+    post(
+        "memory/store",
+        json!({
+            "text": "current rule", "metadata": {"supersedes": [old["id"].as_str().ok_or("missing id")?]}
+        }),
+    )?;
+
+    let mixed = post("memory/recall", json!({"query":"rule"}))?;
+    assert_eq!(mixed["results"].as_array().unwrap().len(), 2);
+    assert_eq!(mixed["results"][1]["metadata"]["superseded"], true);
+    let args = json!({"query":"rule", "current_only":true});
+    let strict = post("memory/recall", args.clone())?;
+    assert_eq!(strict["partial"], false);
+    assert_eq!(strict["results"].as_array().unwrap().len(), 1);
+    assert_eq!(strict["results"][0]["content"], "current rule");
+    let mcp = parse_tool_result(&post(
+        "mcp",
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "docdex_memory_recall", "arguments": args}
+        }),
+    )?)?;
+    assert_eq!(mcp["results"], strict["results"]);
+    assert_eq!(mcp["partial"], false);
+
+    // The first search on a fresh repository can trigger asynchronous indexing.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let search: Value = loop {
+        let response = client
+            .get(format!("http://{host}:{port}/search?q=rule"))
+            .send()?
+            .error_for_status()?;
+        if response.status() != reqwest::StatusCode::ACCEPTED {
+            break response.json()?;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "index did not become ready"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let context = &search["memoryContext"];
+    assert_eq!(context["prune_trace"]["partial"], false, "{search}");
+    assert_eq!(context["items"].as_array().unwrap().len(), 1);
+    assert_eq!(context["items"][0]["content"], "current rule");
+
+    for local in ["1", "0"] {
+        let output = Command::new(docdex_bin())
+            .env("HOME", home.path())
+            .env("DOCDEX_STATE_DIR", state.path())
+            .env("DOCDEX_ENABLE_MEMORY", "1")
+            .env("DOCDEX_CLI_LOCAL", local)
+            .env("DOCDEX_HTTP_BASE_URL", format!("http://{host}:{port}"))
+            .args(["memory-recall", "--repo"])
+            .arg(repo.path())
+            .args([
+                "--query",
+                "rule",
+                "--current-only",
+                "--embedding-base-url",
+                &mock.base_url,
+                "--embedding-model",
+                "fake-embed",
+            ])
+            .output()?;
+        assert!(
+            output.status.success(),
+            "DOCDEX_CLI_LOCAL={local}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(serde_json::from_slice::<Value>(&output.stdout)?, strict);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cli_requires_strict_recall_acknowledgement_only_when_requested(
+) -> Result<(), Box<dyn Error>> {
+    use axum::{routing::post, Json, Router};
+    let repo = TempDir::new()?;
+    let home = TempDir::new()?;
+    write_repo(repo.path())?;
+    common::write_basic_config(home.path(), &home.path().join("state"))?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    // A legacy daemon accepts unknown request fields but always includes history.
+    let app = Router::new()
+        .route(
+            "/v1/initialize",
+            post(|| async { Json(json!({"status":"ok"})) }),
+        )
+        .route(
+            "/v1/memory/recall",
+            post(|| async {
+                Json(json!({"results":[{
+                    "content":"obsolete rule", "score":0.1, "metadata":{"superseded":true}
+                }]}))
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut command = tokio::process::Command::new(docdex_bin());
+    command
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("DOCDEX_CLI_LOCAL", "0")
+        .env("DOCDEX_HTTP_BASE_URL", url)
+        .args(["memory-recall", "--repo"])
+        .arg(repo.path())
+        .args(["--query", "rule"]);
+    let mixed = command.output().await?;
+    assert!(
+        mixed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mixed.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&mixed.stdout)?["results"][0]["content"],
+        "obsolete rule"
+    );
+    let strict = command.arg("--current-only").output().await?;
+    server.abort();
+    assert!(!strict.status.success());
+    assert!(strict.stdout.is_empty());
+    let error = String::from_utf8_lossy(&strict.stderr);
+    assert!(error.contains("--current-only"), "{error}");
+    assert!(!error.contains("obsolete rule"));
+    Ok(())
 }
 
 #[test]
@@ -114,7 +277,7 @@ fn mcp_conversation_import_routes_durable_memories_into_repo_and_profile(
         return Ok(());
     };
     let host = "127.0.0.1";
-    let mut server = ServerHarness::spawn(
+    let _server = ServerHarness::spawn(
         state_root.path(),
         home_dir.path(),
         repo.path(),
@@ -208,6 +371,5 @@ fn mcp_conversation_import_routes_durable_memories_into_repo_and_profile(
             .unwrap_or(false)
     }));
 
-    server.shutdown();
     Ok(())
 }

@@ -902,7 +902,12 @@ Each accepts `sources_path` and optional `repo_id`.
 - `POST /v1/memory/store`
   - Body: `{ "text": "...", "metadata": { ... } }`
 - `POST /v1/memory/recall`
-  - Body: `{ "query": "...", "top_k": 5 }`
+  - Example body `{ "query": "...", "top_k": 5, "current_only": true }`
+  - The response contains `results` and `partial`. Each result has `content`, `score` and `metadata`.
+  - By default, superseded items remain eligible with a score multiplier of 0.1 and `metadata.superseded=true`. Set `current_only=true` to exclude them. This checks recorded supersession only. It does not validate facts against source files.
+  - Successful strict requests include the response header `x-docdex-memory-current-only: true`, even for empty or partial results. The HTTP CLI requires this confirmation with `--current-only`. If an older daemon ignores the option, the CLI exits with an error before printing results. Upgrade or restart the daemon. Default recall still works with older daemons.
+  - `top_k` defaults to 5 and is clamped to 1–50. When superseded neighbors fill part of the window, the store can examine up to 128 extra candidates in one retry. `partial=true` means the window ended before enough current items were found and more candidates exist, or repository filtering dropped results. An exhausted store can return fewer than `top_k` items with `partial=false`.
+  - MCP `docdex_memory_recall` accepts the same option. CLI example `docdexd memory-recall --repo . --query "retry policy" --current-only`. Automatic memory context excludes superseded items.
 
 ## Agent memory (profiles)
 

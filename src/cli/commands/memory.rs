@@ -86,13 +86,14 @@ pub async fn run_recall(
     repo: RepoArgs,
     query: String,
     top_k: usize,
+    current_only: bool,
     embedding_base_url: Option<String>,
     ollama_base_url: String,
     embedding_model: String,
     embedding_timeout_ms: u64,
 ) -> Result<()> {
     if !crate::cli::cli_local_mode() {
-        return run_recall_via_http(repo, query, top_k).await;
+        return run_recall_via_http(repo, query, top_k, current_only).await;
     }
     let config = config::AppConfig::load_default()?;
     let repo_root = repo.repo_root();
@@ -117,19 +118,10 @@ pub async fn run_recall(
     let embedding = embedder.embed_query(&query).await?;
     let store = memory::MemoryStore::new(index_config.state_dir());
     let top_k = top_k.max(1).min(50);
-    let results = tokio::task::spawn_blocking(move || store.recall(&embedding, top_k)).await??;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&serde_json::json!({
-            "results": results.into_iter().map(|item| {
-                serde_json::json!({
-                    "content": item.content,
-                    "score": item.score,
-                    "metadata": item.metadata
-                })
-            }).collect::<Vec<_>>()
-        }))?
-    );
+    let page =
+        tokio::task::spawn_blocking(move || store.recall_page(&embedding, top_k, current_only))
+            .await??;
+    println!("{}", serde_json::to_string_pretty(&page)?);
     Ok(())
 }
 
@@ -203,12 +195,20 @@ async fn run_store_via_http(repo: RepoArgs, text: String, metadata: Option<Strin
     Ok(())
 }
 
-async fn run_recall_via_http(repo: RepoArgs, query: String, top_k: usize) -> Result<()> {
+async fn run_recall_via_http(
+    repo: RepoArgs,
+    query: String,
+    top_k: usize,
+    current_only: bool,
+) -> Result<()> {
     let repo_root = repo.repo_root();
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "query": query,
         "top_k": top_k,
     });
+    if current_only {
+        payload["current_only"] = true.into();
+    }
     let client = CliHttpClient::new()?;
     client.ensure_repo(&repo_root).await?;
     let mut req = client
@@ -216,6 +216,16 @@ async fn run_recall_via_http(repo: RepoArgs, query: String, top_k: usize) -> Res
         .json(&payload);
     req = client.with_repo(req, &repo_root)?;
     let resp = req.send().await?;
+    // Older daemons silently ignore unknown JSON fields and return mixed history.
+    if current_only
+        && resp.status().is_success()
+        && !resp
+            .headers()
+            .get(crate::search::MEMORY_CURRENT_ONLY_HEADER)
+            .is_some_and(|v| v == "true")
+    {
+        anyhow::bail!("daemon did not confirm --current-only; upgrade or restart docdexd");
+    }
     emit_json_or_error(resp, "memory recall").await?;
     Ok(())
 }

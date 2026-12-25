@@ -21,6 +21,9 @@ const MEMORY_META_EMBED_DIM: &str = "embedding_dim";
 const MEMORY_META_SCHEMA_VERSION: &str = "schema_version";
 const MEMORY_SCHEMA_VERSION: u32 = 1;
 const MEMORY_COMPACT_CHUNK: usize = 500;
+// At most one extra vector search, even if the whole neighborhood is obsolete.
+const RECALL_REFILL: usize = 128;
+const SQLITE_VEC_MAX_K: usize = 4096;
 static MEMORY_WARNED: AtomicBool = AtomicBool::new(false);
 static SQLITE_VEC_INIT: Once = Once::new();
 
@@ -29,6 +32,12 @@ pub struct MemoryStore {
     path: PathBuf,
     lock: Arc<parking_lot::Mutex<()>>,
     lock_path: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecallPage<T> {
+    pub results: Vec<T>,
+    pub partial: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -130,12 +139,26 @@ impl MemoryStore {
         query_embedding: &[f32],
         top_k: usize,
     ) -> Result<Vec<MemoryCandidate>> {
+        Ok(self
+            .recall_candidate_page(query_embedding, top_k, false)?
+            .results)
+    }
+
+    pub fn recall_candidate_page(
+        &self,
+        query_embedding: &[f32],
+        top_k: usize,
+        current_only: bool,
+    ) -> Result<RecallPage<MemoryCandidate>> {
         let _operation = crate::resources::Operation::enter(&self.path, "memory_recall");
         let _guard = self.lock.lock();
         let _file_lock = self.lock_shared()?;
         let (conn, stored_dim) = self.open_connection(None)?;
         let Some(expected_dim) = stored_dim else {
-            return Ok(Vec::new());
+            return Ok(RecallPage {
+                results: Vec::new(),
+                partial: false,
+            });
         };
         if expected_dim != query_embedding.len() {
             return Err(anyhow::anyhow!(
@@ -153,40 +176,48 @@ impl MemoryStore {
                  ORDER BY v.distance ASC, m.created_at DESC, m.id ASC",
             )
             .context("prepare memory recall")?;
-        let rows = stmt.query_map(params![query_json, top_k as i64], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, f64>(4)?,
-            ))
-        })?;
-        let mut scored: Vec<MemoryCandidate> = Vec::new();
-
-        for row in rows {
-            let (id, content, created_at_ms, metadata_raw, distance) = match row {
-                Ok(row) => row,
-                Err(_) => continue,
-            };
-            let score = distance_to_score(distance);
-            let metadata_value =
-                serde_json::from_str::<Value>(&metadata_raw).unwrap_or_else(|_| json!({}));
-            let metadata = match metadata_value {
-                Value::Object(_) => metadata_value,
-                _ => json!({}),
-            };
-            scored.push(MemoryCandidate {
-                id,
-                created_at_ms,
-                content,
-                score,
-                metadata,
-            });
+        let mut nearest = |limit: usize| -> Result<Vec<MemoryCandidate>> {
+            let rows = stmt.query_map(params![query_json, i64::try_from(limit)?], |row| {
+                let raw: String = row.get(3)?;
+                let metadata = serde_json::from_str::<Value>(&raw)
+                    .ok()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                Ok(MemoryCandidate {
+                    id: row.get(0)?,
+                    content: row.get(1)?,
+                    created_at_ms: row.get(2)?,
+                    metadata,
+                    score: distance_to_score(row.get(4)?),
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
+        let mut scored = nearest(top_k)?;
+        let mut partial = false;
+        if scored.len() == top_k && scored.iter().any(|c| metadata_is_superseded(&c.metadata)) {
+            // Re-query under the same lock. One lookahead row distinguishes a
+            // genuinely exhausted store from a truncated candidate window.
+            let limit = top_k
+                .saturating_add(RECALL_REFILL + 1)
+                .min(SQLITE_VEC_MAX_K);
+            if limit > top_k {
+                scored = nearest(limit)?;
+                if scored.len() == limit {
+                    scored.pop();
+                    partial = scored
+                        .iter()
+                        .filter(|c| !metadata_is_superseded(&c.metadata))
+                        .count()
+                        < top_k;
+                }
+            } else {
+                partial = true;
+            }
         }
-
-        let penalized = apply_supersedes_penalty(&mut scored);
-        if penalized > 0 {
+        if current_only {
+            scored.retain(|c| !metadata_is_superseded(&c.metadata));
+        } else if apply_supersedes_penalty(&mut scored) > 0 {
             scored.sort_by(|a, b| {
                 b.score
                     .total_cmp(&a.score)
@@ -194,20 +225,37 @@ impl MemoryStore {
                     .then_with(|| a.id.cmp(&b.id))
             });
         }
-        scored.truncate(top_k.max(1));
-        Ok(scored)
+        scored.truncate(top_k);
+        Ok(RecallPage {
+            results: scored,
+            partial,
+        })
     }
 
     pub fn recall(&self, query_embedding: &[f32], top_k: usize) -> Result<Vec<MemoryItem>> {
-        Ok(self
-            .recall_candidates(query_embedding, top_k)?
+        Ok(self.recall_page(query_embedding, top_k, false)?.results)
+    }
+
+    pub fn recall_page(
+        &self,
+        query_embedding: &[f32],
+        top_k: usize,
+        current_only: bool,
+    ) -> Result<RecallPage<MemoryItem>> {
+        let page = self.recall_candidate_page(query_embedding, top_k, current_only)?;
+        let results = page
+            .results
             .into_iter()
             .map(|item| MemoryItem {
                 content: item.content,
                 score: item.score,
                 metadata: item.metadata,
             })
-            .collect())
+            .collect();
+        Ok(RecallPage {
+            results,
+            partial: page.partial,
+        })
     }
 
     pub fn delete(&self, memory_id: &str) -> Result<bool> {
@@ -701,6 +749,70 @@ fn decode_embedding(blob: &[u8]) -> Option<Vec<f32>> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn recall_refills_a_window_of_superseded_neighbors() -> Result<()> {
+        let query = [1., 0., 0., 0.];
+        for k in [1, 5] {
+            let dir = TempDir::new()?;
+            let store = MemoryStore::new(dir.path());
+            let mut ids = Vec::new();
+            for i in 0..k {
+                let (id, _) = store.store("old", &query, json!({}), i as i64 + 1)?;
+                ids.push(id.to_string());
+            }
+            store.store(
+                "current",
+                &[1., 0.01, 0., 0.],
+                json!({"supersedes": ids}),
+                10,
+            )?;
+
+            let candidates = store.recall_candidates(&query, k)?;
+            assert_eq!(candidates.len(), k);
+            assert_eq!(candidates[0].content, "current", "k={k}");
+            assert!(candidates[1..]
+                .iter()
+                .all(|c| c.metadata["superseded"] == true));
+
+            let before = std::fs::read(store.path())?;
+            let summary = store.compact_superseded(true)?;
+            assert_eq!((summary.superseded, summary.deleted), (k, 0));
+            assert_eq!(std::fs::read(store.path())?, before);
+            let strict = store.recall_page(&query, k, true)?;
+            assert!(!strict.partial);
+            assert_eq!(strict.results.len(), 1);
+            assert_eq!(strict.results[0].content, "current");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn recall_distinguishes_exhausted_history_from_refill_limit() -> Result<()> {
+        let dir = TempDir::new()?;
+        let store = MemoryStore::new(dir.path());
+        let query = [1., 0., 0., 0.];
+        let empty = store.recall_page(&query, 1, true)?;
+        assert!(empty.results.is_empty() && !empty.partial);
+
+        for i in 0..=RECALL_REFILL {
+            store.store("old", &query, json!({"superseded_at_ms": 1}), i as i64)?;
+        }
+        let history = store.recall_page(&query, 1, false)?;
+        assert!(!history.partial);
+        assert_eq!(history.results[0].metadata["superseded"], true);
+        let exhausted = store.recall_page(&query, 1, true)?;
+        assert!(exhausted.results.is_empty() && !exhausted.partial);
+
+        store.store("beyond cap", &[1., 0.1, 0., 0.], json!({}), 200)?;
+        let capped = store.recall_page(&query, 1, true)?;
+        assert!(capped.results.is_empty() && capped.partial);
+        assert!(store.recall_page(&query, 1, false)?.partial);
+        let wider = store.recall_page(&query, 2, true)?;
+        assert!(!wider.partial);
+        assert_eq!(wider.results[0].content, "beyond cap");
+        Ok(())
+    }
 
     #[test]
     fn open_connection_enables_wal_and_busy_timeout() -> Result<()> {

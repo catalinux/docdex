@@ -1084,10 +1084,21 @@ paths:
                 top_k:
                   type: integer
                   minimum: 1
+                  maximum: 50
                   default: 5
+                current_only:
+                  type: boolean
+                  default: false
+                  description: Exclude superseded facts instead of returning them with reduced scores.
       responses:
         "200":
           description: Recalled memories
+          headers:
+            x-docdex-memory-current-only:
+              description: Present and true when the server applied current_only. Strict clients must check this before consuming results.
+              schema:
+                type: string
+                enum: ["true"]
           content:
             application/json:
               schema: &a17
@@ -1096,6 +1107,9 @@ paths:
                 required:
                   - results
                 properties:
+                  partial:
+                    type: boolean
+                    description: More candidates may be needed after bounded refill or repository filtering.
                   results:
                     type: array
                     items: &a16
@@ -1285,7 +1299,7 @@ components:
       properties:
         name:
           type: string
-          description: Stable identifier for a payload family (example: `docdex.impact_graph`).
+          description: "Stable identifier for a payload family (example: `docdex.impact_graph`)."
         version:
           type: integer
           minimum: 1

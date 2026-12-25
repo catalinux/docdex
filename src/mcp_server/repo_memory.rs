@@ -105,32 +105,32 @@ impl McpServer {
         let embedding = self.embed_memory_text(&memory, query, true).await?;
 
         let store = memory.store.clone();
-        let items = tokio::task::spawn_blocking(move || store.recall(&embedding.embedding, top_k))
-            .await??;
+        let page = tokio::task::spawn_blocking(move || {
+            store.recall_page(&embedding.embedding, top_k, args.current_only)
+        })
+        .await??;
         queue_dag_log(
             &repo_state_root,
             &session_id,
             "Observation",
             json!({
                 "tool": "memory_recall",
-                "results": items.len(),
+                "results": page.results.len(),
+                "partial": page.partial,
                 "latency_ms": started.elapsed().as_millis(),
             }),
         );
         debug!(
             repo = %self.repo_root.display(),
             top_k,
-            results = items.len(),
+            results = page.results.len(),
             latency_ms = started.elapsed().as_millis(),
             "docdex mcp: memory_recall"
         );
         Ok(json!({
             "top_k": top_k,
-            "results": items.into_iter().map(|item| json!({
-                "content": item.content,
-                "score": item.score,
-                "metadata": item.metadata
-            })).collect::<Vec<_>>()
+            "partial": page.partial,
+            "results": page.results
         }))
     }
 

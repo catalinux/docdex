@@ -17,7 +17,7 @@ pub struct MemoryCandidate {
     pub metadata: Value,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct MemoryItem {
     pub content: String,
     pub score: f32,
@@ -46,6 +46,7 @@ pub struct MemoryContextDropped {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryContextPruneTrace {
+    pub partial: bool,
     pub budget_tokens: usize,
     pub max_items: usize,
     pub candidates: usize,
@@ -292,6 +293,7 @@ pub fn prune_and_truncate_memory_context(
     }
 
     let trace = MemoryContextPruneTrace {
+        partial: false,
         budget_tokens,
         max_items,
         candidates: candidates.len(),

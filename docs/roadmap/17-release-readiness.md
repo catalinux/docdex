@@ -2,14 +2,14 @@
 
 **25 decembrie 2026 · NO-GO recomandat pentru 1.0 · baza `4d00743`**
 
-T47 se reproduce, beneficiul contextului implicit nu este stabilit, iar migrarea reversibila si matricea de instalare nu au probe complete. Aceste constatari sunt suficiente pentru amanarea unui candidat. Acesta este un punct de control tehnic. T46 ramane decizia formala dupa evaluarea candidatului.
+[T47](06-evidence-memory.md) a trecut testele locale in Sprint 1. Beneficiul contextului implicit ramane de demonstrat, iar migrarea reversibila si matricea de instalare nu au probe complete. Aceste constatari sunt suficiente pentru amanarea unui candidat. Acesta este un punct de control tehnic. T46 ramane decizia formala dupa evaluarea candidatului.
 
 ## Matrice de verificare
 
-| Control | Stare la Sprint 0 | Proba ceruta pentru inchidere | Responsabil propus |
+| Control | Stare la Sprint 1 | Proba ceruta pentru inchidere | Responsabil propus |
 |---|---|---|---|
 | Build si teste de baza | Partial · build Windows dev, 102 teste de evaluare trecute si 2 omise | Aceeasi revizie pentru binar, daemon si rezultate. Repeta suitele Rust si evaluarea cu PDF nativ si OCR daca sunt livrate. Ataseaza omisiuni si justificari. | CI |
-| Corectitudine T47, T11 | Blocat · fereastra plina pierde faptul actual, lipsesc rezultatele WSL/Linux | Teste k=1/5, istoric, rezultat partial, simulare fara scrieri, stergere si editare fara watcher pe cele trei medii | Memorie si index |
+| Corectitudine T47, T11 | Partial · T47 verificat local, lipsesc rezultatele T11 pe WSL/Linux | Teste k=1/5, istoric, rezultat partial, simulare fara scrieri, stergere si editare fara watcher pe cele trei medii | Memorie si index |
 | Valoare T16, T34, T35 | Deschis · masuratori de cautare si pilot limitat | Experimente A si C, v1 pe corpus separat si B doar daca intra modelul optional. Aplica pragurile din [03](03-evaluation-framework.md) sau restrange explicit produsul si actualizeaza dependintele. | Evaluare |
 | Migrare T17–T20 si memorie T26–T30 | Deschis · mecanisme locale, fara restaurare integrata demonstrata | Urmeaza [12](12-migration-strategy.md) pe o copie 0.2.103 cu doua worktree-uri. Compara datele, permisiunile si proiectiile dupa intrerupere, upgrade si downgrade. | Stocare |
 | Continuitate T36–T39 | Partial · graf de sesiune accesibil | Doua sesiuni si doi clienti refac aceeasi stare fara aprobari transferate. Verifica expirare, revocare si delta fata de manifestul intreg. | MCP |

@@ -316,6 +316,8 @@ pub(super) struct MemoryStoreArgs {
 pub(super) struct MemoryRecallArgs {
     pub(super) query: String,
     #[serde(default)]
+    pub(super) current_only: bool,
+    #[serde(default)]
     pub(super) top_k: Option<usize>,
     #[serde(default)]
     pub(super) project_root: Option<PathBuf>,
