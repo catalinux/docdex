@@ -40,6 +40,7 @@ pub struct RetrievalCapabilities {
 #[derive(Debug, Clone, Serialize)]
 pub struct McpCapabilities {
     pub session_graph_v1: bool,
+    pub docdex_task_context: bool,
     pub docdex_capabilities: bool,
     pub docdex_rerank: bool,
     pub docdex_batch_search: bool,
@@ -91,6 +92,7 @@ pub fn current_capabilities_with_config(
         },
         mcp: McpCapabilities {
             session_graph_v1: true,
+            docdex_task_context: !repo_encryption_config.is_enabled(),
             docdex_capabilities: true,
             docdex_rerank: true,
             docdex_batch_search: true,

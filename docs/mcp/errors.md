@@ -64,6 +64,14 @@ CLI exits non-zero and prints the HTTP-style envelope to stderr when errors are 
 - `invalid_range` - invalid line range/window.
 - `max_content_exceeded` - response would exceed max payload.
 
+### Task-context pilot errors
+
+- `snapshot_changed` - the index generation became partial or a selected source
+  no longer matched it while assembling the response. No context is returned;
+  retry after the index is stable.
+- `unsupported_counter` - strict task-context mode lacks a supported counter.
+- `budget_too_small` - the mandatory task-context envelope cannot fit the budget.
+
 ### Dependencies and feature gates
 
 - `missing_dependency` - feature disabled or unavailable (web, symbols, etc).

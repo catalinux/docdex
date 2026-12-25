@@ -137,6 +137,19 @@ const DEFAULT_DIFF_MAX_DEPTH: usize = 1;
 
 /// Execute the waterfall (Tier 1 → Tier 2 → Tier 3) for a single query.
 pub async fn run_waterfall(request: WaterfallRequest<'_>) -> Result<WaterfallResult> {
+    run_waterfall_inner(request, true).await
+}
+
+pub(crate) async fn run_waterfall_without_symbol_context(
+    request: WaterfallRequest<'_>,
+) -> Result<WaterfallResult> {
+    run_waterfall_inner(request, false).await
+}
+
+async fn run_waterfall_inner(
+    request: WaterfallRequest<'_>,
+    include_symbol_context: bool,
+) -> Result<WaterfallResult> {
     let intent = detect_query_intent(request.query);
     let mut search_response = if request.skip_local_search {
         SearchResponse {
@@ -222,7 +235,8 @@ pub async fn run_waterfall(request: WaterfallRequest<'_>) -> Result<WaterfallRes
         (top_score, top_score_normalized, local_match_ratio)
     };
 
-    if !request.skip_local_search {
+    if include_symbol_context && !request.skip_local_search {
+        let _symbol_context = crate::search::timing::phase("symbol_context");
         search_response.symbols_context =
             collect_symbol_context(request.indexer.as_ref(), &search_response.hits);
     }

@@ -461,7 +461,8 @@ mod latency_perf_tests {
 #[cfg(test)]
 mod search_result_correctness_tests {
     use super::{
-        bounded_repo_candidate_limit, merge_hits, search_with_optional_libs, RankingSurface,
+        apply_symbol_matches, bounded_repo_candidate_limit, merge_hits, search_with_optional_libs,
+        timing, RankingMode, RankingSurface,
     };
     use crate::index::{DocType, DocumentKind, Hit, IndexConfig, Indexer, SearchSnippetOrigin};
     use std::fs;
@@ -487,6 +488,48 @@ mod search_result_correctness_tests {
             provenance: None,
             retrieval_explanation: None,
         }
+    }
+
+    #[tokio::test]
+    async fn symbol_only_hits_below_a_full_page_skip_materialization() -> anyhow::Result<()> {
+        let repo = TempDir::new()?;
+        let state = TempDir::new()?;
+        let source = repo.path().join("alpha.py");
+        fs::write(&source, "def needle():\n    return 1\n")?;
+        let indexer = Indexer::with_config(
+            repo.path().to_path_buf(),
+            IndexConfig::with_overrides(
+                repo.path(),
+                Some(state.path().to_path_buf()),
+                Vec::new(),
+                Vec::new(),
+                true,
+            )?,
+        )?;
+        indexer.reindex_all().await?;
+        let rank = |hits: &mut Vec<Hit>| {
+            apply_symbol_matches(&indexer, hits, "needle", 1, RankingMode::IncludeNewHits)
+        };
+
+        let mut full = vec![make_hit("zeta.py", 10.0)];
+        let (ranked, phases) = timing::collect(async { rank(&mut full) }).await;
+        ranked?;
+        assert_eq!(full[0].rel_path, "zeta.py");
+        assert!(!phases.contains_key("symbol_hit_materialize"));
+
+        let mut short = Vec::new();
+        rank(&mut short)?;
+        assert_eq!(short[0].rel_path, "alpha.py");
+
+        let mut tied = vec![make_hit("zeta.py", short[0].score)];
+        rank(&mut tied)?;
+        assert_eq!(tied[0].rel_path, "alpha.py");
+
+        fs::write(&source, "def changed():\n    return 2\n")?;
+        let mut stale = Vec::new();
+        rank(&mut stale)?;
+        assert!(stale.is_empty());
+        Ok(())
     }
 
     #[test]

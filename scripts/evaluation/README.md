@@ -6,9 +6,88 @@ Run from the checkout root with Git, Python 3.10+ and an existing Docdex binary 
 python -B -m unittest discover -s scripts/evaluation -v
 python -B scripts/evaluation/run.py target/release/docdexd --out target/evaluation/pilot
 python -B scripts/evaluation/run.py target/release/docdexd --out target/evaluation/natural --query-mode natural
+python -B scripts/evaluation/run.py target/release/docdexd --out target/evaluation/context-aware --context-aware
 python -B scripts/evaluation/report.py target/evaluation/pilot/runs.jsonl target/evaluation/pilot/replay.md
 python -B scripts/evaluation/run.py target/release/docdexd --out target/evaluation/check --repeats 1 --check-baseline scripts/evaluation/baselines/hint.json
 ```
+
+## Experimental local-agent pilot
+
+The separate local-model pilot requires an already installed Ollama executable
+and an already installed non-cloud model, explicitly selected by the operator:
+
+```sh
+python -B scripts/evaluation/local_agent_pilot.py target/release/docdexd --model qwen3.5:4b --out target/evaluation/agent-pilot
+python -B scripts/evaluation/report_agent_pilot.py target/evaluation/agent-pilot
+```
+
+The pilot starts a temporary loopback Ollama service with cloud features and
+pruning disabled, warms the model, and runs paired A3/A4 trials against separate
+synthetic checkouts. It exposes bounded search, reads and exact replacements;
+the expected patch and grading hashes are never sent to the model. There is no
+shell, arbitrary process execution or access to the user's repositories. The
+service configuration is not an operating-system network sandbox. Output is
+restricted to a new directory under `target/evaluation`, and contains redacted
+per-run metrics, tool counts, hashes and configuration rather than transcripts.
+Tool traces record action type, status, origin and, for fixture paths, a SHA-256
+identifier. Fixture path hashes are reversible by dictionary lookup and are not
+an anonymization mechanism; this pilot must use synthetic fixtures only.
+Pass `--prefetch-context` to supply A4 with an initial untrusted `task_context`
+packet using the same hint. The prefetch is counted as a tool and MCP call and
+its model input is included in provider-reported token counts. This policy is
+recorded in the manifest and should be compared separately from agent-chosen use.
+
+`--route-context` compares the normal A3 search flow with an A4 first lookup
+chosen by the driver. A single valid `path:line` in the task opens a bounded
+source window. A unique basename also works. Ambiguous, absent, or unusable
+locations go through `docdex_task_context`. If that call fails with time left,
+the agent can still use its usual tools. Both arms are asked to name the symbol
+when they propose an edit. The report scores the first agent-requested file
+(open or edit) and the first edit's declared symbol, path, and span against
+private fixture labels. Driver lookups do not count as agent choices. The
+no-answer case is scored separately through the final result.
+
+```sh
+python -B scripts/evaluation/local_agent_pilot.py target/debug/docdexd --model qwen3.5:4b --route-context --generated-ranking on --out target/evaluation/agent-routing
+python -B scripts/evaluation/report_agent_pilot.py target/evaluation/agent-routing
+```
+
+### Adaptive context routing for read-only navigation
+
+`route_initial_navigation` in `agent_driver.py` starts with repo-scoped compact
+search. The adaptive arm requests `docdex_task_context` only when the second
+distinct file scores at least 95% of the first file's positive score. This is a
+relative threshold on one search response. Duplicate hits, a single candidate,
+and missing scores do not trigger it. The model receives one initial packet.
+If the context call succeeds with source evidence within 4,000 UTF-8 bytes, its
+packet replaces the search results. Otherwise the agent receives compact search
+results. The agent can refine its search or open a file afterward.
+
+In the real-repository navigation comparison, both arms receive an initial
+search for the task text alone and have the same model prompt and read-only
+tools. The search-only arm receives that compact result in all cases. The
+adaptive arm may substitute context using the rule above. Driver lookups do
+not count as the model's first file choice. The evaluator grades the first
+explicit file action and the first submitted file and definition separately.
+
+For a candidate-definition comparison, the compact projection accepts the
+search query and a scoped `symbols_for` lookup on the indexed snapshot. It
+assigns informative query terms on visible lines of verified code to the
+innermost indexed definition covering each line. It includes
+`definition: {name, line}` when exactly one definition has at least two
+matching terms. A single-term query can support a matching normalized symbol
+name. A unique signature in a symbol-result summary can also supply its line.
+Terms in a definition's visible body count even when its declaration is above
+the excerpt. The original hit order, excerpts, and 4,000-byte hit-list cap still
+apply. The paired benchmark counts extra symbol lookups separately from the
+tokens the model evaluates.
+
+Provider-reported `prompt_eval_count` and `eval_count` are summed after each
+model response; cached input is unknown. The budget is checked after each model
+call and may be exceeded by that call. The model is warm for all measured runs;
+fixtures are synthetic, regression tests are not run, and A0–A2, independent
+corpus, cold-model measurements and T16 ablations are not covered. Results are
+diagnostic and cannot by themselves satisfy the T16 release decision.
 
 On Windows use target/release/docdexd.exe or the path to the exact CI binary. Pick a fresh output directory for each run. The runner opens runs.jsonl exclusively. Defaults are three repetitions, seed 42, budget 2000 estimated input tokens and ten seconds per request. A one-repeat smoke run is part of the Linux and Windows fork workflow. The semantic test runner for Rust or Node does not drive this Python harness.
 
@@ -30,6 +109,20 @@ The simulator sees a prompt and a literal edit instruction. In the default hint 
 
 The simulator reads ranked files until it finds the first matching literal. It applies a virtual one-file patch and compares the entire resulting synthetic tree with the private expected digest. The negative case requires no returned files. A0 can therefore succeed by abstaining. No program in the synthetic checkout is executed. This is a retrieval diagnostic, not an estimate of autonomous coding success.
 
+With `--context-aware`, A3 requests compact search results, and A3 and A4 count the complete returned MCP payload in the
+estimated input. A4 first attempts the edit from a matching source excerpt and
+its line range; the simulator checks that excerpt against the initial fixture,
+then applies the virtual edit within that range. If no excerpt supplies the
+edit, it reads the ranked file and charges that read. If A4 exhausts its paths
+without finding the literal, it makes one compact A3 search, charges that entire
+response, and reads only new paths within the shared rank and time limits. An
+empty no-answer result also triggers that search; an already attempted edit is
+never retried based on the private oracle. For this mode the A4
+request uses a byte budget of four times the simulator's estimated-token budget,
+capped at the tool's 16384-byte maximum. This remains a deterministic simulator,
+not an agent experiment. Its retrieval-policy fingerprint differs from the legacy
+path-only pilot, so legacy quality baselines are rejected rather than compared.
+
 | Arm | Pilot policy |
 |---|---|
 | A0 | No search, no supplied file path |
@@ -38,7 +131,7 @@ The simulator reads ranked files until it finds the first matching literal. It a
 | A3 | One real docdex_search MCP call followed by the same file reader |
 | A4 | One docdex_task_context call if advertised, otherwise explicitly unavailable. Uses ordered evidence paths for the same reader. |
 
-Only the chosen retrieval route is used. There is no fallback search after failure. The runner randomizes arm order per case with a fixed seed. Cases and private grades live outside the indexed tree. The base is a synthetic file map, not a Git history. Rename and resume cases materialize the resulting snapshot. They do not measure watcher behavior or session memory. The initial tree hash and the digest of the base/final hash pair identify the starting delta.
+In legacy mode only the chosen retrieval route is used. Context-aware A4 has the bounded search fallback described above; a wrong edit is still a failure. The runner randomizes arm order per case with a fixed seed. Cases and private grades live outside the indexed tree. The base is a synthetic file map, not a Git history. Rename and resume cases materialize the resulting snapshot. They do not measure watcher behavior or session memory. The initial tree hash and the digest of the base/final hash pair identify the starting delta.
 
 A fresh temporary tree and state are used per arm, case and repetition. A separate probe checks capabilities. The single-repo daemon is started on loopback with web, memory, delegation and MCP IPC disabled. Only synthetic data is indexed. Environment isolation is not a network sandbox. The first request follows indexing, health and MCP initialization. Warm replays the same read-only request immediately. Cold does not flush the OS disk cache. Setup failures stop the run, leaving an incomplete log. Request errors remain in the denominator and make the runner exit nonzero after reporting. Wrong virtual patches remain measurable outcomes.
 
@@ -50,11 +143,11 @@ The manifest declares case IDs, fixture hashes and grading status, arm availabil
 
 The evaluation_protocol_hash binds case descriptors (including initial tree and oracle hashes), arm and cache lists, simulator, query mode, scoring and retrieval rules, and rank limit. Update SCORING or RETRIEVAL in report.py when those semantics change. The archived pre-fingerprint logs use the replay rules to derive the hash. An existing fingerprint must match. Baseline references include the measured build and binary SHA-256 separately so different builds can be compared under the same protocol.
 
-Each row identifies case, category, arm, run, cache, manifest, initial_tree, patch_hash and oracle_hash. The manifest separates checkout HEAD, harness digest, binary SHA-256 and served build identity. It includes CPU, OS, Python, seed, policy, budget and corpus checksum. No query text, absolute local paths, snippets, tokens for authentication or solution text are exported.
+Each row identifies case, category, arm, run, cache, manifest, initial_tree, patch_hash and oracle_hash. The manifest separates checkout HEAD, dirty status and a digest of tracked and unignored checkout files, harness digest, binary SHA-256 and served build identity. The checkout digest records state at evaluation time and does not by itself prove which sources produced the binary. It includes CPU, OS, Python, seed, policy, budget and corpus checksum. No query text, absolute local paths, snippets, tokens for authentication or solution text are exported.
 
 - Unavailable arms have success null and an explicit reason. They are excluded from paired deltas. Measured failures have success false. A budget violation is a failed case.
 - ranks stores relevance grades in the returned order after path deduplication. Target files score 3, secondary files 1, all others 0. MRR uses the first positive grade. Recall and nDCG use at most ten files. Ungraded questions have null ranking metrics. Each aggregate shows the mean among graded responses with scores and the mean across all graded requests with missing scores counted as zero. A completed search with zero hits has a score of zero. Wrong edits do not erase valid retrieval scores.
-- calls counts logical searches and file reads. mcp_calls excludes setup. input_estimate and output_estimate use rounded-up UTF-8 bytes / 4 on simulator-visible JSON. This excludes MCP wire metadata. input_tokens, cached_tokens, output_tokens and cost are null because no inference provider ran.
+- calls counts logical searches and file reads. mcp_calls excludes setup. input_estimate and output_estimate use rounded-up UTF-8 bytes / 4 on simulator-visible JSON. In context-aware mode this includes the full decoded tool payload, but excludes the JSON-RPC envelope. input_tokens, cached_tokens, output_tokens and cost are null because no inference provider ran.
 - wall_ms includes retrieval, local reads and virtual edit validation. runner_cpu_ms excludes daemon CPU. rss_bytes samples the daemon working set after a request on Windows or Linux, not peak memory. state_bytes samples the isolated state directory. index_ms and state_bytes describe the same setup for both cache rows.
 - Differences are right arm minus left arm. Average paired repetitions per case first, then resample the 12 cases 2,000 times with replacement. These descriptive intervals do not account for variation between projects. Do not apply a rollout threshold to this one-corpus simulator.
 

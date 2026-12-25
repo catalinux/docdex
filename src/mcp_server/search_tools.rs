@@ -39,6 +39,24 @@ impl McpServer {
         request_id: String,
         args: SearchArgs,
     ) -> Result<serde_json::Value> {
+        // Keep the large search future out of both branches of the handler's state.
+        let request = Box::pin(self.handle_search_inner(request_id, args));
+        if !search::timing::enabled() {
+            return request.await;
+        }
+        let (payload, timings) = search::timing::collect(request).await;
+        let mut payload = payload?;
+        payload["meta"]["timings_us"] = json!(timings);
+        Ok(payload)
+    }
+
+    async fn handle_search_inner(
+        &self,
+        request_id: String,
+        args: SearchArgs,
+    ) -> Result<serde_json::Value> {
+        let _handler = search::timing::phase("handler");
+        let bind_and_ready = search::timing::phase("bind_and_index_ready");
         let SearchArgs {
             compact,
             check_worktree,
@@ -79,6 +97,8 @@ impl McpServer {
             );
         }
         self.ensure_index_ready().await?;
+        drop(bind_and_ready);
+        let request_setup = search::timing::phase("request_setup");
         let query_owned = query;
         let query = query_owned.trim();
         let limit = limit.unwrap_or(self.max_results).clamp(1, self.max_results);
@@ -110,22 +130,27 @@ impl McpServer {
                 "diff": diff.as_ref().map(|opts| json!(opts)),
             }),
         );
+        let web_gate = {
+            let _gate = search::timing::phase("web_gate_setup");
+            WebGateConfig::from_env()
+        };
         let plan = WaterfallPlan::new(
-            WebGateConfig::from_env(),
+            web_gate,
             Tier2Config::enabled(),
             memory_budget_from_max_answer_tokens(self.max_answer_tokens),
             ProfileBudget::default(),
         );
-        let repo_id =
-            crate::repo_manager::repo_fingerprint_sha256(&self.repo_root).unwrap_or_else(|_| {
-                crate::repo_manager::fingerprint::legacy_repo_id_for_root(&self.repo_root)
-            });
         let memory_state = self.memory.as_ref().map(|state| search::MemoryState {
             store: state.store.clone(),
             embedder: state.embedder.clone(),
-            repo_id: repo_id.clone(),
+            repo_id: crate::repo_manager::repo_fingerprint_sha256(&self.repo_root).unwrap_or_else(
+                |_| crate::repo_manager::fingerprint::legacy_repo_id_for_root(&self.repo_root),
+            ),
         });
-        let waterfall = run_waterfall(WaterfallRequest {
+        drop(request_setup);
+        let waterfall_phase = search::timing::phase("waterfall");
+        // MCP returns hit evidence without the separate chat symbol appendix.
+        let waterfall = run_waterfall_without_symbol_context(WaterfallRequest {
             request_id: request_id_ref,
             dag_session_id: Some(dag_session_id),
             global_state_dir: self.global_state_dir.clone(),
@@ -151,6 +176,8 @@ impl McpServer {
             async_web,
         })
         .await?;
+        drop(waterfall_phase);
+        let _response = search::timing::phase("response");
         queue_dag_log(
             &repo_state_root,
             dag_session_id,
@@ -171,8 +198,6 @@ impl McpServer {
         response.impact_context = waterfall.impact_context;
         response.memory_context = waterfall.memory_context;
         let hits_value = serde_json::to_value(&response.hits)?;
-        let top_score = response.top_score;
-        let top_score_camel = response.top_score_camel;
         let web_discovery = response.web_discovery.clone();
         let memory_context = response.memory_context.clone();
         let mut meta = response.meta.unwrap_or_else(|| search::SearchMeta {
@@ -190,12 +215,8 @@ impl McpServer {
             meta.repo_id = crate::repo_manager::repo_fingerprint_sha256(&self.repo_root).ok();
         }
         let mut payload = json!({
-            "hits": hits_value.clone(),
-            "results": hits_value,
-            "top_score": top_score,
-            "topScore": top_score_camel,
-            "repo_root": self.repo_root.display().to_string(),
-            "state_dir": self.indexer.config().state_dir().display().to_string(),
+            "hits": hits_value,
+            "top_score": response.top_score,
             "limit": limit,
             "project_root": project_root_path,
             "meta": meta
@@ -206,12 +227,11 @@ impl McpServer {
         if let Some(context) = memory_context {
             payload["memoryContext"] = json!(context);
         }
-        if compact {
-            if let Some(fields) = payload.as_object_mut() {
-                for key in ["results", "topScore", "repo_root", "state_dir"] {
-                    fields.remove(key);
-                }
-            }
+        if !compact {
+            payload["results"] = payload["hits"].clone();
+            payload["topScore"] = json!(response.top_score_camel);
+            payload["repo_root"] = json!(self.repo_root.display().to_string());
+            payload["state_dir"] = json!(self.indexer.config().state_dir().display().to_string());
         }
         Ok(payload)
     }

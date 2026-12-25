@@ -15,12 +15,13 @@ from corpus import CASES, case_spec, digest
 RANK_LIMIT = 10
 SCORING = "literal-tree-or-abstain-v1;rr-first-positive;recall;dcg-exp2;missing-zero"
 RETRIEVAL = "same-query-v1;literal-or-mcp;ordered-unique-paths;first-literal-edit"
+RETRIEVAL_CONTEXT = "same-query-v4;compact-search;full-mcp-payload;context-first-literal-edit;fallback-file-read-and-search"
 
 
 def protocol_hash(meta):
     return digest(dict(cases=meta["cases"], arms=meta["arms"], caches=meta["caches"],
                        simulator=meta["model"], query_mode=meta["query_mode"],
-                       scoring=SCORING, retrieval=RETRIEVAL, rank_limit=RANK_LIMIT))
+                       scoring=SCORING, retrieval=meta.get("retrieval_policy", RETRIEVAL), rank_limit=RANK_LIMIT))
 
 
 def ranking(paths, grades):

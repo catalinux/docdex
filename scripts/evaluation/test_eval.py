@@ -1,7 +1,9 @@
 import json
 import os
+import subprocess
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import time
 import unittest
@@ -9,8 +11,8 @@ from unittest.mock import Mock, patch
 
 from corpus import CASES, case_spec, digest, oracle, restore, snapshot
 from daemon import Client, serve
-from report import check_baseline, paired, quality, rank_summary, ranking, validate, write_report
-from run import ARMS, DeadlineWorker, measure, retrieve, unavailable, worker_loop
+from report import RETRIEVAL_CONTEXT, check_baseline, paired, quality, rank_summary, ranking, validate, write_report
+from run import ARMS, DeadlineWorker, estimate, initial_result, manifest, measure, retrieve, unavailable, worker_loop
 
 
 def blocked_scan(pipe):
@@ -118,6 +120,113 @@ class EvaluationTests(unittest.TestCase):
         self.assertIsNone(first["cost"])
         self.assertIn("12", (self.repo / "ui/Cart.vue").read_text(encoding="utf-8"))
         self.assertEqual(measure(CASES[0], "A1", self.repo, None, 1, 5)["failure"], "budget")
+
+    def test_context_aware_simulator_counts_payload_and_uses_verified_snippet(self):
+        packet = {"evidence": [{"path": "ui/Cart.vue", "lines": [3, 3], "text": "const cartLimit = 12"}],
+                  "metadata": "x" * 100}
+        client = Mock(tools={"docdex_task_context"})
+        client.tool.return_value = packet
+        result = measure(CASES[0], "A4", self.repo, client, 2000, 5, context_aware=True)
+        self.assertTrue(result["success"])
+        self.assertEqual(result["calls"], 1)
+        self.assertEqual(result["input_estimate"], initial_result(CASES[0], "hint")["input_estimate"] + estimate(packet))
+        self.assertEqual(client.tool.call_args.args[1]["token_budget"], 8000)
+        packet["metadata"] = "x" * 10000
+        result = measure(CASES[0], "A4", self.repo, client, 100, 5, context_aware=True)
+        self.assertEqual(result["failure"], "budget")
+        self.assertEqual(result["calls"], 1)
+
+    def test_context_aware_rejects_mismatched_snippet(self):
+        packet = {"evidence": [{"path": "ui/Cart.vue", "lines": [3, 3], "text": "fake cartLimit = 12"}]}
+        client = Mock(tools={"docdex_task_context"})
+        client.tool.return_value = packet
+        result = measure(CASES[0], "A4", self.repo, client, 2000, 5, context_aware=True)
+        self.assertEqual(result["failure"], "ValueError")
+
+    def test_context_aware_falls_back_to_search_when_no_literal_is_found(self):
+        packet = {"evidence": [{"path": "ui/labels.ts", "lines": [1, 1],
+                                "text": 'export const greeting = "Bună ziua";'}]}
+        search = {"hits": [{"path": "ui/labels.ts"}, {"path": "ui/Cart.vue"}]}
+        client = Mock(tools={"docdex_task_context", "docdex_search"})
+        client.tool.side_effect = [packet, search]
+        result = measure(CASES[0], "A4", self.repo, client, 2000, 5, context_aware=True)
+        self.assertTrue(result["success"])
+        self.assertEqual((result["calls"], result["mcp_calls"]), (4, 2))
+        self.assertEqual([call.args[0] for call in client.tool.call_args_list],
+                         ["docdex_task_context", "docdex_search"])
+        expected = (initial_result(CASES[0], "hint")["input_estimate"] + estimate(packet)
+                    + estimate((self.repo / "ui/labels.ts").read_text(encoding="utf-8"))
+                    + estimate(search) + estimate((self.repo / "ui/Cart.vue").read_text(encoding="utf-8")))
+        self.assertEqual(result["input_estimate"], expected)
+        self.assertEqual(result["ranks"], [0, 3])
+
+    def test_context_aware_does_not_consult_oracle_before_searching_again(self):
+        case = next(case for case in CASES if case[0] == "job")
+        text = (self.repo / "artifacts/report.json").read_text(encoding="utf-8").strip()
+        client = Mock(tools={"docdex_task_context", "docdex_search"})
+        client.tool.return_value = {"evidence": [{"path": "artifacts/report.json",
+                                                  "lines": [1, 1], "text": text}]}
+        result = measure(case, "A4", self.repo, client, 2000, 5, context_aware=True)
+        self.assertEqual((result["patch"], result["failure"]), ("wrong", "oracle"))
+        self.assertEqual(client.tool.call_count, 1)
+
+    def test_context_aware_empty_no_answer_checks_search(self):
+        case = next(case for case in CASES if case[0] == "absent")
+        client = Mock(tools={"docdex_task_context", "docdex_search"})
+        client.tool.side_effect = [{"evidence": []}, {"hits": []}]
+        result = measure(case, "A4", self.repo, client, 2000, 5, context_aware=True)
+        self.assertTrue(result["success"])
+        self.assertEqual((result["calls"], result["mcp_calls"]), (2, 2))
+
+    def test_context_aware_search_requests_compact_payload(self):
+        client = Mock()
+        client.tool.return_value = {"hits": [{"path": "ui/Cart.vue"}]}
+        result = measure(CASES[0], "A3", self.repo, client, 2000, 5, context_aware=True)
+        self.assertTrue(result["success"])
+        self.assertTrue(client.tool.call_args.args[1]["compact"])
+
+    def test_context_aware_protocol_cannot_reuse_legacy_baseline(self):
+        reference = quality(pilot_rows())
+        rows = pilot_rows()
+        rows[0]["manifest"]["retrieval_policy"] = RETRIEVAL_CONTEXT
+        with self.assertRaisesRegex(ValueError, "incompatible"):
+            check_baseline(quality(rows), reference)
+
+    def test_search_fallback_protocol_cannot_reuse_prior_context_baseline(self):
+        rows = pilot_rows()
+        rows[0]["manifest"]["retrieval_policy"] = (
+            "same-query-v3;compact-search;full-mcp-payload;context-first-literal-edit;fallback-file-read")
+        reference = quality(rows)
+        rows = pilot_rows()
+        rows[0]["manifest"]["retrieval_policy"] = RETRIEVAL_CONTEXT
+        with self.assertRaisesRegex(ValueError, "incompatible"):
+            check_baseline(quality(rows), reference)
+
+    def test_manifest_distinguishes_dirty_tracked_and_untracked_sources(self):
+        git_repo = self.root / "manifest-repo"
+        git_repo.mkdir()
+        git_env = dict(os.environ, GIT_CONFIG_COUNT="0")
+        subprocess.run(["git", "init", "-q", str(git_repo)], check=True, env=git_env)
+        tracked = git_repo / "tracked.txt"
+        tracked.write_text("first", encoding="utf-8")
+        subprocess.run(["git", "-C", str(git_repo), "add", "tracked.txt"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(git_repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "-qm", "fixture"], check=True, env=git_env)
+        binary = self.root / "binary"
+        binary.write_bytes(b"fixture binary")
+        args = SimpleNamespace(query_mode="hint", generated_ranking="off", seed=1,
+                               timeout=10, budget=2000, repeats=1, context_aware=True)
+        with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "0"}), patch("run.ROOT", git_repo):
+            clean = manifest(binary, args)
+            tracked.write_text("second", encoding="utf-8")
+            dirty = manifest(binary, args)
+            (git_repo / "new-source.txt").write_text("new", encoding="utf-8")
+            untracked = manifest(binary, args)
+        self.assertFalse(clean["worktree_dirty"])
+        self.assertTrue(dirty["worktree_dirty"])
+        self.assertNotEqual(clean["worktree_sha256"], dirty["worktree_sha256"])
+        self.assertNotEqual(dirty["worktree_sha256"], untracked["worktree_sha256"])
+        self.assertEqual(clean["source"], untracked["source"])
 
     def test_no_answer_and_untrusted_path(self):
         empty = next(case for case in CASES if case[0] == "absent")

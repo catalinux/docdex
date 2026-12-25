@@ -565,6 +565,14 @@ impl ImpactGraphStore {
         Ok(parsed)
     }
 
+    /// Fetch edges and diagnostics from the same graph revision.
+    pub(crate) fn read_snapshot(
+        &self,
+    ) -> Result<(Vec<ImpactGraphEdge>, HashMap<String, ImpactDiagnostics>)> {
+        let graph = self.read_parsed_graph()?;
+        Ok((graph.edges, graph.diagnostics_map))
+    }
+
     pub fn read_edges(&self) -> Result<Vec<ImpactGraphEdge>> {
         Ok(self.read_parsed_graph()?.edges)
     }
@@ -587,8 +595,8 @@ impl ImpactGraphStore {
     pub(crate) fn read_snapshot_for_update(
         &self,
     ) -> Result<(Vec<ImpactGraphEdge>, HashMap<String, ImpactDiagnostics>)> {
-        match self.read_parsed_graph() {
-            Ok(graph) => Ok((graph.edges, graph.diagnostics_map)),
+        match self.read_snapshot() {
+            Ok(snapshot) => Ok(snapshot),
             Err(err)
                 if err
                     .downcast_ref::<AppError>()

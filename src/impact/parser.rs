@@ -32,6 +32,10 @@ pub(crate) fn extract_import_edges(
 
 type ImpactExtractor = fn(&Path, &Path, &str, &str, SourceLanguage) -> ImpactEdgeBuildResult;
 
+pub(crate) fn impact_parser_supported(rel_path: &str) -> bool {
+    impact_extractor(rel_path).is_some()
+}
+
 fn impact_extractor(rel_path: &str) -> Option<(SourceLanguage, ImpactExtractor)> {
     let language = language_for_path(rel_path)?;
     let extract: ImpactExtractor = match language {
@@ -48,6 +52,7 @@ fn impact_extractor(rel_path: &str) -> Option<(SourceLanguage, ImpactExtractor)>
         SourceLanguage::Go => {
             |root, state, path, text, _| extract_go_import_edges(root, state, path, text)
         }
+        SourceLanguage::C | SourceLanguage::Cpp => extract_c_cpp_include_edges,
         _ => return None,
     };
     Some((language, extract))
@@ -368,6 +373,81 @@ fn extract_rust_import_edges(
     ImpactEdgeBuildResult {
         edges,
         diagnostics: None,
+    }
+}
+
+fn extract_c_cpp_include_edges(
+    repo_root: &Path,
+    _state_dir: &Path,
+    rel_path: &str,
+    content: &str,
+    language: SourceLanguage,
+) -> ImpactEdgeBuildResult {
+    let Some(tree) = parse_tree(language, rel_path, content) else {
+        return ImpactEdgeBuildResult {
+            edges: Vec::new(),
+            diagnostics: None,
+        };
+    };
+    let mut includes = Vec::new();
+    collect_c_cpp_includes(content, tree.root_node(), &mut includes);
+    let mut edges = BTreeSet::new();
+    let mut unresolved = Vec::new();
+    for spec in includes {
+        let target = spec
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .filter(|s| !s.is_empty())
+            .and_then(|s| {
+                let normalized = s.replace('\\', "/");
+                let candidate = Path::new(rel_path)
+                    .parent()
+                    .unwrap_or_else(|| Path::new(""))
+                    .join(normalized);
+                resolve_first_existing(repo_root, vec![candidate])
+            });
+        if let Some(target) = target {
+            if target != rel_path {
+                edges.insert(ImpactGraphEdge {
+                    source: rel_path.to_string(),
+                    target,
+                    kind: Some("include".to_string()),
+                });
+            }
+        } else {
+            unresolved.push(spec);
+        }
+    }
+    let diagnostics = if unresolved.is_empty() {
+        None
+    } else {
+        Some(ImpactDiagnostics {
+            unresolved_imports_total: unresolved.len(),
+            unresolved_imports_sample: unresolved
+                .into_iter()
+                .take(UNRESOLVED_IMPORT_SAMPLE_LIMIT)
+                .collect(),
+        })
+    };
+    ImpactEdgeBuildResult {
+        edges: edges.into_iter().collect(),
+        diagnostics,
+    }
+}
+
+fn collect_c_cpp_includes(content: &str, node: Node, includes: &mut Vec<String>) {
+    if node.kind() == "preproc_include" {
+        if let Some(path) = node
+            .child_by_field_name("path")
+            .and_then(|path| node_text(content, path))
+        {
+            includes.push(path.to_string());
+        }
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_c_cpp_includes(content, child, includes);
     }
 }
 
@@ -3099,7 +3179,7 @@ pub fn build_impact_response(
     };
 
     let coverage = ImpactCoverage {
-        source_outbound_parser_supported: impact_extractor(source).is_some(),
+        source_outbound_parser_supported: impact_parser_supported(source),
         edge_observation: if traversal.edges.is_empty() {
             EdgeObservation::NoneObserved
         } else {
@@ -3856,6 +3936,47 @@ importlib.machinery.SourceFileLoader("loader", "pkg/loader.py")
                 .any(|edge| edge.source == "main.py" && edge.target == "pkg/loader.py"),
             "expected SourceFileLoader to resolve"
         );
+    }
+
+    #[test]
+    fn cpp_includes_resolve_local_headers_and_report_unknowns() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = dir.path();
+        write_fixture(&root.join("src/Socket.h"), "#include \"SocketStream.h\"\n");
+        write_fixture(&root.join("src/SocketStream.h"), "// header\n");
+        let source = "// #include \"ignored.h\"\n#include \"Socket.h\"\n#include <windows.h>\n#include \"missing.h\"\n";
+        let result = extract_import_edges(root, root, "src/main.cpp", source);
+        assert_eq!(result.edges.len(), 1);
+        assert_eq!(result.edges[0].target, "src/Socket.h");
+        assert_eq!(result.edges[0].kind.as_deref(), Some("include"));
+        let diagnostics = result.diagnostics.expect("unresolved includes");
+        assert_eq!(diagnostics.unresolved_imports_total, 2);
+        assert_eq!(
+            diagnostics.unresolved_imports_sample,
+            vec!["<windows.h>", "\"missing.h\""]
+        );
+        let header =
+            extract_import_edges(root, root, "src/Socket.h", "#include \"SocketStream.h\"\n");
+        assert_eq!(header.edges[0].target, "src/SocketStream.h");
+        assert!(impact_parser_supported("src/Socket.h"));
+        let mut edges = result.edges;
+        edges.extend(header.edges);
+        let controls = ImpactQueryControlsRaw {
+            max_edges: Some(20),
+            max_depth: Some(10),
+            edge_types: None,
+        }
+        .validate()
+        .unwrap();
+        let impact = traverse_impact("src/SocketStream.h", &edges, &controls);
+        assert!(impact
+            .edges
+            .iter()
+            .any(|edge| edge.source == "src/Socket.h"));
+        assert!(impact
+            .edges
+            .iter()
+            .any(|edge| edge.source == "src/main.cpp"));
     }
 
     #[test]

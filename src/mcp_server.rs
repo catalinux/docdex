@@ -36,8 +36,8 @@ use crate::metrics::{self, DelegationMetrics, DelegationTelemetrySnapshot};
 use crate::ollama::OllamaEmbedder;
 use crate::orchestrator::web::{run_web_research, WebResearchResponse};
 use crate::orchestrator::{
-    memory_budget_from_max_answer_tokens, run_waterfall, ProfileBudget, WaterfallPlan,
-    WaterfallRequest, WebGateConfig,
+    memory_budget_from_max_answer_tokens, run_waterfall_without_symbol_context, ProfileBudget,
+    WaterfallPlan, WaterfallRequest, WebGateConfig,
 };
 use crate::profiles::{ProfileEmbedder, ProfileManager};
 use crate::ratelimit::RateLimiter;
@@ -77,6 +77,8 @@ mod repo_memory;
 #[path = "mcp_server/search_tools.rs"]
 mod search_tools;
 mod session_graph;
+#[path = "mcp_server/task_context.rs"]
+mod task_context;
 #[cfg(test)]
 #[path = "mcp_server/tests.rs"]
 mod tests;
@@ -299,6 +301,9 @@ fn default_message_for_code(code: &str) -> &'static str {
         "invalid_path" => "invalid path",
         "invalid_range" => "invalid range",
         "max_content_exceeded" => "content too large",
+        "snapshot_changed" => "snapshot changed",
+        "budget_too_small" => "budget too small",
+        "unsupported_counter" => "unsupported counter",
         ERR_EMBEDDING_TIMEOUT => "embedding timeout",
         ERR_EMBEDDING_MODEL_NOT_FOUND => "embedding model not found",
         ERR_EMBEDDING_FAILED => "embedding failed",
@@ -1525,6 +1530,39 @@ impl McpServer {
                     }
                 }
                 let result = match params.name.as_str() {
+                    "docdex_task_context" => {
+                        let args = match serde_json::from_value::<TaskContextArgs>(
+                            params.arguments.clone(),
+                        ) {
+                            Ok(args) => args,
+                            Err(err) => {
+                                return Ok(Some(RpcResponse {
+                                    jsonrpc: JSONRPC_VERSION,
+                                    id: id.clone(),
+                                    result: None,
+                                    error: Some(rpc_error(
+                                        ERR_INVALID_PARAMS,
+                                        default_message_for_code("invalid_params"),
+                                        "invalid_params",
+                                        Some(err.to_string()),
+                                        Some("docdex_task_context"),
+                                        None,
+                                    )),
+                                }))
+                            }
+                        };
+                        match self.handle_task_context(args).await {
+                            Ok(value) => value,
+                            Err(err) => {
+                                return Ok(Some(RpcResponse {
+                                    jsonrpc: JSONRPC_VERSION,
+                                    id: id.clone(),
+                                    result: None,
+                                    error: Some(rpc_tool_error(&err, Some("docdex_task_context"))),
+                                }))
+                            }
+                        }
+                    }
                     "docdex_search" | "docdex.search" => {
                         let args_res: Result<SearchArgs, _> =
                             serde_json::from_value(params.arguments.clone());
@@ -5537,6 +5575,23 @@ impl McpServer {
             session_graph::sync_tool(),
             session_graph::view_tool(false),
             session_graph::view_tool(true),
+            ToolDefinition {
+                name: "docdex_task_context",
+                title: "Task Context",
+                description: "Assemble verified local evidence under a serialized response budget. Unsupported for encrypted repositories.",
+                annotations: Some(annotations_with_priority(0.9)),
+                input_schema: json!({
+                    "type": "object", "properties": {
+                        "task": {"type": "string", "minLength": 1, "maxLength": 4096},
+                        "token_budget": {"type": "integer", "minimum": 1, "maximum": 16384},
+                        "changed_files": {"type": "array", "maxItems": 16, "items": {"type": "string"}, "description": "Repository-relative paths prioritized when their indexed content is current"},
+                        "include_instructions": {"type": "boolean", "default": false, "description": "Include verified applicable AGENTS.md as untrusted repository content"},
+                        "counter": {"type": "string", "enum": ["utf8_bytes", "unicode_scalars", "cl100k_base", "o200k_base"]},
+                        "strict": {"type": "boolean", "default": false},
+                        "project_root": {"type": "string"}, "repo_path": {"type": "string"}
+                    }, "required": ["task", "token_budget"]
+                }),
+            },
             ToolDefinition {
                 name: "docdex_search",
                 title: "Search Repo",

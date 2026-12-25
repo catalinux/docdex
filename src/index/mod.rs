@@ -1861,6 +1861,7 @@ impl Indexer {
         rerank: bool,
         shadow_verified: Option<&std::collections::HashSet<&str>>,
     ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
+        let prepare = crate::search::timing::phase("lexical_prepare");
         let raw = query.trim();
         if raw.is_empty() {
             return Err(SearchError::InvalidQuery {
@@ -1940,7 +1941,11 @@ impl Indexer {
             limit
         };
         let collect = window.saturating_add(usize::from(rerank));
+        drop(prepare);
+        let tantivy = crate::search::timing::phase("tantivy_collect");
         let mut top_docs = searcher.search(&tantivy_query, &TopDocs::with_limit(collect))?;
+        drop(tantivy);
+        let candidates = crate::search::timing::phase("lexical_candidates");
         let truncated = top_docs.len() > window;
         query_meta.omit("window_overflow_observed", usize::from(truncated));
         top_docs.truncate(window);
@@ -2086,6 +2091,8 @@ impl Indexer {
             annotate_hits(&mut results);
         }
         let count = results.len();
+        drop(candidates);
+        let verification = crate::search::timing::phase("verify_content");
         // The discarded shadow pass compares IDs on the same searcher.
         // Reuse the first pass's checks and verify only new winners.
         if let Some(verified) = shadow_verified {
@@ -2106,7 +2113,8 @@ impl Indexer {
             true
         });
         query_meta.omit("stale_content", count - results.len());
-        // Retain only addresses across ranking, not the expanded candidate bodies.
+        drop(verification);
+        let _snippets = crate::search::timing::phase("snippets");
         let mut table_headers = HashMap::new();
         let mut document_lookup = if results.is_empty() {
             None
@@ -2675,6 +2683,16 @@ impl Indexer {
             .saturating_sub(searcher.search(&rows, &tantivy::collector::Count)? as u64))
     }
 
+    pub(crate) fn last_updated_epoch_ms(&self) -> Option<u128> {
+        walkdir::WalkDir::new(self.state_dir())
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.metadata().ok()?.modified().ok())
+            .filter_map(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis())
+            .max()
+    }
+
     pub fn stats(&self) -> Result<IndexStats> {
         let searcher = self.reader.searcher();
         self.stats_in(&searcher)
@@ -2694,22 +2712,7 @@ impl Indexer {
         let symbols_size_bytes = database_bytes(&repo_state_dir.join("symbols.db"));
         let memory_size_bytes = database_bytes(&repo_state_dir.join("memory.db"));
         let repo_state_size_bytes = storage_bytes(&repo_state_dir);
-        let mut last_updated_epoch_ms: Option<u128> = None;
-        for entry in walkdir::WalkDir::new(&state_dir).into_iter().flatten() {
-            if let Ok(meta) = entry.metadata() {
-                if let Ok(modified) = meta.modified() {
-                    if let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH) {
-                        let millis = dur.as_millis();
-                        if last_updated_epoch_ms
-                            .map(|current| millis > current)
-                            .unwrap_or(true)
-                        {
-                            last_updated_epoch_ms = Some(millis);
-                        }
-                    }
-                }
-            }
-        }
+        let last_updated_epoch_ms = self.last_updated_epoch_ms();
         let generated_at_epoch_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -2739,6 +2742,20 @@ impl Indexer {
         query: Option<&str>,
         fallback_lines: usize,
     ) -> Result<Option<(DocSnapshot, Option<SnippetResult>)>> {
+        self.snapshot_with_evidence(doc_id, Some((query, fallback_lines)))
+    }
+
+    pub(crate) fn verified_snapshot(&self, doc_id: &str) -> Result<Option<DocSnapshot>> {
+        Ok(self
+            .snapshot_with_evidence(doc_id, None)?
+            .map(|(snapshot, _)| snapshot))
+    }
+
+    fn snapshot_with_evidence(
+        &self,
+        doc_id: &str,
+        snippet: Option<(Option<&str>, usize)>,
+    ) -> Result<Option<(DocSnapshot, Option<SnippetResult>)>> {
         let (result, generation) = self.observe_generation(|| {
             let searcher = self.reader.searcher();
             let Some(doc) = self.fetch_document_in(&searcher, doc_id)? else {
@@ -2752,6 +2769,9 @@ impl Indexer {
                 return Ok(None);
             };
             snapshot.content_verification = verification;
+            let Some((query, fallback_lines)) = snippet else {
+                return Ok(Some((snapshot, None)));
+            };
             if let Some(row) = table::Row::from_id(doc_id, &snapshot.rel_path) {
                 let body = self.document_body_text(&doc, &snapshot.rel_path)?;
                 let generator = query.and_then(|query| {

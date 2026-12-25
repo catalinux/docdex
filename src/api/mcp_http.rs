@@ -814,14 +814,21 @@ async fn authorize_mcp_encrypted_repo(
         }
     };
     let operation = mcp_operation(payload).map_err(|err| app_error_response(&err))?;
-    match state
+    state
         .auth
         .authorize_repo_access(headers, &repo_id, operation)
         .await
+        .map_err(|err| app_error_response(&err))?;
+    if extract_method(payload) == Some("tools/call")
+        && payload.pointer("/params/name").and_then(Value::as_str) == Some("docdex_task_context")
     {
-        Ok(_) => Ok(()),
-        Err(err) => Err(app_error_response(&err)),
+        state
+            .auth
+            .authorize_repo_access(headers, &repo_id, RepoOperation::Open)
+            .await
+            .map_err(|err| app_error_response(&err))?;
     }
+    Ok(())
 }
 
 fn mcp_operation(payload: &Value) -> Result<RepoOperation, AppError> {
@@ -1243,6 +1250,56 @@ mod tests {
         );
         assert!(mcp_operation(&tool_call("docdex_search_and_delete")).is_err());
         assert!(mcp_operation(&json!({ "method": "unknown/method" })).is_err());
+    }
+
+    #[tokio::test]
+    async fn encrypted_task_context_requires_search_and_open(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = crate::setup::test_support::ENV_LOCK.lock();
+        std::env::set_var("DOCDEX_AUTH_SERVICE_TOKEN", "task-context-test-token");
+        let (mut state, temp) = build_test_state().await?;
+        state.repo_encryption.encryption_mode =
+            crate::repo_encryption::RepoEncryptionMode::ApplicationManagedEncryption;
+        let mut config = crate::auth::AuthConfig::default();
+        config.service_token.enabled = true;
+        config.service_token.encrypted_repo_data_access = true;
+        state.auth = crate::auth::AuthRuntime::new_for_tests(config, temp.path());
+        let root = temp.path().join("repo");
+        let repo_id = crate::repo_manager::repo_fingerprint_sha256(&root)?;
+        let mut binding = crate::auth::RepoAccessBinding {
+            id: "task-context-binding".into(),
+            repo_id,
+            issuer: "docdex_service_token".into(),
+            principal_type: "service".into(),
+            principal_id: "service".into(),
+            credential_id: Some("service_token".into()),
+            required_scopes: vec!["docdex:admin".into()],
+            allowed_operations: vec!["search".into()],
+            status: "active".into(),
+            expires_at_ms: None,
+            metadata_json: json!({}),
+        };
+        state.auth.access_store().upsert_binding(binding.clone())?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer task-context-test-token"),
+        );
+        let payload = json!({"method":"tools/call","params":{"name":"docdex_task_context"}});
+        assert!(
+            authorize_mcp_encrypted_repo(&state, &headers, &payload, Some(&root))
+                .await
+                .is_err()
+        );
+        binding.allowed_operations.push("open".into());
+        state.auth.access_store().upsert_binding(binding)?;
+        assert!(
+            authorize_mcp_encrypted_repo(&state, &headers, &payload, Some(&root))
+                .await
+                .is_ok()
+        );
+        std::env::remove_var("DOCDEX_AUTH_SERVICE_TOKEN");
+        Ok(())
     }
 
     #[tokio::test]

@@ -836,8 +836,9 @@ impl SymbolsStore {
         let mut clauses = Vec::new();
         for idx in 0..tokens.len() {
             let param = idx + 1;
+            // SQLite LIKE already folds ASCII case on this connection.
             clauses.push(format!(
-                "(LOWER(name) LIKE ?{param} ESCAPE '!' OR LOWER(signature) LIKE ?{param} ESCAPE '!')"
+                "(name LIKE ?{param} ESCAPE '!' OR signature LIKE ?{param} ESCAPE '!')"
             ));
         }
         let sql = format!(
@@ -847,7 +848,9 @@ impl SymbolsStore {
             max_rows
         );
         let conn = self.connection()?;
-        let mut stmt = conn.prepare(&sql).context("prepare symbols search")?;
+        let mut stmt = conn
+            .prepare_cached(&sql)
+            .context("prepare symbols search")?;
         let patterns = tokens
             .iter()
             .map(|token| format!("%{}%", escape_like_token(token)));
@@ -1824,6 +1827,32 @@ pub(crate) fn current_parser_versions() -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symbol_search_preserves_case_and_literal_underscore_matching() -> Result<()> {
+        let repo = tempfile::TempDir::new()?;
+        let state = tempfile::TempDir::new()?;
+        let store = SymbolsStore::new(repo.path(), state.path())?;
+        store.connection()?.execute_batch(
+            "INSERT INTO symbols (file_path,name,kind,line_start,start_col,line_end,end_col,signature)
+             VALUES ('name.py','Foo_Bar','function',1,1,1,10,NULL),
+                    ('signature.py','other','function',1,1,1,10,'def other(FOO_BAR)'),
+                    ('wildcard.py','FooXBar','function',1,1,1,10,NULL),
+                    ('excluded.scss','Foo_Bar','scss_class_selector',1,1,1,10,NULL),
+                    ('upper.py','Ünicode','function',1,1,1,10,NULL),
+                    ('lower.py','ünicode','function',1,1,1,10,NULL);",
+        )?;
+        let files = |query| -> Result<Vec<String>> {
+            Ok(store
+                .search_symbols(query, 8, 8)?
+                .into_iter()
+                .map(|matched| matched.file)
+                .collect())
+        };
+        assert_eq!(files("FOO_BAR")?, ["name.py", "signature.py"]);
+        assert_eq!(files("ünicode")?, ["lower.py"]);
+        Ok(())
+    }
 
     #[test]
     fn symbols_reset_keeps_existing_connections_on_the_same_database() -> Result<()> {

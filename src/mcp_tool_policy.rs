@@ -198,6 +198,7 @@ pub(crate) const MCP_TOOL_POLICIES: &[(&str, RepoOperation)] = &[
     ("docdex_session_explain", RepoOperation::Admin),
     ("docdex_stats", RepoOperation::Open),
     ("docdex_symbols", RepoOperation::Open),
+    ("docdex_task_context", RepoOperation::Search),
     ("docdex_vue_class_definition", RepoOperation::Open),
     ("docdex_tree", RepoOperation::Open),
     ("docdex_wakeup", RepoOperation::Admin),

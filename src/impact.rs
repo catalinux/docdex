@@ -28,7 +28,8 @@ use parser::{env_boolish, env_usize};
 
 pub use parser::{build_impact_diagnostics_response, build_impact_response};
 pub(crate) use parser::{
-    extract_import_edges, impact_graph_path, normalize_edge_kind, normalize_hint_rel_path,
+    extract_import_edges, impact_graph_path, impact_parser_supported, normalize_edge_kind,
+    normalize_hint_rel_path,
 };
 pub use store::{ImpactDiagnostics, ImpactGraphStore};
 pub use traversal::{

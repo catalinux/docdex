@@ -52,6 +52,8 @@ use std::time::Instant;
 use tracing::{info, warn};
 use uuid::Uuid;
 
+pub(crate) mod timing;
+
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
@@ -2461,14 +2463,20 @@ pub async fn run_query(
     limit: usize,
     surface: RankingSurface,
 ) -> Result<SearchResponse> {
+    let _local_query = timing::phase("local_query");
     let (mut hits, mut query_meta) =
         search_with_optional_libs(indexer, libs_indexer, query, limit, surface)?;
     if surface == RankingSurface::Search {
+        let _freshness = timing::phase("freshness");
         query_meta.observe_freshness(indexer, false).await;
     }
     crate::index::annotate_hits(&mut hits);
     let top_score = hits.first().map(|hit| hit.score);
     let top_score_normalized = top_score.map(normalize_score);
+    let meta = {
+        let _metadata = timing::phase("metadata");
+        build_search_meta(indexer, Some(query_meta), None)?
+    };
     Ok(SearchResponse {
         hits,
         top_score,
@@ -2481,8 +2489,21 @@ pub async fn run_query(
         profile_context: None,
         memory_context: None,
         symbols_context: None,
-        meta: Some(build_search_meta(indexer, Some(query_meta), None)?),
+        meta: Some(meta),
     })
+}
+
+/// Local-only search with the same bounded refill and structural ranking used
+/// by the public search surface. This never consults library or web indexes.
+pub(crate) fn search_repo_for_context(
+    indexer: &Indexer,
+    query: &str,
+    limit: usize,
+) -> Result<(Vec<Hit>, SearchQueryMeta)> {
+    let (mut hits, meta) =
+        search_with_optional_libs(indexer, None, query, limit, RankingSurface::Search)?;
+    crate::index::annotate_hits(&mut hits);
+    Ok((hits, meta))
 }
 
 fn search_with_optional_libs(
@@ -2507,6 +2528,7 @@ fn search_with_optional_libs(
     let Some(libs) = libs_indexer else {
         return Ok((merge_hits(repo_hits, Vec::new(), limit), query_meta));
     };
+    let _library_search = timing::phase("library_search");
     let libs_hits = match libs.search_with_query_meta(query, limit) {
         Ok((hits, _meta)) => hits,
         Err(err) => {
@@ -2530,12 +2552,14 @@ fn search_repo_with_bounded_refill(
     query: &str,
     limit: usize,
 ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
+    let _lexical = timing::phase("lexical");
     let initial = indexer.search_with_query_meta(query, limit)?;
     let refill_limit = bounded_repo_candidate_limit(limit);
     if initial.0.len() >= limit || refill_limit == limit {
         return Ok(initial);
     }
 
+    let _refill = timing::phase("lexical_refill");
     match indexer.search_with_query_meta(query, refill_limit) {
         Ok(refilled) => Ok(refilled),
         Err(err) => {
@@ -2560,9 +2584,11 @@ pub(crate) fn apply_ranking_deltas(
 ) -> Result<()> {
     let config = ranking_config_for_surface(surface);
     if config.symbol_enabled {
+        let _symbols = timing::phase("symbol_ranking");
         apply_symbol_matches(indexer, hits, query, limit, config.mode)?;
     }
     if config.ast_enabled {
+        let _ast = timing::phase("ast_ranking");
         apply_ast_matches(indexer, hits, query, limit, config.mode)?;
     }
     Ok(())
@@ -2602,11 +2628,21 @@ fn apply_symbol_matches(
         return Ok(());
     }
     let max_files = SYMBOL_MATCH_MAX_FILES.min(limit.max(1));
-    let matches = indexer.search_symbols(query, max_files, SYMBOL_MATCH_MAX_PER_FILE)?;
+    let matches = {
+        let _lookup = timing::phase("symbol_lookup");
+        indexer.search_symbols(query, max_files, SYMBOL_MATCH_MAX_PER_FILE)?
+    };
     if matches.is_empty() {
         return Ok(());
     }
 
+    // Positive lexical scores only rise during symbol boosting. A full page
+    // gives a lower bound before we load any symbol-only candidate's evidence.
+    let lexical_floor = hits.get(..limit).and_then(|page| {
+        page.iter().try_fold(f32::INFINITY, |floor, hit| {
+            hit.score.is_finite().then_some(floor.min(hit.score))
+        })
+    });
     let mut by_path: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let query_tokens = extract_query_tokens(query);
     for (idx, hit) in hits.iter().enumerate() {
@@ -2642,7 +2678,10 @@ fn apply_symbol_matches(
             }
             continue;
         }
-        if mode == RankingMode::IncludeNewHits {
+        // Equal scores still need the path tie-breaker and the normal evidence check.
+        let below_floor = lexical_floor.is_some_and(|floor| SYMBOL_SCORE_BASE + boost < floor);
+        if mode == RankingMode::IncludeNewHits && !below_floor {
+            let _materialize = timing::phase("symbol_hit_materialize");
             if let Some(hit) = build_symbol_hit(indexer, &symbol_match, query, boost)? {
                 by_path.insert(hit.rel_path.clone(), hits.len());
                 hits.push(hit);
@@ -2850,12 +2889,17 @@ fn build_symbol_hit(
     boost: f32,
 ) -> Result<Option<Hit>> {
     let rel_path = symbol_match.file.as_str();
-    let Some((snapshot, snippet)) =
+    let symbol_snippet = symbol_match_snippet(symbol_match);
+    let evidence = if symbol_snippet.is_empty() {
         indexer.snapshot_with_snippet(rel_path, Some(query), SYMBOL_SNIPPET_FALLBACK_LINES)?
-    else {
+    } else {
+        indexer
+            .verified_snapshot(rel_path)?
+            .map(|snapshot| (snapshot, None))
+    };
+    let Some((snapshot, snippet)) = evidence else {
         return Ok(None);
     };
-    let symbol_snippet = symbol_match_snippet(symbol_match);
     let (snippet_text, snippet_origin, snippet_truncated, line_start, line_end) =
         if !symbol_snippet.is_empty() {
             (
@@ -3482,7 +3526,7 @@ pub(crate) fn build_search_meta(
         q.omit("token_budget", assembly.pruned.len());
     }
     let generated_at_epoch_ms = now_epoch_ms()?;
-    let last_updated = indexer.stats().ok().and_then(|s| s.last_updated_epoch_ms);
+    let last_updated = indexer.last_updated_epoch_ms();
     let repo_id = repo_manager::repo_fingerprint_sha256(indexer.repo_root()).ok();
     Ok(SearchMeta {
         generated_at_epoch_ms,

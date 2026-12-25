@@ -1,6 +1,24 @@
 use super::*;
 
 #[derive(Deserialize)]
+pub(super) struct TaskContextArgs {
+    pub(super) task: String,
+    pub(super) token_budget: usize,
+    #[serde(default)]
+    pub(super) changed_files: Vec<String>,
+    #[serde(default)]
+    pub(super) include_instructions: bool,
+    #[serde(default)]
+    pub(super) counter: Option<String>,
+    #[serde(default)]
+    pub(super) strict: bool,
+    #[serde(default)]
+    pub(super) project_root: Option<PathBuf>,
+    #[serde(default, alias = "repoPath")]
+    pub(super) repo_path: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
 pub(super) struct SearchArgs {
     #[serde(default)]
     pub(super) compact: bool,

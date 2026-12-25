@@ -33,6 +33,7 @@ stable JSON schemas across all clients.
 | Tool | Max items returned | Content/snippet bounds | Enforcement notes |
 | --- | --- | --- | --- |
 | `docdex_search` | `limit` clamped to `[1, max_results]` (default `8`, set by `--max-results` or `DOCDEX_MCP_MAX_RESULTS`) | Summary max `360` chars, snippet max `420` chars per hit | Clamp `limit`; empty/invalid query returns `invalid_query`. |
+| `docdex_task_context` | Up to 16 explicitly requested files plus 8 search hits, with 8 symbols and 8 verified incident edges per retained file | At most 20 source lines per hit; input files at most 2 MiB; serialized JSON text respects `token_budget` | `token_budget` must be 1–16384. Strict mode requires a counter; unsupported counters return `unsupported_counter` and an insufficient envelope budget returns `budget_too_small`. |
 | `docdex_web_research` | `limit` clamped to `[1, max_results]`; `web_limit` clamped to `[1, DOCDEX_WEB_MAX_HITS]` when set | Summary max `360` chars, snippet max `420` chars per hit | Clamp `limit`/`web_limit`; returns `webDiscovery` status for disabled/unavailable web. |
 | `docdex_files` | `limit` clamped to `[1, 1000]`, `offset` clamped to `[0, 50000]` | Summary max `360` chars per result | Clamp `limit`/`offset`. |
 | `docdex_open` | Single file slice | Content max `512 KiB` | Oversize content returns `max_content_exceeded`; invalid line window returns `invalid_range` unless `clamp=true` or `head=<N>` (auto-clamped). |
@@ -48,6 +49,33 @@ stable JSON schemas across all clients.
 | `docdex_memory_recall` | `top_k` clamped to `[1, 50]` | Returns stored text as-is | Clamp `top_k`; errors per `docs/mcp/errors.md`. |
 | `docdex_save_preference` | Single record | N/A | Rejects empty agent_id/content; requires category; uses default agent_id when configured. |
 | `docdex_get_profile` | Full profile list | N/A | Returns agents/preferences; filters by agent_id when provided. |
+
+`docdex_task_context` is an offline pilot. The response identifies the index
+generation and marks the result partial because the static impact graph does not
+cover all dependencies. Source content and both endpoints of each returned edge
+must match the indexed digests; unavailable, unverified, or truncated results are
+identified in the packet. `search_result_limit_reached` means the search returned
+its full page and may have further matches; it does not prove that more exist.
+When search reports omissions, `search_omissions` preserves its reason counts;
+these describe the search stages and are not necessarily a count of unique files.
+Each evidence item reports whether its language has an outbound import extractor
+and whether impact diagnostics are `available`, `not_recorded`, or `unavailable`.
+An absent diagnostic is not evidence that all dependencies are covered.
+When a file is also a search hit, `search_reason` and `search_origin` expose
+the available retrieval reason and origin heuristic; null means unavailable,
+not that the file is confirmed to be source or generated content.
+To fit the budget, the assembler removes impact edges
+and symbols before shortening source excerpts at line boundaries; if a whole
+requested file must be dropped, the packet says so. Its budget covers the JSON text inside the MCP tool
+result, not the surrounding JSON-RPC envelope. `utf8_bytes` and `unicode_scalars`
+count those units, while `cl100k_base` and `o200k_base` count their respective
+tokenizers. `changed_files` prioritizes verified indexed files and reports missing
+or omitted files without reading excluded paths. `include_instructions` opts in
+to verified `AGENTS.md` files from the ancestors of retained evidence; each is
+identified as untrusted repository content, not authority to execute actions.
+Instruction files are limited to 32 KiB each, 32 files and 16 ancestor levels;
+unavailable sources and budget omissions are reported. The tool does not support
+encrypted repositories or claim complete graph coverage.
 
 ## Schema compatibility guarantees
 

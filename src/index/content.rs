@@ -45,6 +45,54 @@ impl FileState {
 }
 
 impl Indexer {
+    /// Read source bytes only when they still match a complete indexed generation.
+    /// Callers assembling several pieces must also compare their generations and
+    /// recheck the evidence immediately before delivering the result.
+    pub(crate) fn read_verified_source(
+        &self,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<Option<(String, String, IndexGeneration)>> {
+        if self.config.repo_encryption().is_enabled() || !self.search_hit_allowed(path) {
+            return Ok(None);
+        }
+        let (source, generation) = self.observe_generation(|| {
+            let Some(stamp) = self.indexed_stamp(path) else {
+                return Ok(None);
+            };
+            let Some(expected) = stamp.digest else {
+                return Ok(None);
+            };
+            if stamp.bytes > max_bytes as u64 {
+                return Ok(None);
+            }
+            let resolved = match self.repo_root.join(path).canonicalize() {
+                Ok(path) if path.starts_with(&self.repo_root) => path,
+                _ => return Ok(None),
+            };
+            let mut bytes = Vec::new();
+            match File::open(resolved).and_then(|file| {
+                file.take((max_bytes as u64).saturating_add(1))
+                    .read_to_end(&mut bytes)
+            }) {
+                Ok(_) => {}
+                Err(_) => return Ok(None),
+            }
+            let digest: [u8; 32] = Sha256::digest(&bytes).into();
+            if bytes.len() as u64 != stamp.bytes || digest != expected {
+                return Ok(None);
+            }
+            let Ok(content) = String::from_utf8(bytes) else {
+                return Ok(None);
+            };
+            Ok(Some((content, hex::encode(digest))))
+        })?;
+        if generation.partial {
+            return Ok(None);
+        }
+        Ok(source.map(|(content, digest)| (content, digest, generation)))
+    }
+
     pub(super) fn indexed_stamp(&self, path: &str) -> Option<FileStamp> {
         self.file_stamps.lock().as_ref()?.get(path).cloned()
     }
@@ -203,6 +251,106 @@ impl Indexer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_context_refuses_a_partially_published_batch() -> Result<()> {
+        use crate::orchestrator::{budget::Counter, task_context::assemble};
+
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let root = repo.path().canonicalize()?;
+        let first = root.join("one.rs");
+        let second = root.join("two.rs");
+        fs::write(&first, "pub fn old_one() {}\n")?;
+        fs::write(&second, "pub fn old_two() {}\n")?;
+        let config = IndexConfig::with_overrides(
+            &root,
+            Some(state.path().to_path_buf()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(root, config)?;
+        index.reindex_all_blocking()?;
+        let before = index.generation();
+        fs::write(&first, "pub fn new_one() {}\n")?;
+        fs::write(&second, "pub fn new_two() {}\n")?;
+        let paths = [first, second].into_iter().enumerate().map(|(i, path)| {
+            if i == 1 {
+                assert!(index.generation().partial);
+                let error = assemble(&index, "new", &[], false, 4_000, Counter::Utf8Bytes)
+                    .expect_err("partially published context must be rejected");
+                assert_eq!(
+                    error
+                        .downcast_ref::<crate::error::AppError>()
+                        .map(|e| e.code),
+                    Some("snapshot_changed")
+                );
+            }
+            path
+        });
+        index.apply_paths(paths)?;
+        let after = index.generation();
+        assert!(!after.partial);
+        assert_ne!(before.id, after.id);
+        let packet = assemble(
+            &index,
+            "new",
+            &["one.rs".into(), "two.rs".into()],
+            false,
+            4_000,
+            Counter::Utf8Bytes,
+        )?;
+        assert_eq!(packet["snapshot"], after.id);
+        let evidence = packet["evidence"].as_array().unwrap();
+        for (path, expected) in [("one.rs", "new_one"), ("two.rs", "new_two")] {
+            assert!(evidence.iter().any(|item| {
+                item["path"] == path && item["text"].as_str().unwrap().contains(expected)
+            }));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn verified_source_requires_current_indexed_bytes_and_complete_generation() -> Result<()> {
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let root = repo.path().canonicalize()?;
+        let source = root.join("one.rs");
+        fs::write(&source, "pub fn alpha() {}")?;
+        let config = IndexConfig::with_overrides(
+            &root,
+            Some(state.path().to_path_buf()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(root, config)?;
+        index.reindex_all_blocking()?;
+
+        let (text, digest, generation) = index.read_verified_source("one.rs", 100)?.unwrap();
+        assert_eq!(text, "pub fn alpha() {}");
+        assert_eq!(digest, hex::encode(Sha256::digest(text.as_bytes())));
+        assert_eq!(generation, index.generation());
+        assert!(index.read_verified_source("one.rs", 1)?.is_none());
+        assert!(index.read_verified_source("../one.rs", 100)?.is_none());
+        let pending = index.config().state_dir().join("index.pending");
+        fs::write(&pending, "pending")?;
+        assert!(index.read_verified_source("one.rs", 100)?.is_none());
+        fs::remove_file(pending)?;
+
+        fs::write(&source, "pub fn bravo() {}")?;
+        assert!(index.read_verified_source("one.rs", 100)?.is_none());
+        index.verify_batch("", 32)?;
+        assert_eq!(
+            index.read_verified_source("one.rs", 100)?.unwrap().0,
+            "pub fn bravo() {}"
+        );
+        fs::remove_file(source)?;
+        assert!(index.read_verified_source("one.rs", 100)?.is_none());
+        Ok(())
+    }
+
     #[test]
     fn unavailable_input_is_retried_and_batch_publishes_once() -> Result<()> {
         assert!(matches!(

@@ -199,6 +199,7 @@ Impact edges are derived from static/heuristic import resolution. Supported patt
 - Template literals or f-strings when all substitutions resolve to static values; if the resulting pattern matches repo files, emit an edge. When multiple candidates match, Docdex chooses a deterministic tie-break (lexicographically smallest path) and logs the ambiguity (`./dir/${name}.js`, `f"pkg/{name}.py"`).
 - Python `importlib.import_module(...)`, `importlib.util.spec_from_file_location(..., path)`, and `importlib.machinery.SourceFileLoader(..., path)` (including sourceless/extension loader variants).
 - Rust `mod`/`use` and `include!`/`include_str!`/`include_bytes!`
+- C/C++ `#include`: quoted paths are resolved relative to the including file when the target is inside the repository. Unresolved includes, including system headers and macro-based paths, appear in bounded diagnostics; they are not necessarily errors. Build-system include directories and preprocessor configuration are not evaluated, so the graph can contain conditional edges and omit dependencies. Reindex files to populate edges for existing repositories.
 
 Unresolved dynamic imports are **skipped** (no "unknown" edges are emitted). Counts/samples are surfaced in `diagnostics` and logs.
 

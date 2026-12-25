@@ -257,16 +257,34 @@ pub struct WebGateConfig {
 impl WebGateConfig {
     pub fn from_env() -> Self {
         let enabled = env_boolish("DOCDEX_WEB_ENABLED").unwrap_or(false);
-        let trigger_threshold = env_f32("DOCDEX_WEB_TRIGGER_THRESHOLD")
-            .or_else(config_web_trigger_threshold)
-            .unwrap_or(DEFAULT_WEB_TRIGGER_THRESHOLD);
-        let trigger_threshold = trigger_threshold.clamp(0.0, 1.0);
-        let min_local_match_ratio = env_f32("DOCDEX_WEB_MIN_MATCH_RATIO")
-            .or_else(config_web_min_match_ratio)
+        let trigger_override = env_f32("DOCDEX_WEB_TRIGGER_THRESHOLD");
+        let min_match_override = env_f32("DOCDEX_WEB_MIN_MATCH_RATIO");
+        let browser_override = env_string("DOCDEX_WEB_BROWSER");
+        let configured = if trigger_override.is_none()
+            || min_match_override.is_none()
+            || browser_override.is_none()
+        {
+            load_web_gate_config(enabled)
+        } else {
+            None
+        };
+        let configured_search = configured.as_ref().map(|cfg| &cfg.search);
+        let trigger_threshold = trigger_override
+            .or_else(|| configured_search.map(|search| search.web_trigger_threshold))
+            .unwrap_or(DEFAULT_WEB_TRIGGER_THRESHOLD)
+            .clamp(0.0, 1.0);
+        let min_local_match_ratio = min_match_override
+            .or_else(|| configured_search.map(|search| search.web_min_match_ratio))
             .unwrap_or(DEFAULT_WEB_MIN_MATCH_RATIO)
             .clamp(0.0, 1.0);
-        let browser_hint = env_string("DOCDEX_WEB_BROWSER").or_else(config_web_browser_path);
-        let browser_available = resolve_browser_available(browser_hint.as_deref());
+        let browser_hint = browser_override.or_else(|| {
+            configured?
+                .web
+                .scraper
+                .chrome_binary_path
+                .map(|path| path.to_string_lossy().to_string())
+        });
+        let browser_available = enabled && resolve_browser_available(browser_hint.as_deref());
         Self {
             enabled,
             trigger_threshold,
@@ -6012,22 +6030,17 @@ fn resolve_web_llm_concurrency() -> usize {
         .max(1)
 }
 
-fn config_web_trigger_threshold() -> Option<f32> {
+fn load_web_gate_config(enabled: bool) -> Option<config::AppConfig> {
     let path = config::default_config_path().ok()?;
-    if !path.exists() {
-        return None;
+    if enabled {
+        if !path.exists() {
+            return None;
+        }
+        return config::load_config_from_path(&path).ok();
     }
-    let config = config::load_config_from_path(&path).ok()?;
-    Some(config.search.web_trigger_threshold)
-}
-
-fn config_web_min_match_ratio() -> Option<f32> {
-    let path = config::default_config_path().ok()?;
-    if !path.exists() {
-        return None;
-    }
-    let config = config::load_config_from_path(&path).ok()?;
-    Some(config.search.web_min_match_ratio)
+    // Local queries only need the persisted gate values, without browser discovery.
+    let text = std::fs::read_to_string(path).ok()?;
+    config::parse_config_text(&text).ok()
 }
 
 fn config_local_relevance_threshold() -> Option<f32> {
@@ -6046,19 +6059,6 @@ fn config_web_max_hits() -> Option<usize> {
     }
     let config = config::load_config_from_path(&path).ok()?;
     Some(config.search.max_web_hits)
-}
-
-fn config_web_browser_path() -> Option<String> {
-    let path = config::default_config_path().ok()?;
-    if !path.exists() {
-        return None;
-    }
-    let config = config::load_config_from_path(&path).ok()?;
-    config
-        .web
-        .scraper
-        .chrome_binary_path
-        .map(|path| path.to_string_lossy().to_string())
 }
 
 fn resolve_local_relevance_threshold() -> f32 {

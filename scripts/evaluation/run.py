@@ -15,7 +15,7 @@ import time
 
 from corpus import BASE, CASES, case_spec, digest, oracle, restore, snapshot
 from daemon import GENERATED_RANKING_MODES, Client, resident_bytes, serve
-from report import RANK_LIMIT, check_baseline, protocol_hash, quality, ranking, write_report
+from report import RANK_LIMIT, RETRIEVAL_CONTEXT, check_baseline, protocol_hash, quality, ranking, write_report
 
 ROOT = Path(__file__).resolve().parents[2]
 ARMS = ("A0", "A1", "A2", "A3", "A4")
@@ -24,12 +24,31 @@ CACHES = ("cold", "warm")
 
 def manifest(binary, args):
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    status = subprocess.check_output(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], cwd=ROOT)
+    tracked = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT)
+    worktree_hash = hashlib.sha256()
+    for raw_path in sorted(set(filter(None, tracked.split(b"\0")))):
+        path = ROOT / os.fsdecode(raw_path)
+        worktree_hash.update(len(raw_path).to_bytes(8, "big"))
+        worktree_hash.update(raw_path)
+        if path.is_symlink():
+            data = os.fsencode(os.readlink(path))
+            kind = b"link"
+        elif path.is_file():
+            data = path.read_bytes()
+            kind = b"file"
+        else:
+            data, kind = b"", b"missing"
+        worktree_hash.update(kind)
+        worktree_hash.update(len(data).to_bytes(8, "big"))
+        worktree_hash.update(hashlib.sha256(data).digest())
     harness = {p.name: p.read_text(encoding="utf-8") for p in Path(__file__).parent.glob("*.py")
                if not p.name.startswith("test_")}
     cases = {case[0]: case_spec(case) for case in CASES}
     if not cases or len(cases) != len(CASES):
         raise ValueError("expected unique case identifiers")
-    return dict(schema=2, source=source, harness=digest(harness), base=digest(BASE),
+    result = dict(schema=2, source=source, worktree_dirty=bool(status),
+                worktree_sha256=worktree_hash.hexdigest(), harness=digest(harness), base=digest(BASE),
                 cases=cases, arms=list(ARMS), caches=list(CACHES), query_mode=args.query_mode,
                 generated_ranking=args.generated_ranking,
                 corpus=digest(CASES), binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
@@ -38,6 +57,9 @@ def manifest(binary, args):
                 model="literal-edit-simulator-v1", client="docdex-eval/1", seed=args.seed,
                 permissions="synthetic checkout only, loopback, memory/web disabled",
                 timeout_s=args.timeout, budget=args.budget, repeats=args.repeats)
+    if args.context_aware:
+        result["retrieval_policy"] = RETRIEVAL_CONTEXT
+    return result
 
 
 def search(repo, query, deadline):
@@ -50,7 +72,7 @@ def search(repo, query, deadline):
     return hits[:RANK_LIMIT]
 
 
-def retrieve(arm, repo, client, query, budget, timeout):
+def retrieve(arm, repo, client, query, budget, timeout, context_aware=False):
     if arm == "A0":
         return []
     if arm == "A1":
@@ -58,10 +80,14 @@ def retrieve(arm, repo, client, query, budget, timeout):
     if arm == "A2":
         return client.native_search(query, timeout)
     if arm == "A3":
-        result = client.tool("docdex_search", {"query": query, "limit": RANK_LIMIT, "force_web": False}, timeout)
-        return [hit["path"] for hit in result["hits"]]
-    result = client.tool("docdex_task_context", {"task": query, "token_budget": budget}, timeout)
-    return [hit["path"] for hit in result["evidence"]]
+        args = {"query": query, "limit": RANK_LIMIT, "force_web": False}
+        if context_aware:
+            args["compact"] = True
+        result = client.tool("docdex_search", args, timeout)
+        return result if context_aware else [hit["path"] for hit in result["hits"]]
+    args = {"task": query, "token_budget": min(budget * 4, 16384) if context_aware else budget}
+    result = client.tool("docdex_task_context", args, timeout)
+    return result if context_aware else [hit["path"] for hit in result["evidence"]]
 
 
 def estimate(value):
@@ -78,7 +104,7 @@ def initial_result(case, query_mode):
                ranks=[], rr=None, ndcg=None, recall=None, patch="none")
 
 
-def measure(case, arm, repo, client, budget, timeout, query_mode="hint"):
+def measure(case, arm, repo, client, budget, timeout, query_mode="hint", context_aware=False):
     key, _, prompt, hint, before, after, *_ = case
     query = prompt if query_mode == "natural" else hint
     grades, expected = oracle(case)
@@ -91,17 +117,66 @@ def measure(case, arm, repo, client, budget, timeout, query_mode="hint"):
         if arm != "A0":
             row["calls"] += 1
             row["mcp_calls"] += int(arm in ("A3", "A4"))
-        found = retrieve(arm, repo, client, query, budget, timeout)
+        found = (retrieve(arm, repo, client, query, budget, timeout, True) if context_aware
+                 else retrieve(arm, repo, client, query, budget, timeout))
+        context = []
+        if context_aware and arm in ("A3", "A4"):
+            row["input_estimate"] += estimate(found)
+            context = found["evidence"] if arm == "A4" else []
+            found = [hit["path"] for hit in (context if arm == "A4" else found["hits"])]
         if any(path not in files for path in found):
             raise ValueError("unexpected path")
         paths = list(dict.fromkeys(found))[:RANK_LIMIT]
         row.update(ranking(paths, grades))
         row["ranks"] = [grades.get(p, 0) for p in paths]
-        if paths:
+        if paths and not (context_aware and arm in ("A3", "A4")):
             row["input_estimate"] += estimate(paths)
-        for path in paths:
+        position = 0
+        searched_fallback = False
+        while True:
             if time.perf_counter() - start >= timeout:
                 raise TimeoutError
+            if row["input_estimate"] > budget:
+                break
+            if position >= len(paths):
+                if not (context_aware and arm == "A4" and not searched_fallback
+                        and row["patch"] == "none" and (before or not paths)):
+                    break
+                searched_fallback = True
+                row["calls"] += 1
+                row["mcp_calls"] += 1
+                remaining = timeout - (time.perf_counter() - start)
+                if remaining <= 0:
+                    raise TimeoutError
+                fallback = retrieve("A3", repo, client, query, budget, remaining, True)
+                row["input_estimate"] += estimate(fallback)
+                extra = [hit["path"] for hit in fallback["hits"]]
+                if any(path not in files for path in extra):
+                    raise ValueError("unexpected path")
+                paths = list(dict.fromkeys(paths + extra))[:RANK_LIMIT]
+                row.update(ranking(paths, grades))
+                row["ranks"] = [grades.get(p, 0) for p in paths]
+                continue
+            path = paths[position]
+            position += 1
+            if context_aware and arm == "A4" and row["input_estimate"] <= budget:
+                for item in context:
+                    if item["path"] != path or not before or before not in item.get("text", ""):
+                        continue
+                    first, last = item["lines"]
+                    parts = files[path].splitlines(keepends=True)
+                    if not (1 <= first <= last <= len(parts)):
+                        raise ValueError("invalid evidence range")
+                    segment = "".join(parts[first - 1:last])
+                    if "\n".join(segment.splitlines()) != item["text"] or before not in segment:
+                        raise ValueError("evidence does not match fixture")
+                    parts[first - 1:last] = [segment.replace(before, after, 1)]
+                    files[path] = "".join(parts)
+                    row["output_estimate"] = estimate([path, before, after])
+                    row["patch"] = "correct" if digest(files) == expected else "wrong"
+                    break
+                if row["patch"] != "none":
+                    break
             row["calls"] += 1
             body = (repo / path).read_text(encoding="utf-8")
             row["input_estimate"] += estimate(body)
@@ -147,13 +222,13 @@ def worker_loop(pipe):
         request = pipe.recv()
         if request is None:
             return
-        case, arm, repo, session, budget, timeout, mode = request
+        case, arm, repo, session, budget, timeout, mode, context_aware = request
         client = None
         if session:
             base, headers, seq = session
             client = Client(base, repo)
             client.headers, client.seq = headers, seq
-        row = measure(case, arm, repo, client, budget, timeout, mode)
+        row = measure(case, arm, repo, client, budget, timeout, mode, context_aware)
         pipe.send((row, client.headers if client else None))
 
 
@@ -178,7 +253,7 @@ class DeadlineWorker:
             self.pipe.close()
             self.process = None
 
-    def request(self, case, arm, repo, client, budget, timeout, mode):
+    def request(self, case, arm, repo, client, budget, timeout, mode, context_aware=False):
         start = time.perf_counter()
         try:
             if self.process is None:
@@ -188,7 +263,7 @@ class DeadlineWorker:
                 session = (client.base, client.headers, client.seq)
                 client.seq += 1
             start = time.perf_counter()
-            self.pipe.send((case, arm, repo, session, budget, timeout, mode))
+            self.pipe.send((case, arm, repo, session, budget, timeout, mode, context_aware))
             if self.pipe.poll(max(0, timeout - (time.perf_counter() - start))):
                 row, headers = self.pipe.recv()
                 if client:
@@ -266,7 +341,7 @@ def run(args):
                                            run=rep, cache=cache, unavailable=reason, success=None)
                                 if not reason:
                                     row.update(worker.request(case, arm, repo, client, args.budget,
-                                                              args.timeout, args.query_mode))
+                                                              args.timeout, args.query_mode, args.context_aware))
                                     if row["failure"] not in (None, "oracle", "false_positive", "budget"):
                                         errors += 1
                                     if client:
@@ -296,6 +371,7 @@ if __name__ == "__main__":
     parser.add_argument("--timeout", type=float, default=10)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--query-mode", choices=("hint", "natural"), default="hint")
+    parser.add_argument("--context-aware", action="store_true", help="Count MCP payloads and use verified context snippets before reading files")
     parser.add_argument("--generated-ranking", choices=GENERATED_RANKING_MODES, default="off",
                         help="Set DOCDEX_GENERATED_RANKING explicitly for isolated daemons")
     parser.add_argument("--check-baseline", type=Path, help="Reference quality.json for the optional CI gate")
