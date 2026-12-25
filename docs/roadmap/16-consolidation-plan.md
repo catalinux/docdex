@@ -4,11 +4,11 @@
 
 Obiectivul imediat este ca un agent sa recupereze informatia actuala din repo-ul potrivit, sa poata vedea cand lipsesc dovezi si sa consume mai putini tokeni la aceeasi calitate. Propun sa pastram activarea contextului la cerere si sa amanam functiile noi pana la decizia T16.
 
-Din cele 42 de taskuri de baza, 14 au probe locale suficiente, 16 sunt partiale si 12 neincepute. Celelalte 10 sunt cele cinci extensii conditionale si cinci experimente. Estimarea preliminara de **28–48 zile-inginer** privea consolidarea unui scop restrans. Nu o folosim ca termen pentru cele 28 de taskuri de baza deschise. Reestimam dupa masurarea T16 si alegerea platformelor. [13](13-implementation-backlog.md) pastreaza criteriile si estimarile originale.
+Din cele 42 de taskuri de baza, 15 au probe locale suficiente, 15 sunt partiale si 12 neincepute. Celelalte 10 sunt cele cinci extensii conditionale si cinci experimente. Estimarea preliminara de **28–48 zile-inginer** privea consolidarea unui scop restrans. Nu o folosim ca termen pentru cele 27 de taskuri de baza deschise. Reestimam dupa masurarea T16 si alegerea platformelor. [13](13-implementation-backlog.md) pastreaza criteriile si estimarile originale.
 
 ## Sprint 1 · Corectitudine si rezultate reproductibile
 
-C1 a trecut testele locale. Vezi [implementarea T47](06-evidence-memory.md). C2 si C3 pot porni independent, iar C4 poate investiga esecurile in paralel. Pentru inchidere atasam revizia, configuratia, testul care esua, rezultatul ulterior si modul de revenire.
+C1 ([T47](06-evidence-memory.md)) si C2 (T06/T07) au trecut testele locale pe Windows. Urmeaza C3, iar C4 poate investiga esecurile in paralel. Pentru inchidere atasam revizia, configuratia, testul care esua, rezultatul ulterior si modul de revenire.
 
 | Ordine si responsabil propus | Schimbare si dependinte | Acceptare | Revenire daca apar regresii |
 |---|---|---|---|
@@ -16,6 +16,8 @@ C1 a trecut testele locale. Vezi [implementarea T47](06-evidence-memory.md). C2 
 | C2 · P0 · API · T06/T07 dupa T05 | Extinde testele A/B la cache, harta, referinte, export si operatii de context. Refoloseste manifestul existent. | Aceeasi cale relativa in doua repo-uri, revocare intre selectie si raspuns, flux si JSON. Zero continut la refuz si zero trimiteri in modul offline. | Refuza operatia compusa afectata si pastreaza clientul vechi. |
 | C3 · P0 · Index · T11 dupa T10 | Ruleaza reconcilierea cu watcher oprit pe Windows, WSL si Linux. Verifica schimbare de continut cu data si dimensiune pastrate, apoi stergere si restart. | Trei rapoarte cu digest, generatie si lista rezultatelor. Nicio dovada expirata returnata drept actuala. | Semnaleaza explicit starea partiala si solicita reconciliere. |
 | C4 · P0 · Cautare · T12 dupa T08/T09 | Rejoaca cele 9 descrieri si 2 simboluri ratate Top 1. Compara originalul, fork-ul cu optiunea oprita si fork-ul activ pe acelasi corpus. Separa efectul aliasurilor de fuziune. | Raport pe clase, ID-uri si ranguri pereche, cost si cazuri fara rezultat. Pastreaza 15/15 pe cai si 15/15 pe trace-uri, plus rezultatele corpusului initial. Pastreaza regresia existenta cu aliasuri opuse. | Revino la modul anterior de clasare. Pastreaza esecurile in setul de regresie si verifica imbunatatirile pe cazuri noi. |
+
+**Dovezi C2.** [Testele A/B](../../src/api/v1/chat_tests.rs) folosesc aceeasi cale relativa in chat JSON si streaming, acelasi ID de sesiune la export DAG si un export de conversatie cu surse din repo-uri diferite. Pentru repo-uri criptate, exportul DAG cere `open`, iar exportul conversatiei cere `admin`. [MCP](../../src/api/mcp_http.rs) reverifica permisiunile de citire la returnarea raspunsului sau a lotului si [inainte de trimiterea in coada SSE](../../src/mcp_proxy.rs). Testul revoca doar `open`, pastrand `search`. [Manifestul](../../src/egress.rs) verifica zero apeluri catre transportul simulat in modul offline. [Testele de protocol](../../scripts/evaluation/test_surfaces.py) verifica izolarea sesiunilor de context local. Contextul v0 ramane indisponibil pe repo-uri criptate.
 
 **Iesire din Sprint 1.** C1–C3 trec pe matricea declarata si C4 produce o comparatie reproductibila. Pentru orice tinta de cautare ratata consemnam cauza si decizia de a restrange sau continua. Pragurile din [14](14-context-intelligence.md) raman tinte de produs. T16 are criteriu separat.
 

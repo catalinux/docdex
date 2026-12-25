@@ -82,7 +82,7 @@ pub fn load_cached_project_map(state_dir: &Path, agent_id: &str) -> Option<Proje
 pub(crate) fn load_project_map_for_scope(
     state_dir: &Path,
     agent_id: &str,
-    scope: Option<&RepoScope<'_>>,
+    scope: Option<&RepoScope>,
 ) -> Result<Option<ProjectMap>, AppError> {
     let path = cache_path(state_dir, agent_id, scope)?;
     let raw = match fs::read_to_string(path) {
@@ -94,6 +94,9 @@ pub(crate) fn load_project_map_for_scope(
     };
     match serde_json::from_str::<ProjectMap>(&raw) {
         Ok(map) if map.agent_id == agent_id => {
+            if let Some(scope) = scope {
+                scope.revalidate()?;
+            }
             metrics::global().inc_project_map_cache_hit();
             Ok(Some(map))
         }
@@ -111,7 +114,7 @@ pub fn write_project_map_cache(state_dir: &Path, map: &ProjectMap) -> Result<()>
 pub(crate) fn write_project_map_for_scope(
     state_dir: &Path,
     map: &ProjectMap,
-    scope: Option<&RepoScope<'_>>,
+    scope: Option<&RepoScope>,
 ) -> Result<()> {
     let path = cache_path(state_dir, &map.agent_id, scope)?;
     if let Some(parent) = path.parent() {
@@ -125,7 +128,7 @@ pub(crate) fn write_project_map_for_scope(
 fn cache_path(
     state_dir: &Path,
     agent_id: &str,
-    scope: Option<&RepoScope<'_>>,
+    scope: Option<&RepoScope>,
 ) -> Result<PathBuf, AppError> {
     Ok(match scope {
         Some(scope) => repo_state_root_from_state_dir(state_dir)

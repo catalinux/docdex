@@ -6,8 +6,8 @@ use axum::http::HeaderMap;
 use sha2::{Digest, Sha256};
 
 /// Created from a successful authorization, never from a task or a cached record.
-pub struct RepoScope<'a> {
-    store: &'a RepoAccessStore,
+pub struct RepoScope {
+    store: RepoAccessStore,
     context: AuthContext,
     repo_id: String,
     operation: RepoOperation,
@@ -22,9 +22,9 @@ pub struct ScopedSource<T> {
     value: T,
 }
 
-impl<'a> RepoScope<'a> {
+impl RepoScope {
     pub async fn authorize(
-        runtime: &'a AuthRuntime,
+        runtime: &AuthRuntime,
         headers: &HeaderMap,
         resolved_repo_id: &str,
         operation: RepoOperation,
@@ -41,7 +41,7 @@ impl<'a> RepoScope<'a> {
     }
 
     fn from_binding(
-        store: &'a RepoAccessStore,
+        store: &RepoAccessStore,
         context: AuthContext,
         binding: RepoAccessBinding,
         operation: RepoOperation,
@@ -58,7 +58,7 @@ impl<'a> RepoScope<'a> {
             digest.update(field.as_bytes());
         }
         Self {
-            store,
+            store: store.clone(),
             context,
             repo_id: binding.repo_id,
             operation,
@@ -74,6 +74,59 @@ impl<'a> RepoScope<'a> {
         self.check_operation(self.operation)
     }
 
+    pub(crate) fn for_operation(&self, operation: RepoOperation) -> Result<Self, AppError> {
+        let binding = self
+            .store
+            .authorize(&self.context, &self.repo_id, operation)?;
+        Ok(Self::from_binding(
+            &self.store,
+            self.context.clone(),
+            binding,
+            operation,
+        ))
+    }
+
+    pub(crate) fn revalidate_all(scopes: &[Self]) -> Result<(), AppError> {
+        scopes.iter().try_for_each(Self::revalidate)
+    }
+
+    pub(crate) async fn authorize_export(
+        runtime: &AuthRuntime,
+        headers: &HeaderMap,
+        repo: &RepoContext,
+        operation: RepoOperation,
+    ) -> Result<Option<Self>, AppError> {
+        if !repo.indexer.config().repo_encryption().is_enabled() {
+            return Ok(None);
+        }
+        let scope = Self::authorize(runtime, headers, &repo.repo_id, operation).await?;
+        scope.validate_repo(repo)?;
+        if operation == RepoOperation::Admin {
+            Self::validate_conversations(repo)?;
+        }
+        Ok(Some(scope))
+    }
+
+    fn validate_repo(&self, repo: &RepoContext) -> Result<(), AppError> {
+        let producer = super::repo_fingerprint_sha256(repo.indexer.repo_root())
+            .map_err(|_| source_denied())?;
+        if producer != repo.repo_id || producer != self.repo_id {
+            return Err(source_denied());
+        }
+        Ok(())
+    }
+
+    fn validate_conversations(repo: &RepoContext) -> Result<(), AppError> {
+        let state = repo.indexer.state_dir();
+        if repo.conversations.as_ref().is_some_and(|conversations| {
+            conversations.store.path() != crate::conversations::conversation_path(state)
+                || conversations.knowledge.path() != crate::knowledge::knowledge_path(state)
+        }) {
+            return Err(source_denied());
+        }
+        Ok(())
+    }
+
     /// Validate the producers before the waterfall reads anything. Search, symbols,
     /// impact and project maps all use this indexer's root and state directory.
     pub(crate) fn resolve_chat<'r>(
@@ -81,9 +134,8 @@ impl<'a> RepoScope<'a> {
         repo: &'r RepoContext,
         include_libs: bool,
     ) -> Result<&'r RepoContext, AppError> {
-        let producer = super::repo_fingerprint_sha256(repo.indexer.repo_root())
-            .map_err(|_| source_denied())?;
-        if self.operation != RepoOperation::ChatContext || producer != repo.repo_id {
+        self.validate_repo(repo)?;
+        if self.operation != RepoOperation::ChatContext {
             return Err(source_denied());
         }
         let state = repo.indexer.state_dir();
@@ -95,17 +147,13 @@ impl<'a> RepoScope<'a> {
             return Err(source_denied());
         }
         if repo.memory.as_ref().is_some_and(|memory| {
-            memory.repo_id != producer || memory.store.path() != crate::memory::memory_path(state)
+            memory.repo_id != repo.repo_id
+                || memory.store.path() != crate::memory::memory_path(state)
         }) {
             return Err(source_denied());
         }
-        if repo.conversations.as_ref().is_some_and(|conversations| {
-            conversations.store.path() != crate::conversations::conversation_path(state)
-                || conversations.knowledge.path() != crate::knowledge::knowledge_path(state)
-        }) {
-            return Err(source_denied());
-        }
-        let sources = [self.source(&producer, repo)?];
+        Self::validate_conversations(repo)?;
+        let sources = [self.source(&repo.repo_id, repo)?];
         Ok(*self.resolve_sources(&sources)?[0])
     }
 
@@ -172,12 +220,7 @@ mod tests {
     use crate::auth::{AuthMethod, PrincipalStatus};
     use crate::project_map::{load_project_map_for_scope, write_project_map_for_scope, ProjectMap};
 
-    fn grant<'a>(
-        store: &'a RepoAccessStore,
-        repo: &str,
-        user: &str,
-        op: RepoOperation,
-    ) -> RepoScope<'a> {
+    fn grant(store: &RepoAccessStore, repo: &str, user: &str, op: RepoOperation) -> RepoScope {
         let context = AuthContext {
             auth_method: AuthMethod::ExternalApiKeyIntrospection,
             issuer: "test".into(),
@@ -225,7 +268,7 @@ mod tests {
             nodes: vec![],
         };
         write_project_map_for_scope(&state, &map, Some(&a)).unwrap();
-        for scope in [&b, &other] {
+        for (scope, marker) in [(&b, "private-b"), (&other, "private-bob")] {
             assert_ne!(
                 a.cache_key("file", "src/lib.rs").unwrap(),
                 scope.cache_key("file", "src/lib.rs").unwrap()
@@ -235,6 +278,9 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
+            let mut independent = map.clone();
+            independent.keywords = vec![marker.into()];
+            write_project_map_for_scope(&state, &independent, Some(scope)).unwrap();
         }
         assert!(load_project_map_for_scope(&state, &map.agent_id, None)
             .unwrap()
@@ -244,6 +290,13 @@ mod tests {
             .unwrap();
         assert_eq!(cached.keywords, map.keywords);
         store.delete_bindings_for_repo("repo-a").unwrap();
+        assert_eq!(
+            load_project_map_for_scope(&state, &map.agent_id, Some(&b))
+                .unwrap()
+                .unwrap()
+                .keywords,
+            ["private-b"]
+        );
         let err = load_project_map_for_scope(&state, &map.agent_id, Some(&a)).unwrap_err();
         assert_eq!(err.code, ERR_SCOPE_DENIED);
         assert!(write_project_map_for_scope(&state, &map, Some(&a)).is_err());
@@ -280,6 +333,13 @@ mod tests {
         let cached = [local()];
         store.delete_bindings_for_repo("repo-a").unwrap();
         let renewed = grant(&store, "repo-a", "alice", RepoOperation::Admin);
+        assert_eq!(
+            renewed.resolve_sources(&cached).unwrap_err().code,
+            ERR_SCOPE_DENIED
+        );
+
+        store.delete_bindings_for_repo("repo-a").unwrap();
+        let _read = grant(&store, "repo-a", "alice", RepoOperation::Open);
         assert_eq!(
             renewed.resolve_sources(&cached).unwrap_err().code,
             ERR_SCOPE_DENIED

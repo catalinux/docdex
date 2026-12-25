@@ -2,7 +2,7 @@
 
 **25 decembrie 2026 · Docdex 0.2.103 · ramura catalinux · `4d00743df22cea4461c76e51b3266c90397e1d6c`**
 
-**Actualizare Sprint 1.** [T47](06-evidence-memory.md) a trecut testele de stocare si integrare dupa audit. Rezultatele si totalurile de mai jos descriu exclusiv revizia `4d00743`. [Backlog-ul curent](13-implementation-backlog.md) include remedierea.
+**Actualizare Sprint 1.** [T47](06-evidence-memory.md) a trecut testele de stocare si integrare dupa audit. T06 extinde verificarea la [cache, harta si referinte](../../src/repo_manager/scoped.rs), [chat si exporturi HTTP](../../src/api/v1/chat_tests.rs) si [revocare MCP](../../src/api/mcp_http.rs). Rezultatele si totalurile de mai jos descriu exclusiv revizia `4d00743`. [Backlog-ul curent](13-implementation-backlog.md) include ambele remedieri.
 
 La data auditului, primul lucru de reparat era selectia memoriei curente (T47). Pachetul de context exista deja. Decizia ramasa este daca merita activat implicit (T16). Pentru 1.0 raman deschise inclusiv migrarea, recuperarea si verificarea pe platforme. Vezi [ordinea de lucru](16-consolidation-plan.md) si [decizia de lansare](17-release-readiness.md).
 

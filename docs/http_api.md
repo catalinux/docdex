@@ -595,6 +595,7 @@ Notes:
 - After redaction, `read` and `export` preserve message slots but replace stored titles, summaries, and message contents with `[redacted]` placeholders.
 - Export includes linked diary entries plus `knowledge_facts` derived from that session.
 - List/search/read/export/redact/delete accept the same scope via `repo_id`, `conversation_namespace`, or `x-docdex-conversation-namespace`.
+- Exporting a conversation from an encrypted repository requires `admin` on the resolved repository. The archive and knowledge store must belong to that repository. The server checks the binding again after assembling the export. Explicit conversation namespaces retain their separate scope.
 
 ### Retention and compaction
 
@@ -855,6 +856,8 @@ The lookup considers up to 64 lexical candidates and reports up to 50 matches. T
 ### DAG export
 
 `GET /v1/dag/export`
+
+Encrypted repositories require `open` for every output format. The server checks the repository binding before reading the trace and again before returning the result.
 
 Query params:
 - `session_id` (required)

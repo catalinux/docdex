@@ -662,6 +662,20 @@ pub(crate) async fn conversation_export_handler(
         Ok(scope) => scope,
         Err(err) => return repo_error_response(err),
     };
+    let guard = match scope.repo() {
+        Some(repo) => match crate::repo_manager::scoped::RepoScope::authorize_export(
+            &state.auth,
+            &headers,
+            repo,
+            crate::auth::RepoOperation::Admin,
+        )
+        .await
+        {
+            Ok(guard) => guard,
+            Err(err) => return crate::http_api::app_error_response(&err),
+        },
+        None => None,
+    };
     let Some(conversations) = scope.conversations() else {
         return json_error(
             StatusCode::CONFLICT,
@@ -682,7 +696,7 @@ pub(crate) async fn conversation_export_handler(
     let store = conversations.store.clone();
     let knowledge = conversations.knowledge.clone();
     let session_id_for_task = session_id.clone();
-    match tokio::task::spawn_blocking(
+    let result = tokio::task::spawn_blocking(
         move || -> anyhow::Result<Option<ConversationExportRecord>> {
             let Some(mut export) = store.export_session(&session_id_for_task)? else {
                 return Ok(None);
@@ -691,8 +705,13 @@ pub(crate) async fn conversation_export_handler(
             Ok(Some(export))
         },
     )
-    .await
-    {
+    .await;
+    if let Some(scope) = guard {
+        if let Err(err) = scope.revalidate() {
+            return crate::http_api::app_error_response(&err);
+        }
+    }
+    match result {
         Ok(Ok(Some(export))) => {
             info!(
                 target: "docdexd",

@@ -29,6 +29,17 @@ pub async fn dag_export_handler(
         Err(err) => return repo_error_response(err),
     };
 
+    let guard = match crate::repo_manager::scoped::RepoScope::authorize_export(
+        &state.auth,
+        &headers,
+        &repo,
+        crate::auth::RepoOperation::Open,
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(err) => return crate::http_api::app_error_response(&err),
+    };
     let session_id = match params.session_id.as_deref().map(str::trim) {
         Some(id) if !id.is_empty() => id.to_string(),
         _ => {
@@ -50,7 +61,7 @@ pub async fn dag_export_handler(
         .max_nodes
         .and_then(|value| usize::try_from(value).ok());
 
-    match format.as_str() {
+    let response = match format.as_str() {
         "json" => match dag_view::export_session(
             repo.indexer.repo_root(),
             &session_id,
@@ -95,7 +106,13 @@ pub async fn dag_export_handler(
             ERR_INVALID_ARGUMENT,
             "format must be json, text, or dot",
         ),
+    };
+    if let Some(scope) = guard {
+        if let Err(err) = scope.revalidate() {
+            return crate::http_api::app_error_response(&err);
+        }
     }
+    response
 }
 
 fn text_response(body: String) -> Response {

@@ -312,10 +312,20 @@ impl McpProxyRouter {
         session_id: &str,
         payload: Value,
     ) -> Result<Value> {
+        self.enqueue_for_session_scoped(session_id, payload, Vec::new())
+            .await
+    }
+
+    pub(crate) async fn enqueue_for_session_scoped(
+        self: &Arc<Self>,
+        session_id: &str,
+        payload: Value,
+        checks: Vec<crate::repo_manager::scoped::RepoScope>,
+    ) -> Result<Value> {
         let binding = self.active_binding(session_id).await?;
         let result = binding
             .child
-            .enqueue_for_session(&binding.child_session_id, payload)
+            .enqueue_for_session_scoped(&binding.child_session_id, payload, checks)
             .await;
         self.session_result(session_id, &binding, result).await
     }

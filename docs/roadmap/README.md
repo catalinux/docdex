@@ -4,10 +4,10 @@
 
 ## Ce avem si ce urmeaza
 
-**14 taskuri finalizate, 16 partiale, 12 neincepute si 10 propuse pentru amanare.** Din cele 42 de baza raman 28 deschise. Propunerea de amanare acopera cinci extensii conditionale si cinci experimente. Aceste numere descriu livrabile cu dimensiuni diferite.
+**15 taskuri finalizate, 15 partiale, 12 neincepute si 10 propuse pentru amanare.** Din cele 42 de baza raman 27 deschise. Propunerea de amanare acopera cinci extensii conditionale si cinci experimente. Aceste numere descriu livrabile cu dimensiuni diferite.
 
 - [15 · Audit si masuratori](15-current-state-audit.md) documenteaza fiecare T01–T52, probele si limitele verificarii. [13 · Backlog](13-implementation-backlog.md) pastreaza criteriile de acceptare si dependintele.
-- [16 · Plan de consolidare](16-consolidation-plan.md) a inceput cu [T47](06-evidence-memory.md). Testele confirma recuperarea versiunii curente la k=1 si k=5. Urmeaza sa completam izolarea T06 si sa verificam reconcilierea T11 pe Windows, WSL si Linux.
+- [16 · Plan de consolidare](16-consolidation-plan.md) a inceput cu [T47](06-evidence-memory.md). Testele confirma recuperarea versiunii curente la k=1 si k=5. T06 acopera izolarea surselor si revocarea accesului la livrare. Urmeaza verificarea reconcilierii T11 pe Windows, WSL si Linux.
 - [17 · Pregatirea lansarii](17-release-readiness.md) recomanda amanarea versiunii 1.0 pana la demonstrarea corectitudinii, a migrarii reversibile si a compatibilitatii pe platformele asumate.
 
 T13–T15 sunt implementate pentru context v0. Decizia ramasa este **T16**, evaluarea beneficiului pentru agent. Pe Docdex, activarea clasarii a crescut Top 1 de la 30 la 49 din 60 de cazuri pereche. Doar 6 din 15 descrieri au dus la fisierul corect pe primul loc. Pastram contextul la cerere pana la comparatia A3/A4.

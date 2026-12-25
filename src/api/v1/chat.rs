@@ -1017,7 +1017,7 @@ fn chat_access_error(err: AppError) -> Response {
 }
 
 async fn deliver_chat_response(
-    scope: Option<&RepoScope<'_>>,
+    scope: Option<&RepoScope>,
     response: &ChatCompletionResponse,
     stream: bool,
     capture: impl std::future::Future<Output = ()>,

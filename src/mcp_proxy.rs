@@ -159,7 +159,17 @@ impl McpProxy {
     pub async fn enqueue_for_session(
         self: &Arc<Self>,
         session_id: &str,
+        request: Value,
+    ) -> Result<Value> {
+        self.enqueue_for_session_scoped(session_id, request, Vec::new())
+            .await
+    }
+
+    pub(crate) async fn enqueue_for_session_scoped(
+        self: &Arc<Self>,
+        session_id: &str,
         mut request: Value,
+        checks: Vec<crate::repo_manager::scoped::RepoScope>,
     ) -> Result<Value> {
         let (child_id, client_id) = assign_child_id(&mut request, &self.next_id)?;
         let service = self.service.lock().await.clone().ok_or(ProxyShutdown)?;
@@ -206,6 +216,14 @@ impl McpProxy {
             let Some(response) = response else {
                 return;
             };
+            if let Err(err) = crate::repo_manager::scoped::RepoScope::revalidate_all(&checks) {
+                let denial = json!({
+                    "jsonrpc": "2.0", "id": client_id,
+                    "error": {"code": -32000, "message": err.message, "data": {"code": err.code}}
+                });
+                proxy.dispatch_to_session(&session_id, denial).await;
+                return;
+            }
             match response {
                 Ok(Some(mut payload)) => {
                     replace_response_id(&mut payload, client_id);

@@ -379,6 +379,12 @@ struct EncryptedChat {
 }
 
 fn encrypted_chat() -> Result<EncryptedChat, Box<dyn std::error::Error>> {
+    encrypted_chat_with_operations(&["chat_context"])
+}
+
+fn encrypted_chat_with_operations(
+    operations: &[&str],
+) -> Result<EncryptedChat, Box<dyn std::error::Error>> {
     use crate::auth::{AuthConfig, AuthRuntime, RepoAccessBinding};
     use crate::repo_encryption::{RepoEncryptionConfig, RepoEncryptionMode};
 
@@ -427,7 +433,7 @@ fn encrypted_chat() -> Result<EncryptedChat, Box<dyn std::error::Error>> {
                 principal_id: principal.into(),
                 credential_id: None,
                 required_scopes: vec![],
-                allowed_operations: vec!["chat_context".into()],
+                allowed_operations: operations.iter().map(|op| op.to_string()).collect(),
                 status: "active".into(),
                 expires_at_ms: None,
                 metadata_json: json!({}),
@@ -459,17 +465,71 @@ async fn encrypted_chat_isolates_identical_paths_and_principals(
     }
     for (i, headers) in fixture.headers.iter().enumerate() {
         for (j, id) in fixture.ids.iter().enumerate() {
-            let response = chat_completions_handler(
+            for stream in [false, true] {
+                let response = chat_completions_handler(
+                    State(fixture.state.clone()),
+                    headers.clone(),
+                    Query(RepoIdQuery {
+                        repo_id: Some(id.clone()),
+                    }),
+                    Json(serde_json::from_value(json!({
+                        "messages": [{"role":"user","content":"orchard"}],
+                        "stream": stream,
+                        "docdex": {"compress_results": true, "max_web_results": 0}
+                    }))?),
+                )
+                .await;
+                let status = response.status();
+                let body =
+                    String::from_utf8(response.into_body().collect().await?.to_bytes().to_vec())?;
+                if i == j {
+                    assert_eq!(status, StatusCode::OK, "{body}");
+                    assert!(body.contains("README.md"), "{body}");
+                    assert!(body.contains(markers[i]), "{body}");
+                    assert!(!body.contains(markers[1 - i]));
+                } else {
+                    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+                    assert!(!body.contains("README.md") && !body.contains("orchard"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn encrypted_dag_exports_isolate_identical_session_ids(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::api::v1::dag::{dag_export_handler, DagExportQuery};
+    use http_body_util::BodyExt;
+
+    let fixture = encrypted_chat_with_operations(&["open"])?;
+    let markers = ["orchardalpha", "orchardbeta"];
+    for (i, id) in fixture.ids.iter().enumerate() {
+        let repo = resolve_repo_context(&fixture.state, &fixture.headers[i], Some(id), None, false)
+            .map_err(|err| err.message)?;
+        let paths = crate::state_layout::resolve_state_paths_for_inspect(
+            repo.indexer.repo_root(),
+            Some(repo.indexer.state_dir().to_path_buf()),
+        )?;
+        crate::dag::logging::log_node(
+            paths.repo_root(),
+            "same-session",
+            "Observation",
+            &json!({"path":"README.md", "marker": markers[i]}),
+        )?;
+    }
+    for (i, headers) in fixture.headers.iter().enumerate() {
+        for (j, id) in fixture.ids.iter().enumerate() {
+            let response = dag_export_handler(
                 State(fixture.state.clone()),
                 headers.clone(),
-                Query(RepoIdQuery {
+                Query(DagExportQuery {
                     repo_id: Some(id.clone()),
+                    session_id: Some("same-session".into()),
+                    format: None,
+                    max_nodes: None,
                 }),
-                Json(serde_json::from_value(json!({
-                    "messages": [{"role":"user","content":"orchard"}],
-                    "stream": i == 1,
-                    "docdex": {"compress_results": true, "max_web_results": 0}
-                }))?),
             )
             .await;
             let status = response.status();
@@ -477,13 +537,80 @@ async fn encrypted_chat_isolates_identical_paths_and_principals(
                 String::from_utf8(response.into_body().collect().await?.to_bytes().to_vec())?;
             if i == j {
                 assert_eq!(status, StatusCode::OK, "{body}");
-                assert!(body.contains("README.md"), "{body}");
                 assert!(body.contains(markers[i]), "{body}");
                 assert!(!body.contains(markers[1 - i]));
             } else {
                 assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-                assert!(!body.contains("README.md") && !body.contains("orchard"));
+                assert!(
+                    !body.contains("README.md")
+                        && !body.contains("orchard")
+                        && !body.contains("same-session")
+                );
             }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn encrypted_conversation_exports_check_principal_and_both_stores(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::api::v1::conversations::conversation_export_handler;
+    use http_body_util::BodyExt;
+
+    let mut fixture = encrypted_chat_with_operations(&["admin"])?;
+    let state_dir = fixture.state.indexer.state_dir();
+    let store = crate::conversations::ConversationStore::new(state_dir);
+    let imported = store.import_session(serde_json::from_value(json!({
+        "source": "test", "messages": [{"role":"user", "content":"private orchard README.md"}]
+    }))?)?;
+    fixture.state.conversations = Some(crate::search::ConversationState {
+        store,
+        knowledge: crate::knowledge::KnowledgeStore::new(state_dir),
+        config: Default::default(),
+        max_wakeup_tokens: 256,
+        max_episodic_summaries: 2,
+        max_knowledge_facts: 2,
+        max_transcript_snippets: 2,
+    });
+    let other = resolve_repo_context(
+        &fixture.state,
+        &fixture.headers[1],
+        Some(&fixture.ids[1]),
+        None,
+        false,
+    )
+    .map_err(|err| err.message)?;
+    for (principal, mixed) in [(0, false), (1, false), (0, true)] {
+        let mut state = fixture.state.clone();
+        if mixed {
+            state.conversations.as_mut().unwrap().knowledge =
+                crate::knowledge::KnowledgeStore::new(other.indexer.state_dir());
+        }
+        let response = conversation_export_handler(
+            State(state),
+            axum::extract::Extension(crate::search::RequestId("test".into())),
+            fixture.headers[principal].clone(),
+            Query(crate::search::RepoIdQuery {
+                repo_id: Some(fixture.ids[0].clone()),
+                conversation_namespace: None,
+            }),
+            axum::extract::Path(imported.session_id.clone()),
+        )
+        .await
+        .into_response();
+        let status = response.status();
+        let body = String::from_utf8(response.into_body().collect().await?.to_bytes().to_vec())?;
+        if principal == 0 && !mixed {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert!(body.contains("private orchard README.md"), "{body}");
+        } else {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            assert!(
+                !body.contains("README.md")
+                    && !body.contains("orchard")
+                    && !body.contains(&imported.session_id)
+            );
         }
     }
     Ok(())

@@ -8,6 +8,7 @@ use crate::error::{
 };
 use crate::http_api::{app_error_response, json_error};
 use crate::mcp_proxy::SessionExpired;
+use crate::repo_manager::scoped::RepoScope;
 use crate::search::AppState;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -117,17 +118,39 @@ pub async fn mcp_request_handler(
         },
         None => None,
     };
-    match payload {
+    // A grant used early in a batch can be revoked while later calls run.
+    let mut checks = Vec::new();
+    let response = match payload {
         Value::Array(batch) => {
-            handle_mcp_batch(&state, router, &headers, session_id.as_deref(), batch).await
+            handle_mcp_batch(
+                &state,
+                router,
+                &headers,
+                session_id.as_deref(),
+                batch,
+                &mut checks,
+            )
+            .await
         }
         payload => {
-            match handle_mcp_single(&state, router, &headers, session_id.as_deref(), payload).await
+            match handle_mcp_single(
+                &state,
+                router,
+                &headers,
+                session_id.as_deref(),
+                payload,
+                &mut checks,
+            )
+            .await
             {
                 Ok(outcome) => outcome.into_response(),
                 Err(response) => response,
             }
         }
+    };
+    match RepoScope::revalidate_all(&checks) {
+        Ok(()) => response,
+        Err(err) => app_error_response(&err),
     }
 }
 
@@ -241,6 +264,7 @@ pub async fn mcp_message_handler(
         return unknown_or_expired_mcp_session_response();
     };
     let notification = is_notification(&payload, method.as_deref());
+    let mut checks = Vec::new();
     if method.as_deref() == Some("initialize") {
         normalize_initialize_payload(&mut payload);
         let root_uri = match extract_init_root(&payload) {
@@ -297,11 +321,10 @@ pub async fn mcp_message_handler(
                 }
             }
         }
-        if let Err(response) =
-            authorize_mcp_encrypted_repo(&state, &headers, &payload, Some(&bound_root)).await
-        {
-            return response;
-        }
+        checks = match authorize_mcp_encrypted_repo(&state, &headers, &payload, &bound_root).await {
+            Ok(checks) => checks,
+            Err(response) => return response,
+        };
     }
     if notification {
         let result = if is_cancellation_notification(method.as_deref()) {
@@ -322,7 +345,10 @@ pub async fn mcp_message_handler(
             ),
         };
     }
-    match router.enqueue_for_session(&session_id, payload).await {
+    match router
+        .enqueue_for_session_scoped(&session_id, payload, checks)
+        .await
+    {
         Ok(ack) => Json(ack).into_response(),
         Err(err) => mcp_proxy_failure_response(err),
     }
@@ -506,6 +532,7 @@ async fn handle_mcp_batch(
     headers: &HeaderMap,
     session_id: Option<&str>,
     batch: Vec<Value>,
+    checks: &mut Vec<RepoScope>,
 ) -> Response {
     if batch.is_empty() {
         return json_error(
@@ -526,7 +553,7 @@ async fn handle_mcp_batch(
     }
     let mut responses = Vec::new();
     for payload in batch {
-        match handle_mcp_single(state, router, headers, session_id, payload).await {
+        match handle_mcp_single(state, router, headers, session_id, payload, checks).await {
             Ok(outcome) => {
                 if let Some(response) = outcome.response {
                     responses.push(response);
@@ -548,6 +575,7 @@ async fn handle_mcp_single(
     headers: &HeaderMap,
     session_id: Option<&str>,
     mut payload: Value,
+    checks: &mut Vec<RepoScope>,
 ) -> Result<McpCallOutcome, Response> {
     if !payload.is_object() {
         return Err(json_error(
@@ -635,7 +663,6 @@ async fn handle_mcp_single(
             }
             Err(err) => return Err(app_error_response(&err)),
         };
-        authorize_mcp_encrypted_repo(state, headers, &payload, Some(&repo_root)).await?;
         let issued_session_id = router.create_direct_session().await.map_err(|err| {
             json_error(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -730,7 +757,7 @@ async fn handle_mcp_single(
                 ));
             }
         }
-        authorize_mcp_encrypted_repo(state, headers, &payload, Some(&bound_root)).await?;
+        checks.extend(authorize_mcp_encrypted_repo(state, headers, &payload, &bound_root).await?);
         if notification {
             let result = if cancellation_notification {
                 router
@@ -781,7 +808,7 @@ async fn handle_mcp_single(
                 .await
                 .map_err(|err| app_error_response(&err))?
         };
-    authorize_mcp_encrypted_repo(state, headers, &payload, Some(&repo_root)).await?;
+    checks.extend(authorize_mcp_encrypted_repo(state, headers, &payload, &repo_root).await?);
     match router.call(Some(&repo_root), None, payload).await {
         Ok(response) => Ok(McpCallOutcome {
             response: Some(response),
@@ -795,14 +822,11 @@ async fn authorize_mcp_encrypted_repo(
     state: &AppState,
     headers: &HeaderMap,
     payload: &Value,
-    repo_root: Option<&PathBuf>,
-) -> Result<(), Response> {
-    if !state.repo_encryption.is_enabled() || extract_method(payload) == Some("initialize") {
-        return Ok(());
+    repo_root: &std::path::Path,
+) -> Result<Vec<RepoScope>, Response> {
+    if !state.repo_encryption.is_enabled() {
+        return Ok(Vec::new());
     }
-    let Some(repo_root) = repo_root else {
-        return Ok(());
-    };
     let repo_id = match crate::repo_manager::repo_fingerprint_sha256(repo_root) {
         Ok(repo_id) => repo_id,
         Err(err) => {
@@ -814,21 +838,28 @@ async fn authorize_mcp_encrypted_repo(
         }
     };
     let operation = mcp_operation(payload).map_err(|err| app_error_response(&err))?;
-    state
-        .auth
-        .authorize_repo_access(headers, &repo_id, operation)
+    let scope = RepoScope::authorize(&state.auth, headers, &repo_id, operation)
         .await
         .map_err(|err| app_error_response(&err))?;
-    if extract_method(payload) == Some("tools/call")
-        && payload.pointer("/params/name").and_then(Value::as_str) == Some("docdex_task_context")
-    {
-        state
-            .auth
-            .authorize_repo_access(headers, &repo_id, RepoOperation::Open)
-            .await
+    let tool = payload.pointer("/params/name").and_then(Value::as_str);
+    if tool == Some("docdex_task_context") {
+        let open = scope
+            .for_operation(RepoOperation::Open)
             .map_err(|err| app_error_response(&err))?;
+        return Ok(vec![scope, open]);
     }
-    Ok(())
+    // Never report a completed mutation as failed just because a grant changed.
+    if matches!(
+        operation,
+        RepoOperation::Search
+            | RepoOperation::Snippet
+            | RepoOperation::Open
+            | RepoOperation::ChatContext
+    ) || tool == Some("docdex_conversation_export")
+    {
+        return Ok(vec![scope]);
+    }
+    Ok(Vec::new())
 }
 
 fn mcp_operation(payload: &Value) -> Result<RepoOperation, AppError> {
@@ -1255,12 +1286,13 @@ mod tests {
     #[tokio::test]
     async fn encrypted_task_context_requires_search_and_open(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let _guard = crate::setup::test_support::ENV_LOCK.lock();
-        std::env::set_var("DOCDEX_AUTH_SERVICE_TOKEN", "task-context-test-token");
         let (mut state, temp) = build_test_state().await?;
         state.repo_encryption.encryption_mode =
             crate::repo_encryption::RepoEncryptionMode::ApplicationManagedEncryption;
         let mut config = crate::auth::AuthConfig::default();
+        let token_env = format!("DOCDEX_TEST_{}", uuid::Uuid::new_v4().simple());
+        std::env::set_var(&token_env, "task-context-test-token");
+        config.service_token.token_env = token_env.clone();
         config.service_token.enabled = true;
         config.service_token.encrypted_repo_data_access = true;
         state.auth = crate::auth::AuthRuntime::new_for_tests(config, temp.path());
@@ -1287,18 +1319,37 @@ mod tests {
         );
         let payload = json!({"method":"tools/call","params":{"name":"docdex_task_context"}});
         assert!(
-            authorize_mcp_encrypted_repo(&state, &headers, &payload, Some(&root))
+            authorize_mcp_encrypted_repo(&state, &headers, &payload, &root)
                 .await
                 .is_err()
         );
         binding.allowed_operations.push("open".into());
+        state.auth.access_store().upsert_binding(binding.clone())?;
+        let checks = authorize_mcp_encrypted_repo(&state, &headers, &payload, &root)
+            .await
+            .map_err(|_| "task context should be authorized")?;
+        std::env::remove_var(token_env);
+        RepoScope::revalidate_all(&checks)?;
+        binding.allowed_operations.pop();
         state.auth.access_store().upsert_binding(binding)?;
-        assert!(
-            authorize_mcp_encrypted_repo(&state, &headers, &payload, Some(&root))
-                .await
-                .is_ok()
-        );
-        std::env::remove_var("DOCDEX_AUTH_SERVICE_TOKEN");
+        let err = RepoScope::revalidate_all(&checks).unwrap_err();
+        assert_eq!(err.code, ERR_SCOPE_DENIED);
+        assert!(err.details.is_none());
+        let router = state.mcp_router.as_ref().unwrap();
+        let (session, mut rx) = router.create_session().await?;
+        router.bind_session(&session, &root).await?;
+        let mut request = payload;
+        request["id"] = json!(17);
+        request["jsonrpc"] = json!("2.0");
+        router
+            .enqueue_for_session_scoped(&session, request, checks)
+            .await?;
+        let denied = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await?
+            .expect("queued response");
+        assert_eq!(denied["id"], 17);
+        assert_eq!(denied["error"]["data"]["code"], ERR_SCOPE_DENIED);
+        assert!(denied.get("result").is_none());
         Ok(())
     }
 

@@ -2,11 +2,11 @@
 
 **Sprint 1 · 25 decembrie 2026** · [Audit si dovezi pentru fiecare ID](15-current-state-audit.md) · [Plan de consolidare](16-consolidation-plan.md) · [Pregatirea lansarii](17-release-readiness.md)
 
-14 finalizate, 16 partiale, 12 neincepute si 10 amanate conform propunerii. Starea indica acoperirea livrabilului individual. Verificarile transversale si decizia de lansare raman separate. La schimbarea unui statut actualizeaza si dovada din 15 si totalurile din README si 16.
+15 finalizate, 15 partiale, 12 neincepute si 10 amanate conform propunerii. Starea indica acoperirea livrabilului individual. Verificarile transversale si decizia de lansare raman separate. La schimbarea unui statut actualizeaza si dovada din 15 si totalurile din README si 16.
 
 Coloanele Implementare si Acceptare redau planul initial. ID-urile si dependintele sunt stabile. Zilele reprezinta estimarile initiale cu cod, teste, review si documentatie pentru un inginer familiarizat cu proiectul. Caile Rust sunt relative la src.
 
-**Prioritate curenta.** [T47](06-evidence-memory.md) a trecut testele locale. Completeaza T06 si T11, apoi ia decizia T16 pe contextul v0 existent. [Comparatia cu originalul](14-context-intelligence.md#inainte-de-t13) ramane deschisa. T48 este primul experiment optional dupa T16.
+**Prioritate curenta.** [T47](06-evidence-memory.md) si [T06](16-consolidation-plan.md) au trecut testele locale. Completeaza T11, apoi ia decizia T16 pe contextul v0 existent. [Comparatia cu originalul](14-context-intelligence.md#inainte-de-t13) ramane deschisa. T48 este primul experiment optional dupa T16.
 
 P0 acopera etapele 0 si 1. P1 acopera etapele 2–5. T43–T46 sunt obligatorii pentru lansare. T24–T25 si T40–T42 se activeaza doar pentru suportul declarat. Un experiment poate fi inchis cu rezultat negativ si fallback documentat. T48–T52 sunt P2 si nu blocheaza 1.0.
 
@@ -21,7 +21,7 @@ P0 acopera etapele 0 si 1. P1 acopera etapele 2–5. T43–T46 sunt obligatorii 
 | T03 | Finalizat | T02 | 2-3 | **Baseline publicabil** · metrics + benches | Captureaza apeluri, tokeni, ranguri, rezultat patch si consum local. Separa cache rece si cald. | Raport pereche regenerabil din JSONL redactat. Publica local valorile de baza si intervalele. |
 | T04 | Finalizat | T01 | 2-4 | **Corecteaza caile Git** · diff.rs + waterfall | Parseaza starea pe sectiune, un singur prefix si ambele cai. Pastreaza stergeri si rename fara hunks. | Fixture cu a/x.ts, delete, rename, spatii, UTF-8 si continut +++ verifica radacinile in toate cele trei moduri. |
 | T05 | Finalizat | T01 | 2-3 | **Verifica politica MCP** · mcp_tool_policy + mcp_server | Compara lista serializata efectiv cu politica. Acopera capabilitati conditionale si nume necunoscute. | Nume duplicat sau operatie fara politica esueaza in CI. Clientul vechi pastreaza tool-urile. |
-| T06 | Partial | T05 | 2-4 | **Izoleaza noile operatii** · auth + repo_manager | Deriva scope din repo autorizat. Verifica fiecare sursa compusa, inclusiv cache, map, refs si export. | Doua repo-uri cu aceeasi cale relativa si principalii A/B nu se intersecteaza. Refuzul nu dezvaluie continut. |
+| T06 | Finalizat | T05 | 2-4 | **Izoleaza noile operatii** · auth + repo_manager | Deriva scope din repo autorizat. Verifica fiecare sursa compusa, inclusiv cache, map, refs si export. | Doua repo-uri cu aceeasi cale relativa si principalii A/B nu se intersecteaza. Refuzul nu dezvaluie continut. |
 | T07 | Finalizat | T06 | 3-5 | **Manifest pentru trafic extern** · orchestrator/web + llm + mswarm_telemetry | Inventariaza destinatii, campuri, scop si politici active. Introdu preview cu valori mascate si estimari. Blocheaza implicit iesirea pentru noile fluxuri. | Transport simulat compara campurile previzualizate cu cele trimise. Offline, refuz sau secret sintetic implica zero transmisii. |
 | T47 | Finalizat | T01 | 2-3 | **Fereastra de recall** · memory/db + ops | Reproduce F2. Compara filtrare curenta cu largirea limitata inainte de penalizare. Pastreaza istoricul explicit. | k=1 si k=5 cu fereastra plina de versiuni vechi. Verifica checksum dupa compactare dry-run si marcajul de rezultat partial. |
 
