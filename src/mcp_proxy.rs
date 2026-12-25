@@ -1,5 +1,6 @@
 use crate::error::{AppError, ERR_BACKOFF_REQUIRED};
 use crate::mcp_server::McpService;
+use crate::repo_manager::scoped::RepoScope;
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -10,6 +11,50 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch, Mutex, OwnedMutexGuard, OwnedSemaphorePermit, RwLock, Semaphore};
+
+/// Keep the grant with the result through both queues until the SSE consumer polls it.
+pub(crate) struct PendingResponse {
+    payload: Value,
+    checks: Vec<RepoScope>,
+}
+
+#[cfg(test)]
+impl From<Value> for PendingResponse {
+    fn from(payload: Value) -> Self {
+        Self {
+            payload,
+            checks: Vec::new(),
+        }
+    }
+}
+
+impl PendingResponse {
+    pub(crate) fn deliver(self) -> Value {
+        match RepoScope::revalidate_all(&self.checks) {
+            Ok(()) => self.payload,
+            Err(err) => json!({
+                "jsonrpc": "2.0", "id": self.payload["id"],
+                "error": {"code": -32000, "message": err.message, "data": {"code": err.code}}
+            }),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum SessionSender {
+    // Preserve the public in-process API for callers with no SSE transport.
+    Direct(mpsc::Sender<Value>),
+    Queued(mpsc::Sender<PendingResponse>),
+}
+
+impl SessionSender {
+    pub(crate) fn try_send(&self, response: PendingResponse) -> Result<(), ()> {
+        match self {
+            Self::Direct(tx) => tx.try_send(response.deliver()).map_err(|_| ()),
+            Self::Queued(tx) => tx.try_send(response).map_err(|_| ()),
+        }
+    }
+}
 
 const MCP_PROXY_TIMEOUT_SECS_DEFAULT: u64 = 30;
 const MCP_PROXY_WEB_RESEARCH_TIMEOUT_SECS_DEFAULT: u64 = 120;
@@ -40,7 +85,7 @@ struct SessionEntry {
     // The router owns idle expiry while its binding exists. A weak reference
     // lets the proxy reap orphans if binding or teardown is interrupted.
     router_owner: Weak<()>,
-    sender: mpsc::Sender<Value>,
+    sender: SessionSender,
     last_active: Instant,
     cancel: watch::Sender<bool>,
     serial: Arc<Mutex<()>>,
@@ -169,7 +214,7 @@ impl McpProxy {
         self: &Arc<Self>,
         session_id: &str,
         mut request: Value,
-        checks: Vec<crate::repo_manager::scoped::RepoScope>,
+        checks: Vec<RepoScope>,
     ) -> Result<Value> {
         let (child_id, client_id) = assign_child_id(&mut request, &self.next_id)?;
         let service = self.service.lock().await.clone().ok_or(ProxyShutdown)?;
@@ -216,25 +261,17 @@ impl McpProxy {
             let Some(response) = response else {
                 return;
             };
-            if let Err(err) = crate::repo_manager::scoped::RepoScope::revalidate_all(&checks) {
-                let denial = json!({
-                    "jsonrpc": "2.0", "id": client_id,
-                    "error": {"code": -32000, "message": err.message, "data": {"code": err.code}}
-                });
-                proxy.dispatch_to_session(&session_id, denial).await;
-                return;
-            }
-            match response {
+            let payload = match response {
                 Ok(Some(mut payload)) => {
                     replace_response_id(&mut payload, client_id);
-                    proxy.dispatch_to_session(&session_id, payload).await;
+                    payload
                 }
-                Ok(None) => {}
-                Err(err) => {
-                    let payload = mcp_proxy_error_response(client_id, &err);
-                    proxy.dispatch_to_session(&session_id, payload).await;
-                }
-            }
+                Ok(None) => return,
+                Err(err) => mcp_proxy_error_response(client_id, &err),
+            };
+            proxy
+                .dispatch_to_session(&session_id, PendingResponse { payload, checks })
+                .await;
         });
         Ok(json!({
             "accepted": true,
@@ -248,28 +285,41 @@ impl McpProxy {
     }
 
     pub async fn create_session(&self) -> (String, mpsc::Receiver<Value>) {
-        self.create_owned_session(Weak::new()).await
+        let (tx, rx) = mpsc::channel(64);
+        (
+            self.register_session(Weak::new(), SessionSender::Direct(tx))
+                .await,
+            rx,
+        )
     }
 
     pub(crate) async fn create_owned_session(
         &self,
         router_owner: Weak<()>,
-    ) -> (String, mpsc::Receiver<Value>) {
-        let session_id = format!("mcp-{}", uuid::Uuid::new_v4());
+    ) -> (String, mpsc::Receiver<PendingResponse>) {
         let (tx, rx) = mpsc::channel(64);
+        (
+            self.register_session(router_owner, SessionSender::Queued(tx))
+                .await,
+            rx,
+        )
+    }
+
+    async fn register_session(&self, router_owner: Weak<()>, sender: SessionSender) -> String {
+        let session_id = format!("mcp-{}", uuid::Uuid::new_v4());
         let (cancel, _cancel_rx) = watch::channel(false);
         self.sessions.write().await.insert(
             session_id.clone(),
             SessionEntry {
                 router_owner,
-                sender: tx,
+                sender,
                 last_active: Instant::now(),
                 cancel,
                 serial: Arc::new(Mutex::new(())),
                 requests: HashMap::new(),
             },
         );
-        (session_id, rx)
+        session_id
     }
 
     async fn handle_request_with_timeout(
@@ -307,7 +357,7 @@ impl McpProxy {
         }
     }
 
-    async fn dispatch_to_session(&self, session_id: &str, payload: Value) {
+    async fn dispatch_to_session(&self, session_id: &str, payload: PendingResponse) {
         let should_evict = {
             let mut sessions = self.sessions.write().await;
             let Some(entry) = sessions.get_mut(session_id) else {
@@ -1385,6 +1435,9 @@ mod tests {
             .expect("proxy session")
             .sender
             .clone();
+        let SessionSender::Direct(sender) = sender else {
+            panic!("expected direct sender")
+        };
         for sequence in 0..64 {
             sender.try_send(json!({ "sequence": sequence }))?;
         }

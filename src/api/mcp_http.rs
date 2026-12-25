@@ -7,7 +7,7 @@ use crate::error::{
     ERR_SCOPE_DENIED,
 };
 use crate::http_api::{app_error_response, json_error};
-use crate::mcp_proxy::SessionExpired;
+use crate::mcp_proxy::{PendingResponse, SessionExpired};
 use crate::repo_manager::scoped::RepoScope;
 use crate::search::AppState;
 use axum::extract::{Query, State};
@@ -37,7 +37,7 @@ struct McpCallOutcome {
 }
 
 struct McpSseStream {
-    inner: ReceiverStream<Value>,
+    inner: ReceiverStream<PendingResponse>,
     router: std::sync::Arc<crate::mcp::McpProxyRouter>,
     session_id: String,
 }
@@ -49,9 +49,9 @@ impl tokio_stream::Stream for McpSseStream {
         mut self: Pin<&mut Self>,
         context: &mut TaskContext<'_>,
     ) -> Poll<Option<Self::Item>> {
-        Pin::new(&mut self.inner)
-            .poll_next(context)
-            .map(|item| item.map(|payload| Ok(Event::default().data(payload.to_string()))))
+        Pin::new(&mut self.inner).poll_next(context).map(|item| {
+            item.map(|payload| Ok(Event::default().data(payload.deliver().to_string())))
+        })
     }
 }
 
@@ -190,7 +190,7 @@ pub async fn mcp_sse_handler(State(state): State<AppState>) -> Response {
             "mcp proxy is not enabled",
         );
     };
-    let (session_id, rx) = match router.create_session().await {
+    let (session_id, rx) = match router.create_sse_session().await {
         Ok(session) => session,
         Err(err) => {
             return json_error(
@@ -1330,13 +1330,8 @@ mod tests {
             .map_err(|_| "task context should be authorized")?;
         std::env::remove_var(token_env);
         RepoScope::revalidate_all(&checks)?;
-        binding.allowed_operations.pop();
-        state.auth.access_store().upsert_binding(binding)?;
-        let err = RepoScope::revalidate_all(&checks).unwrap_err();
-        assert_eq!(err.code, ERR_SCOPE_DENIED);
-        assert!(err.details.is_none());
         let router = state.mcp_router.as_ref().unwrap();
-        let (session, mut rx) = router.create_session().await?;
+        let (session, mut rx) = router.create_sse_session().await?;
         router.bind_session(&session, &root).await?;
         let mut request = payload;
         request["id"] = json!(17);
@@ -1344,9 +1339,13 @@ mod tests {
         router
             .enqueue_for_session_scoped(&session, request, checks)
             .await?;
-        let denied = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        let queued = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
             .await?
             .expect("queued response");
+        // Both queues have accepted the reply, but the client has not consumed it.
+        binding.allowed_operations.pop();
+        state.auth.access_store().upsert_binding(binding)?;
+        let denied = queued.deliver();
         assert_eq!(denied["id"], 17);
         assert_eq!(denied["error"]["data"]["code"], ERR_SCOPE_DENIED);
         assert!(denied.get("result").is_none());

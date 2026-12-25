@@ -1,4 +1,4 @@
-use crate::mcp_proxy::{McpProxy, ProxyShutdown, SessionExpired};
+use crate::mcp_proxy::{McpProxy, PendingResponse, ProxyShutdown, SessionExpired, SessionSender};
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -76,7 +76,7 @@ pub(crate) struct McpProxyConfig {
 
 struct RouterSession {
     activity: Arc<()>,
-    sender: Option<mpsc::Sender<Value>>,
+    sender: Option<SessionSender>,
     last_active: Instant,
     binding: Option<SessionBinding>,
     pending_initialize: Option<Value>,
@@ -111,28 +111,30 @@ impl McpProxyRouter {
     }
 
     pub async fn create_session(&self) -> Result<(String, mpsc::Receiver<Value>)> {
-        let session_id = format!("mcp-{}", uuid::Uuid::new_v4());
         let (tx, rx) = mpsc::channel(64);
-        let mut sessions = self.sessions.write().await;
-        if sessions.len() >= self.max_sessions.load(Ordering::Relaxed) {
-            return Err(anyhow!("mcp session capacity reached"));
-        }
-        sessions.insert(
-            session_id.clone(),
-            RouterSession {
-                activity: Arc::new(()),
-                sender: Some(tx),
-                last_active: Instant::now(),
-                binding: None,
-                pending_initialize: None,
-                bind_lock: Arc::new(Mutex::new(())),
-                next_binding_generation: 0,
-            },
-        );
-        Ok((session_id, rx))
+        Ok((
+            self.register_session(Some(SessionSender::Direct(tx)))
+                .await?,
+            rx,
+        ))
+    }
+
+    pub(crate) async fn create_sse_session(
+        &self,
+    ) -> Result<(String, mpsc::Receiver<PendingResponse>)> {
+        let (tx, rx) = mpsc::channel(64);
+        Ok((
+            self.register_session(Some(SessionSender::Queued(tx)))
+                .await?,
+            rx,
+        ))
     }
 
     pub async fn create_direct_session(&self) -> Result<String> {
+        self.register_session(None).await
+    }
+
+    async fn register_session(&self, sender: Option<SessionSender>) -> Result<String> {
         let session_id = format!("mcp-{}", uuid::Uuid::new_v4());
         let mut sessions = self.sessions.write().await;
         if sessions.len() >= self.max_sessions.load(Ordering::Relaxed) {
@@ -142,7 +144,7 @@ impl McpProxyRouter {
             session_id.clone(),
             RouterSession {
                 activity: Arc::new(()),
-                sender: None,
+                sender,
                 last_active: Instant::now(),
                 binding: None,
                 pending_initialize: None,
@@ -608,10 +610,10 @@ impl McpProxyRouter {
     async fn forward_to_session(
         &self,
         session_id: &str,
-        sender: &mpsc::Sender<Value>,
+        sender: &SessionSender,
         binding_generation: u64,
         child_session_id: &str,
-        payload: Value,
+        payload: PendingResponse,
     ) {
         let should_evict = {
             let mut sessions = self.sessions.write().await;
@@ -1019,10 +1021,13 @@ mod tests {
                 entry.binding.clone().expect("child binding"),
             )
         };
+        let SessionSender::Direct(tx) = &sender else {
+            panic!("expected direct sender")
+        };
         for sequence in 0..64 {
-            sender.try_send(serde_json::json!({ "sequence": sequence }))?;
+            tx.try_send(serde_json::json!({ "sequence": sequence }))?;
         }
-        assert_eq!(sender.capacity(), 0, "test must saturate response channel");
+        assert_eq!(tx.capacity(), 0, "test must saturate response channel");
 
         tokio::time::timeout(
             Duration::from_secs(1),
@@ -1031,7 +1036,7 @@ mod tests {
                 &sender,
                 binding.generation,
                 &binding.child_session_id,
-                serde_json::json!({ "overflow": true }),
+                PendingResponse::from(serde_json::json!({ "overflow": true })),
             ),
         )
         .await?;
