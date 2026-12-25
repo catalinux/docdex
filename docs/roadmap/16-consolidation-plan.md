@@ -19,6 +19,20 @@ C1 ([T47](06-evidence-memory.md)) si C2 (T06/T07) au trecut testele locale pe Wi
 
 **Dovezi C2.** [Testele A/B](../../src/api/v1/chat_tests.rs) folosesc aceeasi cale relativa in chat JSON si streaming, acelasi ID de sesiune la export DAG si un export de conversatie cu surse din repo-uri diferite. Pentru repo-uri criptate, exportul DAG cere `open`, iar exportul conversatiei cere `admin`. [MCP](../../src/api/mcp_http.rs) reverifica permisiunile de citire la returnarea raspunsului sau a lotului si [la livrarea evenimentului SSE](../../src/mcp_proxy.rs). Testul revoca doar `open` dupa trecerea raspunsului prin ambele cozi, pastrand `search`. [Manifestul](../../src/egress.rs) verifica zero apeluri catre transportul simulat in modul offline. [Testele de protocol](../../scripts/evaluation/test_surfaces.py) verifica izolarea sesiunilor de context local. Contextul v0 ramane indisponibil pe repo-uri criptate.
 
+### T11 reconciliere fara watcher
+
+**Windows verificat local. WSL si Linux raman deschise.** [Testul](../../src/index/content.rs#L468) modifica `one.rs` de doua ori pastrand dimensiunea si data. Dupa stergere verifica lipsa continutului, simbolurilor si arborelui sintactic, apoi inchide si redeschide indexul de pe disc fara reindexare. Tabelul arata prefixele identificatorilor si toate rezultatele pentru `alpha`, `bravo` si `gamma`.
+
+| Etapa | Generatie | SHA-256 | Rezultate |
+|---|---|---|---|
+| Initial | `cb7cc3b3` | `d60d63387e1f` | `alpha` → `one.rs` |
+| Reconciliere completa | `5e11172a` | `a05710d8c37f` | `bravo` → `one.rs` |
+| Verificare in lot | `4369d68d` | `a78d12ebe30c` | `gamma` → `one.rs` |
+| Stergere si reconciliere | `7c428c75` | absent | niciunul |
+| Redeschidere | `7c428c75` | absent | niciunul |
+
+[Workflow-ul de verificare](../../.github/workflows/vue-windows.yml) salveaza raportul complet pentru Windows si Linux in artefacte separate `t11-<OS>-<revizie>`. Pentru reproducere locala, seteaza `DOCDEX_T11_REPORT` la o cale absoluta de fisier JSON intr-un director existent, apoi ruleaza `cargo test --locked --lib same_timestamp_and_size_are_verified_without_watcher`. Pentru proba WSL ruleaza testul in distributia Linux din WSL si verifica valoarea `wsl` a campului `platform` in raport.
+
 **Iesire din Sprint 1.** C1–C3 trec pe matricea declarata si C4 produce o comparatie reproductibila. Pentru orice tinta de cautare ratata consemnam cauza si decizia de a restrange sau continua. Pragurile din [14](14-context-intelligence.md) raman tinte de produs. T16 are criteriu separat.
 
 ## Sprint 2 · Decizia asupra contextului

@@ -9,7 +9,7 @@
 | Control | Stare la Sprint 1 | Proba ceruta pentru inchidere | Responsabil propus |
 |---|---|---|---|
 | Build si teste de baza | Partial · build Windows dev, 104/104 teste de evaluare trecute cu Python 3.13, PyMuPDF si Tesseract | Repeta suitele Rust si evaluarea pe fiecare platforma asumata, cu aceeasi revizie pentru binar, daemon si rezultate. Ataseaza omisiuni si justificari. | CI |
-| Corectitudine T47, T11 | Partial · T47 verificat local, lipsesc rezultatele T11 pe WSL/Linux | Teste k=1/5, istoric, rezultat partial, simulare fara scrieri, stergere si editare fara watcher pe cele trei medii | Memorie si index |
+| Corectitudine T47, T11 | Partial · T47 verificat local, [T11 pe Windows](16-consolidation-plan.md#t11-reconciliere-fara-watcher) verificat fara watcher, lipsesc rezultatele WSL si Linux | Teste k=1/5, istoric, rezultat partial, simulare fara scrieri, stergere si editare fara watcher pe cele trei medii | Memorie si index |
 | Valoare T16, T34, T35 | Deschis · masuratori de cautare si pilot limitat | Experimente A si C, v1 pe corpus separat si B doar daca intra modelul optional. Aplica pragurile din [03](03-evaluation-framework.md) sau restrange explicit produsul si actualizeaza dependintele. | Evaluare |
 | Migrare T17–T20 si memorie T26–T30 | Deschis · mecanisme locale, fara restaurare integrata demonstrata | Urmeaza [12](12-migration-strategy.md) pe o copie 0.2.103 cu doua worktree-uri. Compara datele, permisiunile si proiectiile dupa intrerupere, upgrade si downgrade. | Stocare |
 | Continuitate T36–T39 | Partial · graf de sesiune accesibil | Doua sesiuni si doi clienti refac aceeasi stare fara aprobari transferate. Verifica expirare, revocare si delta fata de manifestul intreg. | MCP |

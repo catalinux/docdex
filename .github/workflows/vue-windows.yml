@@ -43,7 +43,17 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Full library regression suite
+        env:
+          DOCDEX_T11_REPORT: ${{ runner.temp }}/t11-reconciliation.json
         run: cargo test --locked --lib
+
+      - name: Save watcher-free reconciliation evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: t11-${{ runner.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/t11-reconciliation.json
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Git diff integration tests
         run: cargo test --locked --test diff_collect
@@ -105,7 +115,17 @@ jobs:
           shared-key: windows-library-tests
 
       - name: Full Windows library regression suite
+        env:
+          DOCDEX_T11_REPORT: ${{ runner.temp }}/t11-reconciliation.json
         run: cargo test --locked --lib
+
+      - name: Save watcher-free reconciliation evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: t11-${{ runner.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/t11-reconciliation.json
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Git diff integration tests
         run: cargo test --locked --test diff_collect

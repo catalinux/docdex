@@ -413,6 +413,57 @@ mod tests {
         Ok(())
     }
 
+    fn reconciliation_snapshot(
+        index: &Indexer,
+        phase: &str,
+        expected: Option<&str>,
+    ) -> Result<serde_json::Value> {
+        let generation = index.generation();
+        assert!(!generation.partial, "{phase}");
+        let mut results = std::collections::BTreeMap::new();
+        for term in ["alpha", "bravo", "gamma"] {
+            let hits = index.search(term, 2)?;
+            let paths: Vec<_> = hits
+                .into_iter()
+                .map(|hit| {
+                    assert_eq!(
+                        hit.content_verification,
+                        ContentVerification::Verified,
+                        "{phase}"
+                    );
+                    hit.rel_path
+                })
+                .collect();
+            if expected == Some(term) {
+                assert_eq!(paths, ["one.rs"], "{phase}: {term}");
+            } else {
+                assert!(paths.is_empty(), "{phase}: {term}");
+            }
+            results.insert(term, paths);
+        }
+        let digest = index
+            .indexed_stamp("one.rs")
+            .and_then(|stamp| stamp.digest)
+            .map(hex::encode);
+        let source = index.read_verified_source("one.rs", 100)?;
+        if let Some(term) = expected {
+            let (text, verified, observed) = source.expect("verified source");
+            assert_eq!(text, format!("pub fn {term}() {{}}"));
+            assert_eq!(digest.as_ref(), Some(&verified));
+            assert_eq!(generation, observed);
+        } else {
+            assert!(source.is_none());
+            assert!(index.indexed_stamp("one.rs").is_none());
+            assert!(index.snapshot_with_snippet("one.rs", None, 2)?.is_none());
+            assert!(index.read_symbols("one.rs")?.is_none());
+            assert!(index.read_ast("one.rs", 100)?.is_none());
+        }
+        Ok(serde_json::json!({
+            "phase": phase, "generation": generation.id, "sha256": digest,
+            "documents": index.num_docs(), "results": results,
+        }))
+    }
+
     #[tokio::test]
     async fn same_timestamp_and_size_are_verified_without_watcher() -> Result<()> {
         let repo = tempfile::tempdir()?;
@@ -430,13 +481,18 @@ mod tests {
         let index = open()?;
         index.reindex_all_blocking()?;
         index.reconcile_all_blocking()?;
-        let time = fs::metadata(&path)?.modified()?;
+        let initial = reconciliation_snapshot(&index, "initial", Some("alpha"))?;
+        let original = fs::metadata(&path)?;
+        let time = original.modified()?;
         drop(index);
         fs::write(&path, "pub fn bravo() {}")?;
         fs::OpenOptions::new()
             .write(true)
             .open(&path)?
             .set_times(fs::FileTimes::new().set_modified(time))?;
+        let edited = fs::metadata(&path)?;
+        assert_eq!(original.len(), edited.len());
+        assert_eq!(time, edited.modified()?);
         let index = open()?;
         assert!(!index.needs_reconciliation()?);
         let (hits, mut query) = index.search_with_query_meta("alpha", 2)?;
@@ -455,9 +511,9 @@ mod tests {
             .iter()
             .all(|m| m.file != "one.rs"));
         index.reconcile_all_blocking()?;
-        let hits = index.search("bravo", 2)?;
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].content_verification, ContentVerification::Verified);
+        let reconciled = reconciliation_snapshot(&index, "reconciled", Some("bravo"))?;
+        assert_ne!(initial["generation"], reconciled["generation"]);
+        assert_ne!(initial["sha256"], reconciled["sha256"]);
         let stamp = index
             .file_stamps
             .lock()
@@ -483,12 +539,48 @@ mod tests {
             .any(|s| s.name == "bravo"));
         assert!(index.read_ast("one.rs", 100)?.is_some());
         fs::write(&path, "pub fn gamma() {}")?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .set_times(fs::FileTimes::new().set_modified(time))?;
+        assert!(!index.needs_reconciliation()?);
         index.verify_batch("", 32)?;
-        assert_eq!(index.search("gamma", 2)?.len(), 1);
-        fs::remove_file(path)?;
+        let batch = reconciliation_snapshot(&index, "verified_batch", Some("gamma"))?;
+        assert_ne!(reconciled["generation"], batch["generation"]);
+        let documents = index.num_docs();
+
+        fs::remove_file(&path)?;
+        assert!(index.needs_reconciliation()?);
+        assert!(index.search("gamma", 2)?.is_empty());
         index.reconcile_all_blocking()?;
-        assert!(index.read_symbols("one.rs")?.is_none());
-        assert!(index.indexed_stamp("one.rs").is_none());
+        let deleted = reconciliation_snapshot(&index, "deleted", None)?;
+        assert_ne!(batch["generation"], deleted["generation"]);
+        assert_eq!(index.num_docs() + 1, documents);
+        drop(index);
+
+        // Reopen the persisted generation without reindexing or starting a watcher.
+        let index = open()?;
+        assert!(!index.needs_reconciliation()?);
+        let reopened = reconciliation_snapshot(&index, "reopened", None)?;
+        assert_eq!(deleted["generation"], reopened["generation"]);
+        assert_eq!(index.num_docs() + 1, documents);
+
+        if let Some(output) = std::env::var_os("DOCDEX_T11_REPORT") {
+            let platform = if cfg!(target_os = "linux")
+                && fs::read_to_string("/proc/sys/kernel/osrelease")
+                    .is_ok_and(|s| s.to_lowercase().contains("microsoft"))
+            {
+                "wsl"
+            } else {
+                std::env::consts::OS
+            };
+            let report = serde_json::json!({
+                "platform": platform, "watcher": false, "path": "one.rs",
+                "bytes": original.len(), "mtime_preserved": true,
+                "steps": [initial, reconciled, batch, deleted, reopened],
+            });
+            fs::write(output, serde_json::to_vec_pretty(&report)?)?;
+        }
         Ok(())
     }
 }
