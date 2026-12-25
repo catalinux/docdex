@@ -1,5 +1,7 @@
 # 04 · Context compiler
 
+> Sprint 0 · T13–T15 sunt implementate. Contractul de mai jos este propunerea initiala. Implementarea [MCP](../../src/mcp_server/task_context.rs) foloseste [cautarea locala](../../src/orchestrator/task_context.rs) si [limitele documentate](../mcp/tool_limits.md). Decizia T16 este [deschisa](16-consolidation-plan.md).
+
 T09, T13–T16 si T35. Prima versiune este un serviciu de citire peste WaterfallRequest si primitivele deja disponibile. Evita apelurile web implicite. Nu acorda drepturi pe baza continutului primit.
 
 ## Contract propus

@@ -1,5 +1,7 @@
 # 00 · Audit tehnic Docdex
 
+> Audit istoric la `8233ba4`. Pentru starea F1–F6 si T01–T52 vezi [auditul Sprint 0](15-current-state-audit.md).
+
 **12 decembrie 2026 · deep / module · 0.2.103 · 8233ba4316ead7f8380ffd892baaf528903781db**
 
 ## Domeniu si executie
@@ -59,7 +61,7 @@ Incredere tehnica ridicata. Cerinta de produs nu se aplica, identitatea fisierul
 
 ### F2 · Mediu · risc de memorie veche · T47, T28
 
-Incredere tehnica ridicata, cerinta de excludere stricta medie. [recall_candidates](../../src/memory/db.rs#L147) cere k rezultate inainte de [penalizarea cu 0.1](../../src/memory/ops.rs#L178) si [reordonare](../../src/memory/db.rs#L188). Cu k=1 si vechiul fapt primul, inlocuitorul de pe pozitia doi nu mai poate concura. [Waterfall](../../src/orchestrator/waterfall.rs#L844) poate cere mai multi candidati decat afiseaza, dar o fereastra plina de fapte vechi ramane posibila. Contractul curent descrie o penalizare, nu excludere. Testul ops.rs:436 porneste deja cu ambii candidati. Adauga test de store cu doua scoruri apropiate, apoi cu mai multi predecesori decat limita. Reumple limitat fereastra si declara rezultatul incomplet cand plafonul este atins.
+Incredere tehnica ridicata, cerinta de excludere stricta medie. [recall_candidates](../../src/memory/db.rs#L147) cere k rezultate inainte de [penalizarea cu 0.1](../../src/memory/ops.rs#L178) si [reordonare](../../src/memory/db.rs#L188). Cu k=1 si vechiul fapt primul, inlocuitorul de pe pozitia doi nu mai poate concura. [Waterfall](../../src/orchestrator/waterfall.rs#L870) poate cere mai multi candidati decat afiseaza, dar o fereastra plina de fapte vechi ramane posibila. Contractul curent descrie o penalizare, nu excludere. Testul ops.rs:436 porneste deja cu ambii candidati. Adauga test de store cu doua scoruri apropiate, apoi cu mai multi predecesori decat limita. Reumple limitat fereastra si declara rezultatul incomplet cand plafonul este atins.
 
 ### F3 · Mediu · risc de impact incomplet · T20, T21, T41
 
@@ -71,7 +73,7 @@ Incredere tehnica ridicata, cerinta medie pentru reconciliere dupa eveniment pie
 
 ### F5 · Mediu · risc de scalare · T23
 
-Incredere tehnica ridicata, SLO de produs neconfirmat. [Handlerul](../../src/api/v1/graph.rs#L258) citeste muchiile. [Cache-ul](../../src/impact/store.rs#L545) evita reparsarea JSON, dar [traversarea](../../src/impact/traversal.rs#L183) reface doua liste de adiacenta in O(E) inainte de limite. Compara 100 cereri pe aceeasi radacina cu depth 1 si 10 muchii la marimi diferite. Daca domina costul, reutilizeaza listele pana la schimbarea generatiei. Verifica si RAM la hibernare.
+Incredere tehnica ridicata, SLO de produs neconfirmat. [Handlerul](../../src/api/v1/graph.rs#L258) citeste muchiile. [Cache-ul](../../src/impact/store.rs#L545) evita reparsarea JSON, dar [traversarea](../../src/impact/traversal.rs#L184) reface doua liste de adiacenta in O(E) inainte de limite. Compara 100 cereri pe aceeasi radacina cu depth 1 si 10 muchii la marimi diferite. Daca domina costul, reutilizeaza listele pana la schimbarea generatiei. Verifica si RAM la hibernare.
 
 ### F6 · Mic · risc de mentenabilitate · T05
 

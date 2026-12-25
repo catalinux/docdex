@@ -1,5 +1,7 @@
 # 01 · Matrice cercetare → implementare
 
+> Matricea initiala la `8233ba4` ramane aici pentru trasabilitate. Coloana Stare descrie situatia de atunci. Pentru implementarea curenta si diferentele ramase foloseste [inventarul din 25 decembrie](15-current-state-audit.md).
+
 Ordinea reproduce catalogul din raportul primit. E = mecanism existent de reutilizat, P = acoperire partiala, N = contract echivalent negasit pe fluxurile inspectate, X = experiment sau extensie conditionala. N nu afirma absenta oricarei implementari in toate branch-urile. Reperele de cod si limitarile se gasesc in [audit](00-current-state-audit.md).
 
 | Nr. | Oportunitate | Stare | Diferenta concreta | Task |

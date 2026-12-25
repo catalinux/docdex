@@ -1,5 +1,7 @@
 # 12 · Migrare, compatibilitate si decizie de lansare
 
+> Vezi [matricea din Sprint 0](17-release-readiness.md) pentru dovezile disponibile si verificarile inca deschise.
+
 T17 si T43–T46. Prima migrare se repeta pe copii izolate. Nu folosi starea activa pentru exercitii de revenire. Versiunea npm singura nu identifica fork-ul. Compara build_id al artefactului cu /v1/build-info, conform [documentatiei fork-ului](../vue-fork.md).
 
 ## Ordinea schimbarii

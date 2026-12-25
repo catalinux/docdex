@@ -1,0 +1,403 @@
+{
+  "fingerprint": "b1d54ce647c20a63e1778e045c5f6cd35ce2097a5e0ceaf7f99632e0fd848939",
+  "build": "50b1deb6-a09e-426e-ae58-ba1b89ee9926",
+  "revision": "4d00743df22cea4461c76e51b3266c90397e1d6c",
+  "cutoff": 10,
+  "summary": {
+    "count": 60,
+    "top1": 49,
+    "top10": 56,
+    "mrr": 0.869
+  },
+  "ranking_observed": 60,
+  "by_kind": {
+    "symbol": {
+      "count": 15,
+      "top1": 13,
+      "top10": 14,
+      "mrr": 0.9
+    },
+    "path": {
+      "count": 15,
+      "top1": 15,
+      "top10": 15,
+      "mrr": 1.0
+    },
+    "trace": {
+      "count": 15,
+      "top1": 15,
+      "top10": 15,
+      "mrr": 1.0
+    },
+    "description": {
+      "count": 15,
+      "top1": 6,
+      "top10": 12,
+      "mrr": 0.5762
+    }
+  },
+  "improved": 19,
+  "regressed": 0,
+  "rows": [
+    {
+      "id": "83da029f44610e539b08fccdb07b3d321b59e7070b51d0b6c2ef356c49711258",
+      "kind": "symbol",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "1391fceddaef410218e841843d064c08e22b0c46f09b88b4fadd676a36321516",
+      "kind": "path",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "c09cc5d0ee5fa2ad3a1c112e3ea002aff02c62c4f4566f87d6ab2d3d7a7fe924",
+      "kind": "trace",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "a11300eb6fa913b1cb64901b241d0f22d7a3fd06d2ea2622d2c1f9d4f559f996",
+      "kind": "description",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "768f0b2b55be5fb9e0fb9598fe1c2a28e0fda99fac561ccd0de3de20f622b641",
+      "kind": "symbol",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "3648e3274ef52d2f47332057f9442fde0102425e2a7bf66fd50194c1d0f6fa07",
+      "kind": "path",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "50d9f29e695237fd77bf0ac8e2cc16b1416d2f791f5189d829faa693e765b369",
+      "kind": "trace",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "31aee284ed36fa9e3c44caa27799b0737fca57bdc5a0bc0efed37f5c4a23223a",
+      "kind": "description",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "ee155d5156f6142d3ca87a7c45703cb871c3fd40956660d2ca1bad755d940c73",
+      "kind": "symbol",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "ed71edcf69e06f61f37f6078a5901455189041f1b7758128c3be7a07ec6a4d72",
+      "kind": "path",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "d0ce8746af65f71c7a8510733594d9a617d8f7ac997b30c9066c676fd24ca21d",
+      "kind": "trace",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "a1f956b329e8d75b45348fb03941c96fb960e1f958dfa2b3bf8732cb53b9054e",
+      "kind": "description",
+      "rank": 0,
+      "ranking": true
+    },
+    {
+      "id": "7e5f72bdff06f4803e9907d28a8bb88cb84dbe4efd788a5da427c8f595f97d06",
+      "kind": "symbol",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "a1f07e97afd27d80975708bffca76b5f31a51c5cda55e0ff7156cb2e5e54d8e0",
+      "kind": "path",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "b99ba8a4e54e95e44b32f8e20344896035d80bb91ebc25125aeacfa4023510f3",
+      "kind": "trace",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "43fc80df738cbd1f1ba301b7a58b7ed9f8fb510fc108667d8da17387a3f75a5e",
+      "kind": "description",
+      "rank": 2,
+      "ranking": true
+    },
+    {
+      "id": "8dcb5a83e3bb4be97d8a0d961773947dfa2c7d8fa716c06f9bafd1a8e1e7552b",
+      "kind": "symbol",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "e03f1fcf8a2c84e12f727a0746c2800790c6ed30959c5885627a58a797b697ef",
+      "kind": "path",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "e6c028cc1a7fbb6f3d5073c45104fa7fe745e2c878feaead601f145357add629",
+      "kind": "trace",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "abf2c429a709ea164df6cacb7ee4489271ed869364cd081ffd256514eea7701b",
+      "kind": "description",
+      "rank": 7,
+      "ranking": true
+    },
+    {
+      "id": "e1064b16c19241de0112dbc3791b3a6aab0763312ca82283bd9d0144d15463c3",
+      "kind": "symbol",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "b354b649b7dfa5da3b0f405140008fa0c3897fe726b25e80b3a07bf931842426",
+      "kind": "path",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "1cbcc6f103f870b76dd2cc2101b9876e881352af16284ee50981f1e223dce4ca",
+      "kind": "trace",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "41a8ab7e2c05fac2870211854d847d45d2e065db59aa8571009a4f8140fe65f0",
+      "kind": "description",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "182e7448e94b38615a9f83fa6345bedc05309a5e0f8d9c57633eb3f2755e6eee",
+      "kind": "symbol",
+      "rank": 2,
+      "ranking": true
+    },
+    {
+      "id": "bd3b0322caefa9b12e5d43b40bdaa91745a5d59e907112baaa525d74bafc6cf3",
+      "kind": "path",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "74e4c230df600f38e29b3e3624c06419f6ee8cf10c699d65b669cf78ddba02fa",
+      "kind": "trace",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "5028549ad9a0f2e233dff857533dc65721affe1b5c7b8831be7fddf8c3198af2",
+      "kind": "description",
+      "rank": 0,
+      "ranking": true
+    },
+    {
+      "id": "15b7a224b147563b2bd53c39f1106e78c9c1106bf39641b89d5d5f4bd133acb6",
+      "kind": "symbol",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "dc2256da277c8f30449916a8f9d54150a523d52492656cfbbde0831cff4a0ebe",
+      "kind": "path",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "45cde574f410e9290cc399e80464daaa20f7d9d2b1452030ad86246d678ebaed",
+      "kind": "trace",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "d373e1383bb49a9389ada7a8f03c5b5e33c6a4399e7a883648a79dfbab8e5008",
+      "kind": "description",
+      "rank": 2,
+      "ranking": true
+    },
+    {
+      "id": "4b657a01fa31f55e038e4b1740547d10ad6a8237d919a26bb62afee77df4aa35",
+      "kind": "symbol",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "e1377a21e09407ab884e6e833434ace8b2647f4daa6eb90215baad0562d77aff",
+      "kind": "path",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "a09d7f1967df3f41e7f15484a2b6efa4e75ce6a3f98cbbabe6f9758db0319075",
+      "kind": "trace",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "e25f6d354f841e20a29c51f913b7f8a7fd8dd665950020a911990decd39b4a25",
+      "kind": "description",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "4bc63dbc737ac0d6784862f6edc61714586672fae9ff6eca7b04178ee2211425",
+      "kind": "symbol",
+      "rank": 0,
+      "ranking": true
+    },
+    {
+      "id": "85267cc01255e7419da4f1e9e68defeba4f77ab90fcff1181daccbc00567b1d9",
+      "kind": "path",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "a5906e92661d0b6513f39e47019bd26468198b2378efadf36df39e9c6ec8d60f",
+      "kind": "trace",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "a6d9cc212317fbfd3c7a66cae6446f0bb5f28e7f1c754425d010c83219cbbf2a",
+      "kind": "description",
+      "rank": 0,
+      "ranking": true
+    },
+    {
+      "id": "8a5e5f7ac8fd4e5c5d6d9023d4ab773265d043201ff8533f4a49a74f62f16661",
+      "kind": "symbol",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "8f55d23b86f11b61c5becc96dffb688339fa2f04736985dce73ddb126aeee7f6",
+      "kind": "path",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "c5c7161f73336c84d7c11cf1afdc9aa22d81f1a09394515b0e1a0a34a68fce24",
+      "kind": "trace",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "043ce56055abbe4fe8fed3e5177248f2cf10d936cf0fdf75517c6bf306b02788",
+      "kind": "description",
+      "rank": 2,
+      "ranking": true
+    },
+    {
+      "id": "8b35a5586166630e009adc7732810977dc718531604c5ec056f7cef0f9fcf749",
+      "kind": "symbol",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "fe954f54b5cf258cb05b92903c547b8aabdaa75676931bdd07717a69572749db",
+      "kind": "path",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "5d34bae5b9bb1d64385ffe7c8a724196802abd7f7b9fd61154d267790cb6862d",
+      "kind": "trace",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "f1874292e3801853546da1538d10a3588118a093637460df5a019e4813e46fe7",
+      "kind": "description",
+      "rank": 2,
+      "ranking": true
+    },
+    {
+      "id": "076e84e39ce2ea993f24bcc15e1a86ca11c15a870bc47861de2648ed702b1de4",
+      "kind": "symbol",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "a9526ad9c3854ef7f2da61ef30d81b2c652da0a6bbd44ddf678b47bd424d6315",
+      "kind": "path",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "6c4baf9ca286d3fc0da58be1c3e459bfc29a003a0bb864adbf2bbf7984fd7731",
+      "kind": "trace",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "c3594b8218e52f08dec3aee9a815022aa08f1e055bdbbcdf900ad88f47c840be",
+      "kind": "description",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "78b848023e30939785a56707c77552a18e7517a2c06f41e1ca758614f82747c8",
+      "kind": "symbol",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "babe12f8e7996b80a33c7c11a8f32aeab57e8c6d7fb71b248a988f4519604863",
+      "kind": "path",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "2b6fa08af1e169946a74a3110e54ec23c95b816719ac25d3293aece8b890fe8b",
+      "kind": "trace",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "8177d89f68c1ea3c539ba94a1add13a67ecf083220c87ff1d449562f9ef034a2",
+      "kind": "description",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "7d8939e24c13f1845a674bec1d0e024425e26652d9bd91a62c831e0dac58f584",
+      "kind": "symbol",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "1033e1d5d285a63425e9a1cea016b7933b03fda9c6836f373365e443df0fb7b7",
+      "kind": "path",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "1ae64329581db88b3fc40bc8f018ab9b1f9b49b5f663e3198a6c570a0979068b",
+      "kind": "trace",
+      "rank": 1,
+      "ranking": true
+    },
+    {
+      "id": "1431b95585424ade102ba25b846585a623017c983ddd83305e5d3d2ef2fdd98b",
+      "kind": "description",
+      "rank": 2,
+      "ranking": true
+    }
+  ]
+}

@@ -1,16 +1,22 @@
 # Docdex 1.0 · Master plan
 
-**Plan initial din 12 decembrie 2026 · audit la 8233ba4 · prioritati revizuite la 15 decembrie 2026**
+**Sprint 0 · 25 decembrie 2026 · audit la `4d00743` · 0.2.103**
 
-## Urmatoarea livrare
+## Ce avem si ce urmeaza
 
-[Revizia din 15 decembrie](14-context-intelligence.md) leaga cercetarea comparativa de backlog. Verifica mai intai ce versiune ruleaza si compara originalul cu fork-ul pe acelasi corpus. Prioritatea este un apel de context verificabil, cu buget masurat (T13–T16). Imediat dupa T16 programeaza experimentul optional T48 pentru descrieri in limbaj natural, in paralel cu E2. Decizia de a folosi un model depinde de rezultatele experimentului B.
+**13 taskuri finalizate, 17 partiale, 12 neincepute si 10 propuse pentru amanare.** Din cele 42 de baza raman 29 deschise. Propunerea de amanare acopera cinci extensii conditionale si cinci experimente. Aceste numere descriu livrabile cu dimensiuni diferite.
+
+- [15 · Audit si masuratori](15-current-state-audit.md) documenteaza fiecare T01–T52, probele si limitele verificarii. [13 · Backlog](13-implementation-backlog.md) pastreaza criteriile de acceptare si dependintele.
+- [16 · Plan de consolidare](16-consolidation-plan.md) incepe cu T47. In testele k=1 si k=5, versiunile inlocuite ocupa intreaga fereastra. In paralel, completam izolarea T06 si verificam reconcilierea T11 pe Windows, WSL si Linux.
+- [17 · Pregatirea lansarii](17-release-readiness.md) recomanda amanarea versiunii 1.0 pana la demonstrarea corectitudinii, a migrarii reversibile si a compatibilitatii pe platformele asumate.
+
+T13–T15 sunt implementate pentru context v0. Decizia ramasa este **T16**, evaluarea beneficiului pentru agent. Pe Docdex, activarea clasarii a crescut Top 1 de la 30 la 49 din 60 de cazuri pereche. Doar 6 din 15 descrieri au dus la fisierul corect pe primul loc. Pastram contextul la cerere pana la comparatia A3/A4.
 
 Obiectivul 1.0 este ca un agent sa primeasca dovezi din revizia potrivita, sa vada ce lipseste si sa poata verifica de ce i s-a recomandat un fisier sau un test. Pastram executia locala si compatibilitatea cu utilizatorii actuali.
 
-**Prima decizie este daca un singur apel de context imbunatateste rezolvarea taskurilor.** Incepem cu o comparatie reproductibila. Corectam identificarea fisierelor din diff si verificam cazurile in care memoria veche ocupa toate rezultatele. Daca pilotul nu ajuta, pastram corectiile si oprim extinderea automata a contextului.
+## Planul initial si estimarile din 12 decembrie 2026
 
-## Secventa de livrare
+Intervalele de mai jos includ si lucrarile deja executate. Pentru ordinea lucrarilor ramase foloseste [planul de consolidare](16-consolidation-plan.md).
 
 | Etapa | Zile-inginer | Conditie de iesire |
 |---|---:|---|
@@ -24,12 +30,6 @@ Obiectivul 1.0 este ca un agent sa primeasca dovezi din revizia potrivita, sa va
 | E7 · Cercetare optionala | 16–32 | Fiecare ipoteza se compara separat cu varianta simpla |
 
 E0–E6 insumeaza **133–229 zile-inginer** pentru toate cele 47 de taskuri din planul de livrare, inclusiv adaptoarele conditionale. E7 adauga separat 16–32 zile pentru cinci experimente. Intervalele sunt estimari proprii rezultate din backlog. Nu sunt termene promise. La 15 zile efective de implementare pe luna, planul integral de livrare ocupa aproximativ 9–16 luni pentru un inginer. Reestimeaza dupa E0 si dupa pilot. Reducem mai intai adaptoarele optionale, pastram verificarile de izolare si revenire.
-
-## Planul initial pentru primele zece zile
-
-- Zilele 1–3, T01. Fixeaza corpusul si oracolul. Foloseste un exemplu Git cu a/x.ts si un exemplu de memorie cu doua versiuni.
-- Zilele 4–8, T02. Ruleaza fixture-uri offline si defineste raportul comun. Inregistreaza baseline-ul pe commitul initial inainte de a masura corectii.
-- Zilele 9–10, incepe T03. Dupa baseline, T04, T47 si T05 se pot executa independent. T06 precede T07. Nu expune operatii noi inainte de aceste verificari.
 
 ## Dependinte de produs
 
@@ -49,9 +49,9 @@ flowchart TD
 
 Etapele sunt puncte de control. Dependintele tehnice exacte sunt in backlog. Schema temporala poate incepe dupa T17. Intreruperea pilotului impune replanificarea T35 si T38 si a criteriilor pentru release, fara a declara taskurile dependente finalizate.
 
-## Documente
+## Documente de referinta
 
-- [00 · Audit tehnic si constatari](00-current-state-audit.md)
+- [00 · Audit initial la 8233ba4](00-current-state-audit.md)
 - [01 · Matricea celor 48 de oportunitati si 20 de issue-uri](01-gap-analysis.md)
 - [02 · Arhitectura tinta si API](02-target-architecture.md)
 - [03 · Evaluare si experimente](03-evaluation-framework.md)
@@ -67,5 +67,8 @@ Etapele sunt puncte de control. Dependintele tehnice exacte sunt in backlog. Sch
 - [12 · Migrare si release](12-migration-strategy.md)
 - [13 · Backlog complet](13-implementation-backlog.md)
 - [14 · Context pentru agenti, cercetare si prioritati](14-context-intelligence.md)
+- [15 · Audit Sprint 0](15-current-state-audit.md)
+- [16 · Consolidare](16-consolidation-plan.md)
+- [17 · Pregatirea lansarii](17-release-readiness.md)
 
 Documentele descriu directia propusa. Nicio functie noua, migratie sau publicare nu este activata prin acest plan.

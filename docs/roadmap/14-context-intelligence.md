@@ -1,5 +1,7 @@
 # 14 · Context verificabil pentru agenti
 
+> Prioritati istorice din 15 decembrie. T13–T15 sunt implementate la `4d00743`. Vezi [masuratorile pe Docdex](15-current-state-audit.md) si [decizia ramasa pentru T16](16-consolidation-plan.md).
+
 **Revizie din 15 decembrie 2026** · [Master plan](README.md) · [Backlog](13-implementation-backlog.md) · [Protocol de evaluare](03-evaluation-framework.md)
 
 Decizia de produs este sa masuram cat de bine poate un agent rezolva o sarcina cu un singur pachet de dovezi locale. Prioritatea imediata este T13–T16. Prima investitie experimentala dupa pilot este cautarea dupa descrieri. Pe cele doua proiecte evaluate, T12 pune fisierul corect pe primul loc pentru 30 din 30 de cai exacte, dar numai pentru 7 din 30 de descrieri.
