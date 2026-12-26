@@ -8,6 +8,10 @@ pub(super) struct Focus {
 }
 
 fn stem(word: &str) -> &str {
+    // Keep the double s in singular/plural pairs like class/classes.
+    if word.len() >= 6 && word.ends_with("sses") {
+        return &word[..word.len() - 2];
+    }
     for suffix in ["ing", "ed", "s"] {
         if let Some(base) = word.strip_suffix(suffix) {
             if base.len() >= 4 && !word.ends_with("ss") {
@@ -143,7 +147,10 @@ impl Focus {
         let mut in_path = [false; 10];
         let mut previous = None;
         let mut nearby = false;
+        let mut adjacent = false;
         let mut definition = false;
+        let mut declares_last = false;
+        let last_stem = stem(&self.last_word);
         let mut phrase = false;
         let mut position = 0usize;
         for (is_path, text) in [(true, path), (false, body)] {
@@ -157,10 +164,16 @@ impl Focus {
                         in_path[i] = true;
                     } else {
                         counts[i] = counts[i].saturating_add(1);
-                        definition |= declaration;
+                        if declaration {
+                            definition = true;
+                            declares_last |= self.terms[i] == last_stem;
+                        }
                     }
                     if let Some((j, at)) = previous {
-                        nearby |= i != j && position - at <= 32;
+                        if i != j && position - at <= 32 {
+                            nearby = true;
+                            adjacent |= i.abs_diff(j) == 1;
+                        }
                     }
                     previous = Some((i, position));
                 }
@@ -181,9 +194,15 @@ impl Focus {
         let distinct = (0..self.terms.len())
             .filter(|&i| counts[i] > 0 || in_path[i])
             .count();
-        let named =
-            kind == DocumentKind::Code && definition && self.names_declaration(body, distinct > 1);
-        if !nearby && !named {
+        let declaration_bonus = if kind == DocumentKind::Code && declares_last {
+            self.declaration_bonus(body, distinct > 1)
+        } else {
+            None
+        };
+        // Two isolated words in a longer request can coincide in unrelated code.
+        // Keep short queries, neighboring query terms and broader coverage.
+        let supported = nearby && (self.terms.len() == 3 || adjacent || distinct >= 3);
+        if !supported && declaration_bonus.is_none() {
             return None;
         }
         let mut score = 0.0;
@@ -209,46 +228,48 @@ impl Focus {
                 score += 1.0;
             }
         }
-        if named {
-            score += 3.0;
-        }
+        score += declaration_bonus.unwrap_or_default();
         if phrase {
             score += 6.0;
         }
         Some(score)
     }
 
-    fn names_declaration(&self, body: &str, corroborated: bool) -> bool {
+    // A case-insensitive match can rescue a candidate. Only an exact spelling
+    // earns the ranking bonus, even if a differently cased type appears first.
+    fn declaration_bonus(&self, body: &str, corroborated: bool) -> Option<f32> {
         let last_stem = stem(&self.last_word);
-        if !self.terms.iter().any(|term| term == last_stem) {
-            return false;
-        }
-        let required = if corroborated {
-            last_stem
-        } else {
-            &self.last_word
-        };
-        if !body.contains(required) {
-            return false;
-        }
-        body.lines().any(|line| {
+        let mut fallback = None;
+        for line in body.lines() {
             let mut words = line.split_whitespace().skip_while(|word| {
                 matches!(
                     *word,
                     "pub" | "pub(crate)" | "pub(super)" | "export" | "async" | "default"
                 )
             });
-            matches!(
+            if !matches!(
                 words.next(),
                 Some("const" | "fn" | "def" | "function" | "struct" | "class" | "enum")
-            ) && words.next().is_some_and(|name| {
-                let name = name
-                    .split(['(', ':', '=', '<', '{', ';'])
-                    .next()
-                    .unwrap_or_default();
-                name == self.last_word || (corroborated && name == last_stem)
-            })
-        })
+            ) {
+                continue;
+            }
+            let Some(token) = words.next() else {
+                continue;
+            };
+            let name = token
+                .split(['(', ':', '=', '<', '{', ';'])
+                .next()
+                .unwrap_or_default();
+            if name == self.last_word || (corroborated && name == last_stem) {
+                return Some(3.0);
+            }
+            if name.eq_ignore_ascii_case(&self.last_word)
+                || (corroborated && name.eq_ignore_ascii_case(last_stem))
+            {
+                fallback = Some(0.0);
+            }
+        }
+        fallback
     }
 }
 
@@ -330,6 +351,32 @@ mod tests {
         assert!(plan
             .score("labels.ts", "const greeting_old = 1;", DocumentKind::Code)
             .is_none());
+        let plan = Focus::parse("Please explain the latch").unwrap();
+        let score = |body: &str| plan.score("sync.rs", body, DocumentKind::Code);
+        assert!(score("pub struct Latch<T> { value: T }").is_some());
+        assert!(score("pub struct LatchGuard;").is_none());
+        assert!(score("pub struct Latches;").is_none());
+        assert!(score("// struct Latch").is_none());
+        let exact = score("pub fn latch() {}").unwrap();
+        assert!(exact > score("pub struct Latch;").unwrap());
+        assert_eq!(
+            score("pub struct Latch;\npub fn latch() {}"),
+            score("pub fn latch() {}\npub struct Latch;")
+        );
+    }
+
+    #[test]
+    fn long_descriptions_need_more_than_two_scattered_query_terms() {
+        let plan = Focus::parse("send invoice reminder emails").unwrap();
+        let score = |body: &str| plan.score("service.rs", body, DocumentKind::Code);
+        assert!(score("fn send() { reminder(); }").is_none());
+        assert!(score("fn invoiceReminder() {}").is_some());
+        assert!(score("fn send() { reminder(); email(); }").is_some());
+        let plan = Focus::parse("resolve network socket addresses").unwrap();
+        assert_eq!(plan.pair(), "socket AND address");
+        assert!(plan
+            .score("network.rs", "fn socket_address() {}", DocumentKind::Code)
+            .is_some());
     }
 
     #[test]

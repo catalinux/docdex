@@ -1,0 +1,39 @@
+{
+  "corpus": "27ad5e34374e03cfffefc301becb44e9dc3c17584f414349ebe29ed26661822d",
+  "questions": "886b39e8f0f0d38bfdc5bc95261774c8bc3d698b221b1469571867c9c7d745da",
+  "paths_digest": "c334052fe66d7594194cd4e4901133279d5d0a183e69b8915de88427781f753a",
+  "repeats": 3,
+  "cutoff": 10,
+  "binary_sha256": {
+    "on": "f2e19ec38283b5369b70c4472bafe34beca44372abf162eea1cdb4ae375fe4db",
+    "before": "f489fc81f25455638a5e106ca8ef1bf5adbfd8fc8295311ab9d998dbc9ec455e",
+    "after": "f2e19ec38283b5369b70c4472bafe34beca44372abf162eea1cdb4ae375fe4db"
+  },
+  "columns": [
+    "kind",
+    "query",
+    "target",
+    "on",
+    "focused_before",
+    "focused_after"
+  ],
+  "metric": "rank (0 = miss), hits for absent",
+  "cases": [
+    ["natural", "How do we remove a directory and all its contents?", "src/fs/remove_dir_all.rs", 1, 1, 1],
+    ["natural", "Where can I reunite owned halves of a TCP stream?", "src/net/tcp/split_owned.rs", 1, 1, 1],
+    ["natural", "Which writer buffers output before flushing it?", "src/io/util/buf_writer.rs", 1, 1, 1],
+    ["natural", "How can a lock limit the number of readers?", "src/sync/rwlock.rs", 0, 5, 5],
+    ["natural", "Where does a task yield execution back to the runtime?", "src/task/yield_now.rs", 1, 1, 1],
+    ["natural", "How do I read the next line without the trailing newline?", "src/io/util/lines.rs", 3, 1, 1],
+    ["natural", "Where do we scope a task local value to a future?", "src/task/task_local.rs", 1, 1, 1],
+    ["natural", "How can a oneshot sender tell the receiver was dropped?", "src/sync/oneshot.rs", 2, 1, 1],
+    ["single", "Please explain semaphore", "src/sync/semaphore.rs", 1, 1, 1],
+    ["single", "Please review the interval", "src/time/interval.rs", 1, 1, 1],
+    ["single", "Please inspect instant", "src/time/instant.rs", 0, 0, 1],
+    ["single", "Please simplify runtime", "src/runtime/runtime.rs", 0, 0, 1],
+    ["absent", "Where do we write customer invoice files?", null, 10, 10, 4],
+    ["absent", "How does the server send payroll notifications?", null, 10, 10, 10],
+    ["absent", "Where are private calendar events synchronized?", null, 10, 7, 0],
+    ["absent", "Which worker loads product catalog data?", null, 10, 10, 10]
+  ]
+}

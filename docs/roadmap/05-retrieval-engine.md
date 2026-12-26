@@ -288,6 +288,36 @@ Timpii includ apelul local MCP si exclud indexarea. Pe toate cererile, inclusiv 
 - [Focus::names_declaration](../../src/index/focus.rs) compara numele declarat cu ultimul cuvant convertit la litere mici. In lipsa unui al doilea termen apropiat, `pub struct Barrier` si `pub struct Notify` nu trec aceasta verificare. Celelalte doua fisiere declara si functiile `mutex` si `sleep`. Verificam o potrivire a numelui complet fara distinctie intre majuscule si minuscule inainte de a modifica regula.
 - Cele patru cautari exacte au liste identice intre moduri. Ambele rateaza fisierul de implementare pentru `TcpListener`. Acest caz necesita analiza separata a candidatilor pentru simboluri.
 
-**Controale negative.** Pe Docdex, numarul cererilor cu rezultate nedorite scade de la 4/4 la 0/4. Pe Tokio scade de la 4/4 la 2/4. Intrebarile despre carduri de plata si resetarea parolei primesc inca 10 si respectiv 8 rezultate. La urmatoarea incercare verificam din nou ambele proiecte si folosim un set nou de cereri pentru decizia de extindere.
+**Controale negative.** Pe Docdex, numarul cererilor cu rezultate nedorite scade de la 4/4 la 0/4. Pe Tokio scade de la 4/4 la 2/4. Intrebarile despre carduri de plata si resetarea parolei primesc inca 10 si respectiv 8 rezultate. Am repetat ambele masuratori dupa corectiile de mai jos.
+
+### C4 declaratii si potriviri accidentale
+
+[Masuratori release](evidence/c4-focused.json) · [Referinta precedenta](evidence/c4-release.json) · [Protocol](../../scripts/evaluation/README.md#release-comparison-on-docdex-and-tokio)
+
+Am repetat cele 172 de cazuri pe Windows cu modificarile din [focus.rs](../../src/index/focus.rs) peste `b702558`, inainte de commit. Raportul identifica executabilul prin SHA-256. Am verificat aceleasi cai indexate, trei repetari, limita de zece rezultate si perechile de ID-uri pe Docdex si Tokio. Cele 516 liste `on` coincid cu rularea anterioara, inclusiv ordinea si scorurile. In tabel comparam cele doua versiuni `focused`.
+
+| Cazuri | Top 1 anterior / nou | Top 10 anterior / nou | p50 anterior / nou (ms) | p95 anterior / nou (ms) |
+|---|---:|---:|---:|---:|
+| Docdex · 16 naturale | 11 / 11 | 16 / 16 | 39,5 / 37,6 | 62,4 / 61,7 |
+| Tokio · 16 naturale | 10 / 10 | 15 / 15 | 28,1 / 31,5 | 47,8 / 58,7 |
+| Tokio · 4 cu un termen util | 2 / 3 | 2 / 4 | 42,3 / 42,5 | 55,4 / 57,5 |
+
+**Declaratii.** Comparam numele intreg fara distinctie intre majuscule si minuscule. Pastram bonusul pentru scrierea exacta a numelui sau a radacinii confirmate de alt termen. Prima varianta acorda bonusul si pentru diferente de majuscule, ceea ce cobora tintele pentru buget si `mutex` de pe 1 pe 2. In varianta finala ambele raman pe 1. `Barrier` revine pe 2, iar `Notify` pe 1.
+
+**Controale negative.** Pentru cel putin patru termeni distincti, doua cuvinte apropiate in fisier trebuie sa fie vecine si in cerere daca lipseste un al treilea termen si nu avem o declaratie potrivita. Cuvintele `runtime` si `number` sau `send` si `reset` nu mai sunt suficiente in exemplele despre plati si parole. Pe cele doua proiecte, controalele cu rezultate nedorite scad de la 2/8 la 0/8.
+
+**Ranguri si cost.** Pe Docdex pastram 136/140 tinte in Top 10. Cautarea istoricului comenzilor urca de pe 3 pe 2. Pe Tokio trecem de la 20/24 la 22/24. Nicio tinta anterioara nu iese din Top 10. Normalizarea pluralelor in `-sses` permite potrivirea `addresses` cu `address`. Cererea pentru `lookup_host.rs` coboara de pe 6 pe 9. Cele patru cautari exacte Tokio pastreaza aceleasi liste, dar unul dintre cele 12 apeluri dureaza 146 ms, fata de cel mult 26 ms pentru celelalte. Timpii provin din rularea fiecarui build separat.
+
+**Cereri noi.** Am fixat [16 exemple suplimentare pe Tokio](evidence/c4-followup.json) dupa modificarea regulilor initiale, inainte de a masura aceste cereri. Am verificat trei repetari cu aceeasi arhiva si aceleasi cai indexate. Am comparat `on` din noul build, `focused` anterior si `focused` revizuit. Au fost 144 de apeluri suplimentare. Am masurat doar calitatea pe acest set deoarece alte teste rulau simultan.
+
+| Indicator | On | Focused anterior | Focused revizuit |
+|---|---:|---:|---:|
+| Top 1 | 7/12 | 9/12 | 11/12 |
+| Top 10 | 9/12 | 10/12 | 12/12 |
+| Controale negative cu rezultate | 4/4 | 4/4 | 3/4 |
+
+Cererile pentru `Instant` si `Runtime` ajung pe primul loc. Intrebarea despre calendar ramane fara rezultate, insa cele despre facturi, salarii si catalog primesc inca 4, 10 si 10 rezultate. Aceste cereri au fost formulate pentru evaluare. Nu avem inca cereri colectate de la utilizatori.
+
+**Decizie.** Pastram `focused` experimental si valoarea implicita `off`. Verificam daca termenii care identifica subiectul cererii au suport in rezultate, apoi masuram pe alte intrebari. Urmarim separat costul pe Tokio, rangul pentru rezolvarea adreselor si cazurile `JoinError` si `TcpListener` ratate de ambele moduri.
 
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)

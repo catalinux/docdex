@@ -4,7 +4,7 @@
 
 ## Ce avem si ce urmeaza
 
-**Acum lucram la [C4 · calitatea cautarii](05-retrieval-engine.md#c4).** [Validarea in release pe Docdex si Tokio](05-retrieval-engine.md#c4-release-si-tokio) arata un castig Top 1 pe cereri naturale in ambele proiecte. Pe Tokio, `focused` pierde din Top 10 tintele `barrier` si `notify` si mai returneaza rezultate la doua din patru controale negative. Pastram modul experimental si verificam declaratiile de tip inainte de extindere. T17 poate incepe in paralel cu o proba de restaurare. T11 ramane deschis pe WSL si Linux. Dupa T11 si reverificarea T15, T16 decide daca extindem contextul automat. [Ordinea investitiilor](16-consolidation-plan.md#prioritati) pastreaza dependintele tehnice.
+**Acum lucram la [C4 · calitatea cautarii](05-retrieval-engine.md#c4).** [Corectiile din `focused`](05-retrieval-engine.md#c4-declaratii-si-potriviri-accidentale) recupereaza `Barrier` si `Notify` fara pierderi in Top 10. Pe setul nou Tokio toate cele 12 tinte apar in Top 10, dar trei din patru cereri fara raspuns primesc rezultate. Pastram modul experimental. T17 poate incepe in paralel cu o proba de restaurare. T11 ramane deschis pe WSL si Linux. Dupa T11 si reverificarea T15, T16 decide daca extindem contextul automat. [Ordinea investitiilor](16-consolidation-plan.md#prioritati) pastreaza dependintele tehnice.
 
 **15 taskuri finalizate, 15 partiale, 12 neincepute si 10 propuse pentru amanare.** Din cele 42 de baza raman 27 deschise. Propunerea de amanare acopera cinci extensii conditionale si cinci experimente. Aceste numere descriu livrabile cu dimensiuni diferite.
 
