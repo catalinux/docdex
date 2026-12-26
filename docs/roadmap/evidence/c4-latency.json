@@ -1,0 +1,877 @@
+{
+  "docdex": {
+    "corpus": "4d00743df22cea4461c76e51b3266c90397e1d6c",
+    "cases": "2d390573d7184b0b61164abcf6e61472c4bfe54b7bd7fa928937068f11d16e3c",
+    "build": {
+      "version": "0.2.103",
+      "build_id": "0a175635-2b58-41be-9ce4-3ec3786a3980",
+      "git_commit": "bfd9853871e5581f6d57d778056e0eedaeb5da08"
+    },
+    "binary_sha256": "7cdc61ff57f52743378de1269c2f9f5acb85ed5ded676e0070a8ab4ace6783c5",
+    "repeats": 3,
+    "cutoff": 10,
+    "indexed_paths": 717,
+    "paths_digest": "e2e379286ea0508db1bd7cfb8d2e788eec89c60e5cbe1b55a6fc8d7833781a47",
+    "page_digest": {
+      "on": "051c5e5855e9443d372ac43768f1b7a1c2e46915069abee4401068e71b8dc4e0",
+      "focused": "ca201f862fa0ffffa41e5a1f89ad0d41f90836454a4154dea199a31825d66fa0"
+    },
+    "groups": {
+      "natural": {
+        "lost_top10": 0,
+        "gained_top10": 4,
+        "on": {
+          "n": 16,
+          "top1": 5,
+          "top10": 12,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 23.42,
+          "p95_ms": 38.987
+        },
+        "focused": {
+          "n": 16,
+          "top1": 11,
+          "top10": 16,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 35.836,
+          "p95_ms": 47.93
+        }
+      },
+      "partial_trace": {
+        "lost_top10": 0,
+        "gained_top10": 0,
+        "on": {
+          "n": 4,
+          "top1": 2,
+          "top10": 4,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 22.667,
+          "p95_ms": 25.339
+        },
+        "focused": {
+          "n": 4,
+          "top1": 2,
+          "top10": 4,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 21.915,
+          "p95_ms": 26.838
+        }
+      },
+      "absent": {
+        "lost_top10": 0,
+        "gained_top10": 0,
+        "on": {
+          "n": 0,
+          "top1": 0,
+          "top10": 0,
+          "absent": 4,
+          "false_positives": 4,
+          "p50_ms": 25.161,
+          "p95_ms": 31.717
+        },
+        "focused": {
+          "n": 0,
+          "top1": 0,
+          "top10": 0,
+          "absent": 4,
+          "false_positives": 0,
+          "p50_ms": 27.824,
+          "p95_ms": 31.344
+        }
+      },
+      "symbol": {
+        "lost_top10": 0,
+        "gained_top10": 0,
+        "on": {
+          "n": 30,
+          "top1": 27,
+          "top10": 29,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 20.612,
+          "p95_ms": 24.926
+        },
+        "focused": {
+          "n": 30,
+          "top1": 27,
+          "top10": 29,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 20.455,
+          "p95_ms": 26.518
+        }
+      },
+      "path": {
+        "lost_top10": 0,
+        "gained_top10": 0,
+        "on": {
+          "n": 30,
+          "top1": 30,
+          "top10": 30,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 18.273,
+          "p95_ms": 20.28
+        },
+        "focused": {
+          "n": 30,
+          "top1": 30,
+          "top10": 30,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 18.071,
+          "p95_ms": 21.589
+        }
+      },
+      "trace": {
+        "lost_top10": 0,
+        "gained_top10": 0,
+        "on": {
+          "n": 30,
+          "top1": 30,
+          "top10": 30,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 22.741,
+          "p95_ms": 28.646
+        },
+        "focused": {
+          "n": 30,
+          "top1": 30,
+          "top10": 30,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 22.468,
+          "p95_ms": 27.037
+        }
+      },
+      "description": {
+        "lost_top10": 0,
+        "gained_top10": 5,
+        "on": {
+          "n": 30,
+          "top1": 12,
+          "top10": 22,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 23.985,
+          "p95_ms": 33.405
+        },
+        "focused": {
+          "n": 30,
+          "top1": 22,
+          "top10": 27,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 31.43,
+          "p95_ms": 64.342
+        }
+      },
+      "all": {
+        "lost_top10": 0,
+        "gained_top10": 9,
+        "on": {
+          "n": 140,
+          "top1": 106,
+          "top10": 127,
+          "absent": 4,
+          "false_positives": 4,
+          "p50_ms": 21.583,
+          "p95_ms": 30.432
+        },
+        "focused": {
+          "n": 140,
+          "top1": 122,
+          "top10": 136,
+          "absent": 4,
+          "false_positives": 0,
+          "p50_ms": 22.131,
+          "p95_ms": 43.305
+        }
+      }
+    },
+    "changes": [
+      {
+        "case": 1,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 0,
+        "focused": 2
+      },
+      {
+        "case": 3,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 0,
+        "focused": 1
+      },
+      {
+        "case": 4,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 10,
+        "focused": 6
+      },
+      {
+        "case": 5,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 3,
+        "focused": 1
+      },
+      {
+        "case": 6,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 0,
+        "focused": 1
+      },
+      {
+        "case": 8,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 0,
+        "focused": 2
+      },
+      {
+        "case": 9,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 5,
+        "focused": 1
+      },
+      {
+        "case": 12,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 3,
+        "focused": 1
+      },
+      {
+        "case": 13,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 3,
+        "focused": 1
+      },
+      {
+        "case": 16,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 10,
+        "focused": 3
+      },
+      {
+        "case": 21,
+        "kind": "absent",
+        "metric": "hits",
+        "on": 3,
+        "focused": 0
+      },
+      {
+        "case": 22,
+        "kind": "absent",
+        "metric": "hits",
+        "on": 10,
+        "focused": 0
+      },
+      {
+        "case": 23,
+        "kind": "absent",
+        "metric": "hits",
+        "on": 10,
+        "focused": 0
+      },
+      {
+        "case": 24,
+        "kind": "absent",
+        "metric": "hits",
+        "on": 10,
+        "focused": 0
+      },
+      {
+        "case": 44,
+        "kind": "description",
+        "metric": "rank",
+        "on": 6,
+        "focused": 1
+      },
+      {
+        "case": 64,
+        "kind": "description",
+        "metric": "rank",
+        "on": 0,
+        "focused": 1
+      },
+      {
+        "case": 68,
+        "kind": "description",
+        "metric": "rank",
+        "on": 2,
+        "focused": 1
+      },
+      {
+        "case": 72,
+        "kind": "description",
+        "metric": "rank",
+        "on": 2,
+        "focused": 1
+      },
+      {
+        "case": 84,
+        "kind": "description",
+        "metric": "rank",
+        "on": 2,
+        "focused": 1
+      },
+      {
+        "case": 100,
+        "kind": "description",
+        "metric": "rank",
+        "on": 10,
+        "focused": 2
+      },
+      {
+        "case": 108,
+        "kind": "description",
+        "metric": "rank",
+        "on": 0,
+        "focused": 1
+      },
+      {
+        "case": 112,
+        "kind": "description",
+        "metric": "rank",
+        "on": 5,
+        "focused": 1
+      },
+      {
+        "case": 120,
+        "kind": "description",
+        "metric": "rank",
+        "on": 8,
+        "focused": 1
+      },
+      {
+        "case": 124,
+        "kind": "description",
+        "metric": "rank",
+        "on": 1,
+        "focused": 2
+      },
+      {
+        "case": 128,
+        "kind": "description",
+        "metric": "rank",
+        "on": 0,
+        "focused": 2
+      },
+      {
+        "case": 132,
+        "kind": "description",
+        "metric": "rank",
+        "on": 3,
+        "focused": 1
+      },
+      {
+        "case": 136,
+        "kind": "description",
+        "metric": "rank",
+        "on": 0,
+        "focused": 1
+      },
+      {
+        "case": 140,
+        "kind": "description",
+        "metric": "rank",
+        "on": 0,
+        "focused": 1
+      }
+    ],
+    "focused_csv_rank": 3
+  },
+  "tokio-1.50.0": {
+    "corpus": "27ad5e34374e03cfffefc301becb44e9dc3c17584f414349ebe29ed26661822d",
+    "cases": "7fe91c49c1eb172a3358b3f841538190c1d910dd22e04a68d38cb65597e31698",
+    "build": {
+      "version": "0.2.103",
+      "build_id": "0a175635-2b58-41be-9ce4-3ec3786a3980",
+      "git_commit": "bfd9853871e5581f6d57d778056e0eedaeb5da08"
+    },
+    "binary_sha256": "7cdc61ff57f52743378de1269c2f9f5acb85ed5ded676e0070a8ab4ace6783c5",
+    "repeats": 3,
+    "cutoff": 10,
+    "indexed_paths": 544,
+    "paths_digest": "c334052fe66d7594194cd4e4901133279d5d0a183e69b8915de88427781f753a",
+    "page_digest": {
+      "on": "bce9d7715a7a1ce91acd32bbc77ae66a6db7637afa54612156dab508c43a7aaf",
+      "focused": "57ab6c0007832ac78d96a8b2e67f586043fc7b62cee7f2a74dcf2e98d0c2e76b"
+    },
+    "groups": {
+      "natural": {
+        "lost_top10": 0,
+        "gained_top10": 0,
+        "on": {
+          "n": 16,
+          "top1": 8,
+          "top10": 15,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 23.981,
+          "p95_ms": 30.268
+        },
+        "focused": {
+          "n": 16,
+          "top1": 10,
+          "top10": 15,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 35.516,
+          "p95_ms": 49.188
+        }
+      },
+      "single": {
+        "lost_top10": 0,
+        "gained_top10": 1,
+        "on": {
+          "n": 4,
+          "top1": 0,
+          "top10": 3,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 23.882,
+          "p95_ms": 27.278
+        },
+        "focused": {
+          "n": 4,
+          "top1": 3,
+          "top10": 4,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 36.539,
+          "p95_ms": 41.436
+        }
+      },
+      "exact": {
+        "lost_top10": 0,
+        "gained_top10": 0,
+        "on": {
+          "n": 4,
+          "top1": 3,
+          "top10": 3,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 18.761,
+          "p95_ms": 115.12
+        },
+        "focused": {
+          "n": 4,
+          "top1": 3,
+          "top10": 3,
+          "absent": 0,
+          "false_positives": 0,
+          "p50_ms": 18.371,
+          "p95_ms": 23.215
+        }
+      },
+      "absent": {
+        "lost_top10": 0,
+        "gained_top10": 0,
+        "on": {
+          "n": 0,
+          "top1": 0,
+          "top10": 0,
+          "absent": 4,
+          "false_positives": 4,
+          "p50_ms": 25.163,
+          "p95_ms": 31.104
+        },
+        "focused": {
+          "n": 0,
+          "top1": 0,
+          "top10": 0,
+          "absent": 4,
+          "false_positives": 0,
+          "p50_ms": 29.783,
+          "p95_ms": 31.4
+        }
+      },
+      "all": {
+        "lost_top10": 0,
+        "gained_top10": 1,
+        "on": {
+          "n": 24,
+          "top1": 11,
+          "top10": 21,
+          "absent": 4,
+          "false_positives": 4,
+          "p50_ms": 23.882,
+          "p95_ms": 30.268
+        },
+        "focused": {
+          "n": 24,
+          "top1": 16,
+          "top10": 22,
+          "absent": 4,
+          "false_positives": 0,
+          "p50_ms": 31.953,
+          "p95_ms": 46.258
+        }
+      }
+    },
+    "changes": [
+      {
+        "case": 3,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 2,
+        "focused": 3
+      },
+      {
+        "case": 4,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 5,
+        "focused": 1
+      },
+      {
+        "case": 5,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 3,
+        "focused": 1
+      },
+      {
+        "case": 10,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 4,
+        "focused": 3
+      },
+      {
+        "case": 13,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 3,
+        "focused": 1
+      },
+      {
+        "case": 14,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 3,
+        "focused": 2
+      },
+      {
+        "case": 16,
+        "kind": "natural",
+        "metric": "rank",
+        "on": 1,
+        "focused": 2
+      },
+      {
+        "case": 18,
+        "kind": "single",
+        "metric": "rank",
+        "on": 10,
+        "focused": 1
+      },
+      {
+        "case": 19,
+        "kind": "single",
+        "metric": "rank",
+        "on": 0,
+        "focused": 1
+      },
+      {
+        "case": 20,
+        "kind": "single",
+        "metric": "rank",
+        "on": 6,
+        "focused": 1
+      },
+      {
+        "case": 25,
+        "kind": "absent",
+        "metric": "hits",
+        "on": 10,
+        "focused": 0
+      },
+      {
+        "case": 26,
+        "kind": "absent",
+        "metric": "hits",
+        "on": 10,
+        "focused": 0
+      },
+      {
+        "case": 27,
+        "kind": "absent",
+        "metric": "hits",
+        "on": 10,
+        "focused": 0
+      },
+      {
+        "case": 28,
+        "kind": "absent",
+        "metric": "hits",
+        "on": 10,
+        "focused": 0
+      }
+    ],
+    "followup": {
+      "questions": "886b39e8f0f0d38bfdc5bc95261774c8bc3d698b221b1469571867c9c7d745da",
+      "groups": {
+        "natural": {
+          "lost_top10": 0,
+          "gained_top10": 1,
+          "on": {
+            "n": 8,
+            "top1": 5,
+            "top10": 7,
+            "absent": 0,
+            "false_positives": 0,
+            "p50_ms": 21.877,
+            "p95_ms": 27.227
+          },
+          "focused": {
+            "n": 8,
+            "top1": 7,
+            "top10": 8,
+            "absent": 0,
+            "false_positives": 0,
+            "p50_ms": 29.114,
+            "p95_ms": 43.276
+          }
+        },
+        "single": {
+          "lost_top10": 0,
+          "gained_top10": 2,
+          "on": {
+            "n": 4,
+            "top1": 2,
+            "top10": 2,
+            "absent": 0,
+            "false_positives": 0,
+            "p50_ms": 25.005,
+            "p95_ms": 46.765
+          },
+          "focused": {
+            "n": 4,
+            "top1": 4,
+            "top10": 4,
+            "absent": 0,
+            "false_positives": 0,
+            "p50_ms": 38.902,
+            "p95_ms": 49.368
+          }
+        },
+        "absent": {
+          "lost_top10": 0,
+          "gained_top10": 0,
+          "on": {
+            "n": 0,
+            "top1": 0,
+            "top10": 0,
+            "absent": 4,
+            "false_positives": 4,
+            "p50_ms": 24.259,
+            "p95_ms": 32.606
+          },
+          "focused": {
+            "n": 0,
+            "top1": 0,
+            "top10": 0,
+            "absent": 4,
+            "false_positives": 0,
+            "p50_ms": 28.333,
+            "p95_ms": 30.449
+          }
+        },
+        "all": {
+          "lost_top10": 0,
+          "gained_top10": 3,
+          "on": {
+            "n": 12,
+            "top1": 7,
+            "top10": 9,
+            "absent": 4,
+            "false_positives": 4,
+            "p50_ms": 23.538,
+            "p95_ms": 32.606
+          },
+          "focused": {
+            "n": 12,
+            "top1": 11,
+            "top10": 12,
+            "absent": 4,
+            "false_positives": 0,
+            "p50_ms": 29.664,
+            "p95_ms": 43.997
+          }
+        }
+      },
+      "changes": [
+        {
+          "case": 4,
+          "kind": "natural",
+          "metric": "rank",
+          "on": 0,
+          "focused": 3
+        },
+        {
+          "case": 6,
+          "kind": "natural",
+          "metric": "rank",
+          "on": 3,
+          "focused": 1
+        },
+        {
+          "case": 8,
+          "kind": "natural",
+          "metric": "rank",
+          "on": 2,
+          "focused": 1
+        },
+        {
+          "case": 11,
+          "kind": "single",
+          "metric": "rank",
+          "on": 0,
+          "focused": 1
+        },
+        {
+          "case": 12,
+          "kind": "single",
+          "metric": "rank",
+          "on": 0,
+          "focused": 1
+        },
+        {
+          "case": 13,
+          "kind": "absent",
+          "metric": "hits",
+          "on": 10,
+          "focused": 0
+        },
+        {
+          "case": 14,
+          "kind": "absent",
+          "metric": "hits",
+          "on": 10,
+          "focused": 0
+        },
+        {
+          "case": 15,
+          "kind": "absent",
+          "metric": "hits",
+          "on": 10,
+          "focused": 0
+        },
+        {
+          "case": 16,
+          "kind": "absent",
+          "metric": "hits",
+          "on": 10,
+          "focused": 0
+        }
+      ]
+    },
+    "focused_host_rank": 3
+  },
+  "comparison": {
+    "baseline": "c4-coverage.json",
+    "pages": {
+      "docdex": {
+        "identical_on_pages": 432,
+        "focused_cases": 144,
+        "changed_focused_pages": [
+          {
+            "query": "read CSV rows with carriage returns",
+            "before": 5,
+            "after": 3,
+            "hits_before": 10,
+            "hits_after": 10
+          }
+        ]
+      },
+      "tokio-1.50.0": {
+        "identical_on_pages": 84,
+        "focused_cases": 28,
+        "changed_focused_pages": [
+          {
+            "query": "Where are incoming TCP connections accepted?",
+            "before": 1,
+            "after": 1,
+            "hits_before": 10,
+            "hits_after": 10
+          }
+        ]
+      },
+      "followup": {
+        "identical_on_pages": 48,
+        "focused_cases": 16,
+        "changed_focused_pages": [
+          {
+            "query": "Where can I reunite owned halves of a TCP stream?",
+            "before": 1,
+            "after": 1,
+            "hits_before": 10,
+            "hits_after": 10
+          }
+        ]
+      }
+    },
+    "tokio_focused_interleaved": {
+      "binary_sha256": {
+        "before": "bef3ed1a802711577c319dadb8e750d85baf208a58212ac81d3aaeb8285b5453",
+        "after": "7cdc61ff57f52743378de1269c2f9f5acb85ed5ded676e0070a8ab4ace6783c5"
+      },
+      "runs": 8,
+      "seed": 42,
+      "untimed_warmup": 1,
+      "groups": {
+        "original": {
+          "before": {
+            "p50_ms": 36.532,
+            "p95_ms": 54.712,
+            "requests": 224
+          },
+          "after": {
+            "p50_ms": 33.867,
+            "p95_ms": 47.799,
+            "requests": 224
+          }
+        },
+        "followup": {
+          "before": {
+            "p50_ms": 36.099,
+            "p95_ms": 48.426,
+            "requests": 128
+          },
+          "after": {
+            "p50_ms": 30.689,
+            "p95_ms": 43.432,
+            "requests": 128
+          }
+        },
+        "all": {
+          "before": {
+            "p50_ms": 36.384,
+            "p95_ms": 53.851,
+            "requests": 352
+          },
+          "after": {
+            "p50_ms": 32.093,
+            "p95_ms": 47.269,
+            "requests": 352
+          }
+        }
+      }
+    }
+  }
+}

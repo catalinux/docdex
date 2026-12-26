@@ -352,4 +352,26 @@ Timpii compara rulari separate ale modului `focused`. Pentru setul suplimentar n
 
 **Decizie.** Pastram valoarea implicita `off`. Verificam separat efectul completarii listei de candidati, latenta si cazurile `JoinError` si `TcpListener`. Aceste exemple sunt teste de regresie. Pentru activarea generala avem nevoie de intrebari noi, inclusiv cereri reale de la utilizatori.
 
+### C4 latenta si CSV
+
+[Raport release si comparatie alternata](evidence/c4-latency.json) · [Referinta](evidence/c4-coverage.json) · [Protocol](../../scripts/evaluation/README.md#release-comparison-on-docdex-and-tokio)
+
+**Rezultat.** Pentru cererea despre citirea randurilor CSV cu retur de car, `src/index/table.rs` urca de pe locul 5 pe 3. In [modul experimental](../../src/index/focus.rs), un acronim scris cu majuscule in cerere primeste un singur bonus daca in cod apare ca nume de modul urmat de un tip, de exemplu `csv::Reader`. Regula este lexicala si se aplica dupa filtrul de relevanta. Poate recunoaste exemplul si intr-un comentariu.
+
+**Completarea paginii.** [Cautarea](../../src/index/mod.rs) foloseste acelasi instantaneu Tantivy pentru ambele treceri in modul `focused`. Daca nici fereastra initiala, nici pagina ordonata nu au taiat rezultate, cautarea se opreste. Altfel, a doua trecere sare peste documentele deja respinse pentru suport insuficient. Adresele si numarul de octeti raman locale cererii. Rezultatele eligibile trec din nou prin verificarile de acces si continut.
+
+**Precizie.** Am comparat executabilul release construit pe Windows peste `bfd9853`, cu modificarile locale incluse, cu referinta identificata prin SHA-256. Dupa trei repetari in fiecare mod, toate cele 564 de pagini `on` coincid cu referinta, inclusiv scorurile. In `focused`, nicio tinta nu pierde pozitii, `lookup_host.rs` ramane pe locul 3 si toate cele 12 controale negative raman goale. In afara de CSV, se schimba scorurile pentru doua cereri TCP. Ambele tinte raman pe primul loc si aceleasi fisiere formeaza Top 10. Pentru reunirea jumatatilor unui flux TCP se schimba ordinea locurilor 4–7.
+
+| Set in modul `focused` | Top 1 / Top 10, neschimbate | p50 anterior / nou (ms) | p95 anterior / nou (ms) |
+|---|---:|---:|---:|
+| Docdex · 140 de tinte | 122 / 136 | 21,36 / 22,13 | 54,61 / 43,31 |
+| Tokio · 24 de tinte | 16 / 22 | 36,98 / 31,95 | 52,03 / 46,26 |
+| Tokio suplimentar · 12 tinte | 11 / 12 | 37,01 / 29,66 | 54,87 / 44,00 |
+
+Timpii din tabel includ si cele patru controale negative din fiecare set si provin din rulari separate. Mediana Docdex creste cu 0,77 ms. Pentru cele 16 descrieri Docdex, mediana scade de la 39,12 la 35,84 ms.
+
+**Comparatie alternata pe Tokio.** Am pornit doua servere locale cu stari separate si aceleasi fisiere indexate. Dupa o trecere de incalzire pentru fiecare executabil, am amestecat cele 44 de cereri cu `Random(42)` in fiecare dintre cele opt runde. Am rulat fiecare cerere consecutiv pe ambele versiuni si am inversat ordinea versiunilor la fiecare runda. Din 352 de masuratori pe versiune, p50 scade de la 36,38 la 32,09 ms (11,8%), iar p95 de la 53,85 la 47,27 ms (12,2%). Intr-o trecere separata cu timpi pe faze, numarul completarilor scade de la 31 la 28, iar timpul mediu pentru evaluarea candidatilor de la 23,23 la 17,90 ms pe cerere.
+
+**Decizie.** Pastram valoarea implicita `off`. Optiunea `--check-followup` verifica acum si locurile 1–4 pentru CSV si toate controalele negative. Urmeaza cazurile `JoinError` si `TcpListener` si verificarea pe cereri noi.
+
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)

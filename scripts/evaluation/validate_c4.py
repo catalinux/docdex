@@ -73,6 +73,16 @@ def paired(samples, rows, repeats):
     return dict(groups=groups, changes=changes)
 
 
+def check_csv(samples, rows):
+    """Guard the description separately from the table.rs trace control."""
+    key, = (s["id"] for s in samples
+            if s["kind"] == "natural" and s["expected"] == "src/index/table.rs")
+    rank = rows[key]["rank"]
+    if not 1 <= rank <= 4:
+        raise ValueError(f"CSV reader rank regressed: {rank}")
+    return rank
+
+
 def check_tokio(host_rank, samples, rows):
     """Check the previously lost rank and the frozen follow-up after pairing."""
     if not 1 <= host_rank <= 6:
@@ -110,7 +120,7 @@ def evaluate(binary, repo, corpus, out, repeats, *, check_followup=False):
                 samples, build, paths = current, client.build, indexed
                 run = compare(client, samples, repeats, native_ranking=mode)
                 rows.extend(run)
-                if check_followup:
+                if check_followup and corpus == CRATE_SHA256:
                     extra = tokio_samples(indexed, followup=True)
                     extra_rows.extend(compare(client, extra, repeats, native_ranking=mode))
         if binary_digest(binary) != binary_hash:
@@ -122,11 +132,16 @@ def evaluate(binary, repo, corpus, out, repeats, *, check_followup=False):
             json.dump(dict(report, rows=run), file)
     result = dict(report, page_digest=pages, **paired(samples, rows, repeats))
     if check_followup:
+        focused = {r["id"]: r for r in rows + extra_rows if r["variant"] == "focused"}
+        if result["groups"]["all"]["focused"]["false_positives"]:
+            raise ValueError(f"unexpected focused hits for {name} negative controls")
+        if corpus == REVISION:
+            result["focused_csv_rank"] = check_csv(samples, focused)
+            return result
         result["followup"] = dict(questions=FOLLOWUP, **paired(extra, extra_rows, repeats))
         with (out / "followup.json").open("x", encoding="utf8") as file:
             json.dump(extra_rows, file)
         host = next(s for s in samples if s["expected"] == "src/net/lookup_host.rs")
-        focused = {r["id"]: r for r in rows + extra_rows if r["variant"] == "focused"}
         result["focused_host_rank"] = focused[host["id"]]["rank"]
         check_tokio(result["focused_host_rank"], extra, focused)
     return result
@@ -139,7 +154,7 @@ def main():
     parser.add_argument("--tokio-crate", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--check-followup", action="store_true",
-                        help="Require Tokio host lookup in the top six and replay the extra 16 cases")
+                        help="Check CSV, Tokio host lookup, negative controls and 16 extra Tokio cases")
     args = parser.parse_args()
     binary, repo = args.binary.resolve(strict=True), args.repo.resolve(strict=True)
     subprocess.run(["git", "diff", "--quiet", "HEAD"], cwd=repo, check=True)
@@ -152,7 +167,7 @@ def main():
     with tempfile.TemporaryDirectory() as root:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
             archive.extractall(root, filter="data")
-        docdex = evaluate(binary, repo, REVISION, args.out, 3)
+        docdex = evaluate(binary, repo, REVISION, args.out, 3, check_followup=args.check_followup)
         tokio = evaluate(binary, Path(root) / TOKIO, CRATE_SHA256, args.out, 3,
                          check_followup=args.check_followup)
     if docdex["binary_sha256"] != tokio["binary_sha256"] or docdex["build"] != tokio["build"]:

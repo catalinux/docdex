@@ -2549,26 +2549,7 @@ fn search_repo_with_bounded_refill(
     limit: usize,
 ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
     let _lexical = timing::phase("lexical");
-    let initial = indexer.search_with_query_meta(query, limit)?;
-    let refill_limit = bounded_repo_candidate_limit(limit);
-    if initial.0.len() >= limit || refill_limit == limit {
-        return Ok(initial);
-    }
-
-    let _refill = timing::phase("lexical_refill");
-    match indexer.search_with_query_meta(query, refill_limit) {
-        Ok(refilled) => Ok(refilled),
-        Err(err) => {
-            warn!(
-                target: "docdexd",
-                error = ?err,
-                requested_limit = limit,
-                refill_limit,
-                "bounded repo search refill failed; returning the initial page"
-            );
-            Ok(initial)
-        }
-    }
+    indexer.search_with_refill(query, limit, bounded_repo_candidate_limit(limit))
 }
 
 pub(crate) fn apply_ranking_deltas(

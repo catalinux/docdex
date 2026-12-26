@@ -175,7 +175,7 @@ pub(super) fn rank(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::index::{IndexConfig, Indexer};
+    use crate::index::{IndexConfig, Indexer, LexicalPass};
     use tempfile::TempDir;
 
     #[test]
@@ -215,7 +215,8 @@ mod tests {
         let index = Indexer::with_config(repo.path().to_owned(), config)?;
         index.ensure_indexed_blocking()?;
         let pinned = index.reader.searcher();
-        let (legacy, _) = index.lexical_search(&pinned, "pinnedneedle", 1, Mode::Off, None)?;
+        let (legacy, _) =
+            index.lexical_search(&pinned, "pinnedneedle", 1, Mode::Off, LexicalPass::Regular)?;
         assert_eq!(legacy.len(), 1);
         let shadow = index.search_with_mode("pinnedneedle", 1, Mode::Shadow)?.0;
         assert_eq!(
@@ -224,13 +225,20 @@ mod tests {
         );
         let verified = legacy.iter().map(|h| h.doc_id.as_str()).collect();
         let comparison = index
-            .lexical_search(&pinned, "pinnedneedle", 1, Mode::On, Some(&verified))?
+            .lexical_search(
+                &pinned,
+                "pinnedneedle",
+                1,
+                Mode::On,
+                LexicalPass::Shadow(&verified),
+            )?
             .0;
         assert_eq!(comparison[0].doc_id, legacy[0].doc_id);
         assert!(comparison[0].snippet.is_empty() && comparison[0].summary.is_empty());
         std::fs::write(&path, "different text after reload")?;
         index.ingest_file_blocking(path)?;
-        let (candidate, _) = index.lexical_search(&pinned, "pinnedneedle", 1, Mode::On, None)?;
+        let (candidate, _) =
+            index.lexical_search(&pinned, "pinnedneedle", 1, Mode::On, LexicalPass::Regular)?;
         assert_eq!(candidate[0].doc_id, legacy[0].doc_id);
         assert!(index.search("pinnedneedle", 1)?.is_empty());
         Ok(())

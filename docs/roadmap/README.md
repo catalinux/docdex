@@ -4,7 +4,7 @@
 
 ## Ce avem si ce urmeaza
 
-**Acum lucram la [C4 · calitatea cautarii](05-retrieval-engine.md#c4).** [Filtrul `focused`](05-retrieval-engine.md#c4-acoperirea-termenilor) trece toate cele 12 controale negative. Pe Tokio, `lookup_host.rs` urca de pe locul 9 pe 3. Nicio tinta nu iese din Top 10. Pastram modul experimental si urmarim latenta si clasarea cautarii CSV. T17 poate incepe in paralel cu o proba de restaurare. T11 ramane deschis pe WSL si Linux. Dupa T11 si reverificarea T15, T16 decide daca extindem contextul automat. [Ordinea investitiilor](16-consolidation-plan.md#prioritati) pastreaza dependintele tehnice.
+**Acum lucram la [C4 · calitatea cautarii](05-retrieval-engine.md#c4).** [Verificarea `focused`](05-retrieval-engine.md#c4-latenta-si-csv) confirma locul 3 pentru cititorul CSV si pentru `lookup_host.rs`. Pe 44 de cereri Tokio, mediana scade cu 11,8% si p95 cu 12,2%. Toate cele 12 controale negative trec. Pastram modul experimental si continuam cu `JoinError`, `TcpListener` si cereri noi. T17 poate incepe in paralel cu o proba de restaurare. T11 ramane deschis pe WSL si Linux. Dupa T11 si reverificarea T15, T16 decide daca extindem contextul automat. [Ordinea investitiilor](16-consolidation-plan.md#prioritati) pastreaza dependintele tehnice.
 
 **15 taskuri finalizate, 15 partiale, 12 neincepute si 10 propuse pentru amanare.** Din cele 42 de baza raman 27 deschise. Propunerea de amanare acopera cinci extensii conditionale si cinci experimente. Aceste numere descriu livrabile cu dimensiuni diferite.
 

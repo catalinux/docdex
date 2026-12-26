@@ -10,10 +10,20 @@ from checkout import (KINDS, batch_hits, cases, identifier_trial, measure, rank,
                       study_identifiers, summarize, validate_pairs, words)
 from compare_identifiers import EVIDENCE, REVISION, VARIANTS, check_pages, compare, load_samples, retrieve, summary
 from daemon import build_info, serve
-from validate_c4 import check_tokio, paired, tokio_samples
+from validate_c4 import check_csv, check_tokio, paired, tokio_samples
 
 
 class CheckoutTests(unittest.TestCase):
+    def test_csv_guard_uses_description_and_rejects_misses_and_rank_five(self):
+        samples = [dict(id=kind, kind=kind, expected="src/index/table.rs")
+                   for kind in ("partial_trace", "natural")]
+        rows = {"partial_trace": dict(rank=1), "natural": dict(rank=4)}
+        self.assertEqual(check_csv(samples, rows), 4)
+        for rank in (0, 5):
+            rows["natural"]["rank"] = rank
+            with self.assertRaisesRegex(ValueError, "CSV reader rank regressed"):
+                check_csv(samples, rows)
+
     def test_tokio_cases_are_frozen_and_require_indexed_targets(self):
         manual = json.loads((EVIDENCE / "c4-tokio.json").read_text(encoding="utf8"))
         indexed = {path for _, _, path in manual if path}

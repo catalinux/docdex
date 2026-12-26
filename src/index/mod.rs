@@ -671,6 +671,15 @@ pub enum QueryRewrite {
     Sanitized,
 }
 
+// DocAddress is meaningful only on the searcher shared by both passes.
+// Retain just the byte counts of unsupported hits for ranking diagnostics.
+enum LexicalPass<'a> {
+    Regular,
+    Shadow(&'a std::collections::HashSet<&'a str>),
+    Initial(&'a mut HashMap<DocAddress, usize>),
+    Refill(&'a HashMap<DocAddress, usize>),
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SearchQueryMeta {
     pub intent: &'static str,
@@ -1808,9 +1817,46 @@ impl Indexer {
         query: &str,
         limit: usize,
     ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
+        self.search_with_refill(query, limit, limit)
+    }
+
+    pub(crate) fn search_with_refill(
+        &self,
+        query: &str,
+        limit: usize,
+        refill_limit: usize,
+    ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
         let _operation = crate::resources::Operation::enter(&self.repo_root, "search");
         let ((mut hits, mut meta), generation) = self.observe_generation(|| {
-            self.search_with_mode(query, limit, generated::Mode::configured())
+            let mode = generated::Mode::configured();
+            let pinned = (mode == generated::Mode::Focused && refill_limit > limit)
+                .then(|| self.reader.searcher());
+            let mut rejected = HashMap::new();
+            let page = |size, pass: LexicalPass<'_>| match &pinned {
+                Some(searcher) => self.lexical_search(searcher, query, size, mode, pass),
+                None => self.search_with_mode(query, size, mode),
+            };
+            let initial = page(limit, LexicalPass::Initial(&mut rejected))?;
+            if initial.0.len() >= limit || refill_limit <= limit {
+                return Ok(initial);
+            }
+            // The normalized pair has a fixed window. If neither the original
+            // query nor the ranked page was capped, a larger limit adds nothing.
+            if pinned.is_some()
+                && !initial.1.omissions.contains_key("window_overflow_observed")
+                && !initial.1.omissions.contains_key("lexical_cutoff")
+            {
+                return Ok(initial);
+            }
+            let _refill = crate::search::timing::phase("lexical_refill");
+            match page(refill_limit, LexicalPass::Refill(&rejected)) {
+                Ok(refilled) => Ok(refilled),
+                Err(err) => {
+                    warn!(target: "docdexd", error = ?err, requested_limit = limit, refill_limit,
+                        "bounded repo search refill failed; returning the initial page");
+                    Ok(initial)
+                }
+            }
         })?;
         for hit in &mut hits {
             hit.content_verification = hit.content_verification.with_generation(&generation);
@@ -1827,10 +1873,16 @@ impl Indexer {
     ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
         let searcher = self.reader.searcher();
         if mode != generated::Mode::Shadow {
-            return self.lexical_search(&searcher, query, limit, mode, None);
+            return self.lexical_search(&searcher, query, limit, mode, LexicalPass::Regular);
         }
         let started = Instant::now();
-        let result = self.lexical_search(&searcher, query, limit, generated::Mode::Off, None)?;
+        let result = self.lexical_search(
+            &searcher,
+            query,
+            limit,
+            generated::Mode::Off,
+            LexicalPass::Regular,
+        )?;
         let legacy_elapsed_us = started.elapsed().as_micros() as u64;
         // A failed experiment must never suppress the original response.
         let started = Instant::now();
@@ -1841,7 +1893,7 @@ impl Indexer {
             query,
             limit,
             generated::Mode::On,
-            Some(&verified),
+            LexicalPass::Shadow(&verified),
         );
         let generated_elapsed_us = started.elapsed().as_micros() as u64;
         match candidate {
@@ -1866,8 +1918,12 @@ impl Indexer {
         query: &str,
         limit: usize,
         mode: generated::Mode,
-        shadow_verified: Option<&std::collections::HashSet<&str>>,
+        mut pass: LexicalPass<'_>,
     ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
+        let shadow_verified = match &pass {
+            LexicalPass::Shadow(verified) => Some(*verified),
+            _ => None,
+        };
         let rerank = mode != generated::Mode::Off;
         let prepare = crate::search::timing::phase("lexical_prepare");
         let raw = query.trim();
@@ -2007,6 +2063,13 @@ impl Indexer {
         let encrypted = self.config.repo_encryption().is_enabled();
         let mut results = Vec::with_capacity(top_docs.len());
         for (position, (mut score, addr)) in top_docs.into_iter().enumerate() {
+            if let LexicalPass::Refill(rejected) = &pass {
+                if let Some(&bytes) = rejected.get(&addr) {
+                    candidate_bytes = candidate_bytes.saturating_add(bytes);
+                    query_meta.omit("insufficient_term_support", 1);
+                    continue;
+                }
+            }
             let retrieved = match searcher.doc(addr) {
                 Ok(doc) => doc,
                 Err(err) => {
@@ -2043,6 +2106,9 @@ impl Indexer {
                 candidate_bytes = candidate_bytes.saturating_add(body_text.len());
                 if let Some(plan) = &focus {
                     let Some(weight) = plan.score(&rel_path, &body_text, kind) else {
+                        if let LexicalPass::Initial(rejected) = &mut pass {
+                            rejected.insert(addr, body_text.len());
+                        }
                         query_meta.omit("insufficient_term_support", 1);
                         continue;
                     };

@@ -248,4 +248,12 @@ The runner visits Docdex and then Tokio. Each project runs `on` then `focused` w
 
 `c4-release.json` counts targets once and computes nearest-rank p50 and p95 over all timed calls. It reports both Top 10 losses and gains. Changes refer to one-based positions in the input order (Docdex manual cases then generated cases, or Tokio JSON order). A zero rank is a miss. For negative controls the reported value is the hit count. Missing, duplicate or unstable observations invalidate the comparison. A valid comparison can show worse retrieval. Review the changes before deciding whether to enable the mode. Four local per-mode reports retain the individual timings and page digests for [parity checks](#checking-native-ranking-parity-across-builds).
 
-Add `--check-followup` to the release command to replay the [16 extra Tokio cases](../../docs/roadmap/evidence/c4-followup.json) after the original requests in each mode. The check uses only the frozen questions and targets from that file. Historical measurements stay separate. It requires the `focused` result for `src/net/lookup_host.rs` in the original host resolution case to rank 1–6, every extra positive target in the top ten, and all four extra negative controls to return zero hits. The runner writes individual rows to `followup.json` and reports separate `followup` metrics and `focused_host_rank` under Tokio in `c4-release.json`. The original cases and timing groups stay unchanged.
+Add `--check-followup` to the release command to check known regressions and replay the [16 extra Tokio cases](../../docs/roadmap/evidence/c4-followup.json) after the original requests in each mode. The check uses only the frozen questions and targets from that file. Historical measurements stay separate. The original cases and timing groups stay unchanged.
+
+The check requires the following results in `focused` mode.
+
+- The CSV reader description must rank `src/index/table.rs` in the first four results. The partial trace for the same file is a separate case.
+- The original host resolution question must rank `src/net/lookup_host.rs` in the first six results. All extra positive targets must rank in the top ten.
+- All 12 negative controls across both projects must return zero hits.
+
+The runner writes individual extra rows to `followup.json`. In `c4-release.json`, Docdex reports `focused_csv_rank` and Tokio reports `focused_host_rank` and separate `followup` metrics.

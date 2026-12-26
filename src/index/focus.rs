@@ -3,6 +3,7 @@ use super::DocumentKind;
 
 pub(super) struct Focus {
     terms: Vec<String>,
+    namespaces: Vec<String>,
     last_word: String,
     prefixes: [bool; 26 * 26],
 }
@@ -67,6 +68,7 @@ impl Focus {
             return None;
         }
         let mut terms = Vec::new();
+        let mut namespaces = Vec::new();
         for word in text.split_whitespace() {
             if matches!(word, "AND" | "OR" | "NOT")
                 || word
@@ -108,6 +110,9 @@ impl Focus {
                 continue;
             }
             let term = stem(&lower).to_owned();
+            if word.bytes().all(|b| b.is_ascii_uppercase()) {
+                namespaces.push(format!("{lower}::"));
+            }
             if !terms.contains(&term) {
                 terms.push(term);
             }
@@ -121,6 +126,7 @@ impl Focus {
         }
         Some(Self {
             prefixes,
+            namespaces,
             last_word: text.split_whitespace().next_back()?.to_ascii_lowercase(),
             terms,
         })
@@ -242,6 +248,20 @@ impl Focus {
             }
             if definition {
                 score += 1.0;
+            }
+            // A qualified type such as csv::Reader is stronger evidence for
+            // an explicit acronym than a mention in prose. Never admit a hit
+            // on this cue alone, or count repeated uses more than once.
+            if self.namespaces.iter().any(|prefix| {
+                body.match_indices(prefix).any(|(at, _)| {
+                    !body[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                        && body
+                            .as_bytes()
+                            .get(at + prefix.len())
+                            .is_some_and(u8::is_ascii_uppercase)
+                })
+            }) {
+                score += 1.5;
             }
         }
         score += declaration_bonus.unwrap_or_default();
@@ -390,6 +410,31 @@ mod tests {
     }
 
     #[test]
+    fn qualified_types_back_explicit_acronyms_only_after_support() {
+        let plan = Focus::parse("read CSV rows with carriage returns").unwrap();
+        let score = |body: &str| plan.score("parser.rs", body, DocumentKind::Code);
+        let mention = score("read rows CSV Reader").unwrap();
+        assert!(score("read rows csv::Reader").unwrap() > mention);
+        assert_eq!(score("csv::Reader"), None);
+        assert_eq!(score("read rows CSV mycsv::Reader"), Some(mention));
+        assert_eq!(
+            score("read rows CSV my_csv::Reader"),
+            score("read rows CSV my_csv Reader")
+        );
+        assert_eq!(score("read rows csv::reader"), Some(mention));
+        for (raw, kind) in [
+            ("read csv rows", DocumentKind::Code),
+            ("read CSV rows", DocumentKind::Doc),
+        ] {
+            let plan = Focus::parse(raw).unwrap();
+            assert_eq!(
+                plan.score("parser.rs", "read rows csv::Reader", kind),
+                plan.score("parser.rs", "read rows CSV Reader", kind)
+            );
+        }
+    }
+
+    #[test]
     fn long_descriptions_need_more_than_two_scattered_query_terms() {
         let plan = Focus::parse("send invoice reminder emails").unwrap();
         let score = |body: &str| plan.score("service.rs", body, DocumentKind::Code);
@@ -434,6 +479,54 @@ mod tests {
         );
         assert!(score("fn requestCount() {}").is_some());
         assert!(score("service_request").is_some());
+    }
+
+    #[test]
+    fn refill_reuses_only_unsupported_documents_on_the_same_snapshot() -> anyhow::Result<()> {
+        use crate::index::LexicalPass;
+
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        for i in 0..24 {
+            std::fs::write(repo.path().join(format!("noise{i}.md")), "service service")?;
+        }
+        let path = repo.path().join("worker.rs");
+        std::fs::write(&path, "fn count(request: Request) {}")?;
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_owned()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(repo.path().to_owned(), config)?;
+        index.reindex_all_blocking()?;
+        let pinned = index.reader.searcher();
+        let page = |limit, pass: LexicalPass<'_>| {
+            index.lexical_search(
+                &pinned,
+                "service requests counted",
+                limit,
+                Mode::Focused,
+                pass,
+            )
+        };
+        let mut rejected = std::collections::HashMap::new();
+        let (initial, meta) = page(2, LexicalPass::Initial(&mut rejected))?;
+        assert_eq!(initial.len(), 1);
+        assert_eq!(rejected.len(), 16);
+        assert_eq!(meta.omissions["window_overflow_observed"], 1);
+        let (refilled, meta) = page(8, LexicalPass::Refill(&rejected))?;
+        let (fresh, expected) = page(8, LexicalPass::Regular)?;
+        assert_eq!(meta.omissions, expected.omissions);
+        assert_eq!(meta.omissions["insufficient_term_support"], 24);
+        assert_eq!(
+            serde_json::to_value(refilled)?,
+            serde_json::to_value(fresh)?
+        );
+        std::fs::remove_file(path)?;
+        assert!(page(8, LexicalPass::Refill(&rejected))?.0.is_empty());
+        Ok(())
     }
 
     #[test]
