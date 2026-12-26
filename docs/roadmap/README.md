@@ -1,8 +1,10 @@
 # Docdex 1.0 · Master plan
 
-**Sprint 1 · 25 decembrie 2026 · 0.2.103** · [Audit Sprint 0 la `4d00743`](15-current-state-audit.md)
+**Sprint 1 · 26 decembrie 2026 · 0.2.103** · [Audit Sprint 0 la `4d00743`](15-current-state-audit.md)
 
 ## Ce avem si ce urmeaza
+
+**Acum lucram la [C4 · calitatea cautarii](05-retrieval-engine.md#c4).** Am reluat cele 11 ratari Top 1. Pe 120 de cazuri generate, verificarea simbolurilor a ridicat Top 1 de la 99 la 111, iar impreuna cu fuziunea la 114. Urmeaza cereri naturale si masurarea costului pe varianta. T17 poate incepe in paralel cu o proba de restaurare. T11 ramane deschis pe WSL si Linux. Dupa T11 si reverificarea T15, T16 decide daca extindem contextul automat. [Ordinea investitiilor](16-consolidation-plan.md#prioritati) pastreaza dependintele tehnice.
 
 **15 taskuri finalizate, 15 partiale, 12 neincepute si 10 propuse pentru amanare.** Din cele 42 de baza raman 27 deschise. Propunerea de amanare acopera cinci extensii conditionale si cinci experimente. Aceste numere descriu livrabile cu dimensiuni diferite.
 
@@ -10,7 +12,7 @@
 - [16 · Plan de consolidare](16-consolidation-plan.md) a inceput cu [T47](06-evidence-memory.md). Testele confirma recuperarea versiunii curente la k=1 si k=5. T06 acopera izolarea surselor si revocarea accesului la livrare. [T11](16-consolidation-plan.md#t11-reconciliere-fara-watcher) a trecut pe Windows. Raman de verificat WSL si Linux.
 - [17 · Pregatirea lansarii](17-release-readiness.md) recomanda amanarea versiunii 1.0 pana la demonstrarea corectitudinii, a migrarii reversibile si a compatibilitatii pe platformele asumate.
 
-T13–T15 sunt implementate pentru context v0. Decizia ramasa este **T16**, evaluarea beneficiului pentru agent. Pe Docdex, activarea clasarii a crescut Top 1 de la 30 la 49 din 60 de cazuri pereche. Doar 6 din 15 descrieri au dus la fisierul corect pe primul loc. Pastram contextul la cerere pana la comparatia A3/A4.
+T13–T15 sunt implementate pentru context v0. Decizia ramasa este **T16**, evaluarea beneficiului pentru agent. In auditul Sprint 0, activarea clasarii a crescut Top 1 de la 30 la 49 din 60 de cazuri pereche. Doar 6 din 15 descrieri au dus la fisierul corect pe primul loc. Pastram contextul la cerere pana la comparatia A3/A4.
 
 Obiectivul 1.0 este ca un agent sa primeasca dovezi din revizia potrivita, sa vada ce lipseste si sa poata verifica de ce i s-a recomandat un fisier sau un test. Pastram executia locala si compatibilitatea cu utilizatorii actuali.
 

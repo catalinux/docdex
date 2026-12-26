@@ -158,3 +158,39 @@ For a new baseline, keep the same binary identity or explicitly label the compar
 Runs write quality.json beside the report. The optional --check-baseline argument compares measured success and failure-adjusted MRR, recall and nDCG to the corresponding reference floors for each listed arm and cache mode. Missing reference groups in the current run, incompatible configuration or any regression beyond floating point tolerance fail after reporting. Repetitions and platform may differ. Only compare like-for-like query modes, budget, timeout, model and corpus. Timings are diagnostic.
 
 Push CI runs smoke tests. In a manual dispatch, select check_evaluation_baseline to enforce both hint and natural references on Linux and Windows. The references cover A3 only until A4 is measurable. Keep approved references separate from the output directory. Review per-case differences before replacing a reference. A failed gate does not update it.
+
+## C4
+
+Use a disposable checkout of Docdex at `4d00743df22cea4461c76e51b3266c90397e1d6c` for all three runs. Keep reports outside that checkout. Run this harness from the working repository. Set `CORPUS` to the disposable checkout and `ORIGINAL` and `FORK` to the two daemon executables. Use a fresh output directory each time.
+
+The recorded Windows checkout used `core.autocrlf=true` at checkout time. Eight files had LF endings in the historical sample. To reproduce their bytes, run this Python snippet **only in the disposable checkout**, before indexing. It overwrites those files with their Git blobs.
+
+```python
+from pathlib import Path
+import subprocess
+
+assert subprocess.check_output(["git", "rev-parse", "HEAD"]).strip() == b"4d00743df22cea4461c76e51b3266c90397e1d6c"
+for path in ("tests/impact_query_controls.rs", "src/conversations/session/reader.rs",
+             "scripts/evaluation/test_agent_driver.py", "scripts/evaluation/local_agent_pilot.py",
+             "src/impact/parser.rs", "src/knowledge/session_graph.rs", "src/cli/mod.rs",
+             "src/index/references/file.rs"):
+    Path(path).write_bytes(subprocess.check_output(["git", "show", "HEAD:" + path]))
+```
+
+```sh
+replay=docs/roadmap/evidence/sprint0/on.json
+python -B scripts/evaluation/checkout.py --repo "$CORPUS" --per-kind 30 --replay "$replay" --binary "$ORIGINAL" --mode original --out target/c4/original.json
+python -B scripts/evaluation/checkout.py --repo "$CORPUS" --per-kind 30 --replay "$replay" --binary "$FORK" --mode off --baseline target/c4/original.json --out target/c4/off.json
+python -B scripts/evaluation/checkout.py --repo "$CORPUS" --per-kind 30 --replay "$replay" --binary "$FORK" --mode on --baseline target/c4/off.json --identifier-study --out target/c4/on.json
+```
+
+Each process builds a temporary index with web and memory disabled. `--replay` requires matching cutoff and ordered (ID, kind) pairs for the historical prefix even when the checkout moved. `--baseline` also checks the current absolute checkout path and full case set. IDs bind the query, class, relative target path and target bytes. Compare the three `rank` columns by ID and the on report's `fusion_rank`, `symbols_rank` and `combined_rank` with the [paired CSV](../../docs/roadmap/evidence/c4.csv). Zero represents a miss at ten. The first 60 rows reproduce the case selection from Sprint 0. The remaining 60 come from the same generator and repository.
+
+The offline trial accepts one to eight ASCII identifier tokens. For multiword queries it also searches the lowercase concatenation. Reciprocal rank fusion sums `1 / (60 + rank)` once per path per list, preserving first encounter on ties. The symbol variant promotes exact matches after splitting case and underscores, within the original ten hits. The combined variant promotes matches across the fused union before truncating to ten. Both share symbol lookups for at most 20 candidates per query. No ranking step reads the expected path or case class. Set `DOCDEX_TEST_BINARY` to the fork executable for the separate alias regression in `test_checkout.py`.
+
+Recorded Windows dev builds for the [C4 report](../../docs/roadmap/05-retrieval-engine.md#c4) used the following inputs. The original mode leaves the ranking setting unset and accepts HTTP 404 from `/v1/build-info`. In that case the report leaves build metadata null and records the binary hash.
+
+| Build | Source revision | Executable SHA-256 |
+|---|---|---|
+| Original v0.2.103 | `9d7d88caef9da271c3a696288d8190ab9f78786a` | `34af0dc99b8ea595be840411ad016f77a25d60f2e33a377cb2b2159eb9959515` |
+| Fork off and on | `5ff1114e530a5f347197c9b84c4a5274eb66fe6b` | `52db56fe09214de295eb96bb917f04cd89da960b66e405d48110a909f564e554` |

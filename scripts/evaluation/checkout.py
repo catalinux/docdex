@@ -9,6 +9,7 @@ import re
 import subprocess
 
 import tempfile
+import time
 from daemon import Client, serve
 
 
@@ -21,6 +22,14 @@ DEFINITION = re.compile(
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def binary_digest(path):
+    sha = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            sha.update(chunk)
+    return sha.hexdigest()
 
 
 def words(symbol):
@@ -102,22 +111,27 @@ def result_limit(client):
     return min(limit, 10)
 
 
-def measure(client, samples, cutoff=10):
+def batch_hits(client, queries, cutoff):
+    result = client.tool("docdex_batch_search", dict(queries=queries, limit=cutoff, include_libs=False), 120)
+    if result["truncated"] or [r["query"] for r in result["results"]] != queries:
+        raise ValueError("incomplete or reordered batch")
+    return [r["response"]["hits"][:cutoff] for r in result["results"]]
+
+
+def measure(client, samples, cutoff=10, *, observations=None):
     cap = client.tool("docdex_capabilities", {}, 30)
     size = min(8, cap["limits"]["batch_search_max_queries"])
     rows = []
     for offset in range(0, len(samples), size):
         batch = samples[offset:offset + size]
         queries = [item["query"] for item in batch]
-        result = client.tool("docdex_batch_search", dict(queries=queries, limit=cutoff, include_libs=False), 120)
-        if result["truncated"] or [r["query"] for r in result["results"]] != queries:
-            raise ValueError("incomplete or reordered batch")
-        for sample, response in zip(batch, result["results"]):
-            hits = response["response"]["hits"][:cutoff]
+        for sample, hits in zip(batch, batch_hits(client, queries, cutoff)):
             paths = [h["path"] for h in hits]
             signals = [s for hit in hits for s in (hit.get("retrieval_explanation") or {}).get("signals", [])]
             rows.append(dict(id=sample["id"], kind=sample["kind"], rank=rank(paths, sample["expected"]),
                              ranking=any(s.startswith("lexical_rank:") for s in signals)))
+            if observations is not None:
+                observations.append((paths, signals))
     return rows
 
 
@@ -127,6 +141,55 @@ def summarize(rows, cutoff=10):
             "mrr": round(sum(1/r["rank"] for r in rows if r["rank"]) / len(rows), 4)}
 
 
+def validate_pairs(samples, rows):
+    keys = [(s["id"], s["kind"]) for s in samples]
+    if not keys or len({key for key, _ in keys}) != len(keys) or keys != [(r["id"], r["kind"]) for r in rows]:
+        raise ValueError("missing, duplicate or reordered cases")
+
+
+def identifier_trial(client, query, paths, cutoff):
+    """Offline only. The expected file and the generator's intent label are never inputs."""
+    if not re.fullmatch(r"[A-Za-z0-9_]+(?: [A-Za-z0-9_]+){0,7}", query):
+        return paths, paths, paths, 0, 0
+    compact = query.replace(" ", "").lower()
+    extra = []
+    if " " in query:
+        extra = [h["path"] for h in batch_hits(client, [compact], cutoff)[0]]
+    # Reciprocal rank fusion, with original order breaking ties.
+    scores = Counter()
+    for ranking in (paths, extra):
+        for i, path in enumerate(dict.fromkeys(ranking), 1):
+            scores[path] += 1 / (60 + i)
+    fused = sorted(scores, key=scores.get, reverse=True)
+    definitions = set()
+    calls = 0
+    for path in fused:
+        if Path(path).suffix not in {".rs", ".js", ".jsx", ".ts", ".tsx", ".py"}:
+            continue
+        response = client.tool("docdex_symbols", {"path": path}, 30)
+        calls += 1
+        if response["file"] != path:
+            raise ValueError("unexpected symbol source")
+        if any(words(item["name"]) == words(query) for item in response["symbols"]):
+            definitions.add(path)
+
+    def promote(ranking):
+        return sorted(ranking, key=lambda path: path not in definitions)[:cutoff]
+
+    return fused[:cutoff], promote(paths), promote(fused), int(" " in query), calls
+
+
+def study_identifiers(client, samples, observations, rows, cutoff):
+    started = time.perf_counter()
+    for sample, (paths, _), row in zip(samples, observations, rows, strict=True):
+        fused, symbols, combined, searches, calls = identifier_trial(client, sample["query"], paths, cutoff)
+        row.update(fusion_rank=rank(fused, sample["expected"]), symbols_rank=rank(symbols, sample["expected"]),
+                   combined_rank=rank(combined, sample["expected"]), extra_searches=searches, symbol_calls=calls)
+    return dict(elapsed_ms=round((time.perf_counter() - started) * 1000, 3),
+                extra_searches=sum(r["extra_searches"] for r in rows),
+                symbol_calls=sum(r["symbol_calls"] for r in rows))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, required=True)
@@ -134,15 +197,23 @@ def main():
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--per-kind", type=int, default=15)
     parser.add_argument("--binary", type=Path, help="Index in temporary state with this local daemon")
-    parser.add_argument("--mode", choices=("off", "on", "shadow"), default="on")
+    parser.add_argument("--mode", choices=("off", "on", "shadow", "original"), default="on")
+    parser.add_argument("--replay", type=Path, help="Require this historical report's ordered cases as a prefix")
+    parser.add_argument("--identifier-study", action="store_true", help="Compare query fusion and symbol evidence offline")
     args = parser.parse_args()
     if args.per_kind < 1:
         parser.error("per-kind must be positive")
+    if args.mode == "original" and not args.binary:
+        parser.error("original requires an isolated binary")
+    if args.identifier_study and (not args.binary or args.mode != "on"):
+        parser.error("identifier study requires an isolated binary with ranking on")
     repo = args.repo.resolve(strict=True)
     if args.binary:
         with tempfile.TemporaryDirectory() as root:
-            with serve(args.binary.resolve(strict=True), repo, args.mode, state_root=Path(root),
-                       mcp_max_results=10) as client:
+            original = args.mode == "original"
+            with serve(args.binary.resolve(strict=True), repo, None if original else args.mode,
+                       state_root=Path(root), mcp_max_results=10,
+                       allow_missing_build_info=original) as client:
                 evaluate(args, repo, client)
     else:
         evaluate(args, repo, connect(repo))
@@ -159,11 +230,30 @@ def evaluate(args, repo, client):
         raise ValueError("temporary daemon does not support ten hits")
     if previous and previous.get("cutoff") != cutoff:
         raise ValueError("result limit changed or not recorded; re-establish baseline")
-    rows = measure(client, samples, cutoff)
-    info = client.request("/v1/build-info", 10)
+    if previous:
+        validate_pairs(samples, previous["rows"])
+    if args.replay:
+        reference = json.loads(args.replay.read_text(encoding="utf8"))
+        if not reference["rows"] or reference.get("cutoff") != cutoff:
+            raise ValueError("empty replay or incompatible result limit")
+        validate_pairs(samples[:len(reference["rows"])], reference["rows"])
+    observations = []
+    started = time.perf_counter()
+    rows = measure(client, samples, cutoff, observations=observations)
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 3)
+    info = client.build if args.binary else client.request("/v1/build-info", 10)
     report = dict(fingerprint=fingerprint, build=info["build_id"], revision=info["git_commit"],
                   cutoff=cutoff, summary=summarize(rows, cutoff), ranking_observed=sum(r["ranking"] for r in rows),
                   by_kind={k: summarize([r for r in rows if r["kind"] == k], cutoff) for k in KINDS})
+    if args.binary:
+        report.update(mode=args.mode, binary_sha256=binary_digest(args.binary),
+                      index_ms=client.index_ms, search_ms=elapsed_ms)
+    if args.replay:
+        for row, (paths, signals) in zip(rows, observations):
+            row.update(hits=len(paths), alias="manifest_alias" in signals,
+                       trace="trace_location" in signals)
+    if args.identifier_study:
+        report["identifier_study"] = study_identifiers(client, samples, observations, rows, cutoff)
     if previous:
         old = {r["id"]: r["rank"] or cutoff + 1 for r in previous["rows"]}
         changes = [(r["rank"] or cutoff + 1) - old[r["id"]] for r in rows]

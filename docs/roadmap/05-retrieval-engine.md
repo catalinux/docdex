@@ -160,4 +160,39 @@ Dupa review, toate cele 120 de ranguri la limita de 8 au ramas identice cu cele 
 
 22 de ranguri au crescut si 98 au ramas identice, inclusiv absentele comune. Niciun rang nu a scazut. Comparatia la 10 rezultate foloseste T08 drept baza. Tabelul pentru opt rezultate include si daemonul folosit inainte de T08.
 
+## C4
+
+**26 decembrie 2026 · in lucru.** Verificarea simbolurilor existente merita testata prima pe cereri naturale. Singura a adus 12 rezultate noi pe primul loc. Combinatia cu fuziunea a mai adus trei. Pastram clasarea din produs pana masuram precizia si costul pe cereri independente.
+
+Am reluat pe Windows cele 60 de cazuri [Sprint 0](evidence/sprint0/on.json) in aceeasi ordine si am adaugat 60 de fisiere distincte din acelasi checkout Docdex. Descrierile provin din numele definitiilor. Acest generator favorizeaza potrivirea dupa nume. Comparatia anterioara pe doua proiecte ramane separata.
+
+### Rezultate pe aceleasi 120 de cazuri
+
+Celulele arata Top 1 / Top 10. [CSV cu ranguri pereche](evidence/c4.csv) contine ID-ul complet, clasa, grupul, semnalele si costul in apeluri. Rangul 0 inseamna ca fisierul asteptat lipseste din Top 10. Fiecare cautare de baza a intors cel putin un rezultat in toate cele trei moduri.
+
+| Varianta | Descrieri | Simboluri | Cai | Trace-uri | Total | MRR@10 |
+|---|---|---|---|---|---|---|
+| Original 0.2.103 | 12 / 22 | 27 / 29 | 12 / 29 | 11 / 23 | 62 / 103 | 0.6474 |
+| Fork off | 12 / 22 | 27 / 29 | 12 / 29 | 11 / 23 | 62 / 103 | 0.6474 |
+| Fork on | 12 / 22 | 27 / 29 | 30 / 30 | 30 / 30 | 99 / 111 | 0.8619 |
+| On + fuziune | 13 / 28 | 27 / 29 | 30 / 30 | 30 / 30 | 100 / 117 | 0.8916 |
+| On + simboluri | 22 / 22 | 29 / 29 | 30 / 30 | 30 / 30 | 111 / 111 | 0.9250 |
+| On + ambele | 25 / 28 | 29 / 29 | 30 / 30 | 30 / 30 | 114 / 117 | 0.9625 |
+
+Originalul si fork-ul off au dat aceleasi 120 de ranguri. On a imbunatatit 37, toate pe cai si trace-uri. Fata de on, combinatia a imbunatatit 18 ranguri, fara regresii observate. Pe cele 60 de cazuri istorice Top 1 a trecut de la 50 la 58, iar pe cele 60 suplimentare de la 49 la 56. Nu am observat semnalul `manifest_alias` in esantion. Testul separat `test_opposite_aliases_choose_between_identical_candidates` confirma ca on urmeaza maparea locala intre doua fisiere identice, iar off nu emite semnalul. Fuziunea nu participa la acest test.
+
+### Ce s-a intamplat cu cele 11 ratari istorice
+
+Desi toate cele 60 de ID-uri coincid, in Sprint 0 scorul off era 30/60, iar on 49/60. Acum sunt 33/60 si 50/60. ID-urile verifica fisierele tinta si cererile, fara sa garanteze identitatea tuturor fisierelor din index. Binarul fork difera si el de cel din audit. Cauza exacta a diferentei ramane deschisa.
+
+- La reluarea on, `d373e138` trece de pe 2 pe 1 si `abf2c429` de pe 7 pe 6. Celelalte 58 de ranguri coincid cu on din audit.
+- Combinatia aduce pe primul loc sapte descrieri si un simbol din cele zece ratari ramase. `a1f956b3` ajunge pe 2, iar simbolul `4bc63dbc` ramane in afara listei. Acesta din urma necesita candidati suplimentari.
+- In total raman trei absente si trei rezultate pe locul 2. Printre tintele de pe locul 2 sunt constante locale si o declaratie JavaScript intr-un sir de test Rust. Generatorul bazat pe expresii regulate le considera definitii. Pastram toate randurile si cerem etichete verificate manual pentru etapa urmatoare.
+
+### Cost si decizie
+
+In aceasta rulare, indexarea / cautarea de baza au durat 163.46 / 5.39 s pentru original, 164.92 / 6.05 s pentru off si 181.80 / 7.04 s pentru on. Rularile s-au suprapus partial. Timpii sunt orientativi. Dupa cautarea on, evaluarea comuna a celor trei variante a durat 3.72 s pentru 28 de cautari si 240 de apeluri `docdex_symbols` suplimentare. Nu putem deduce din acest timp latenta fiecarei variante sau costul unei sarcini de agent.
+
+[Protocol de reproducere](../../scripts/evaluation/README.md#c4). In continuare comparam separat verificarile de simboluri si fuziunea pe cereri scrise fara acces la numele tinta, inclusiv cazuri fara raspuns si trace-uri incomplete. Masuram latenta si apelurile pe varianta, reverificam regresiile pe corpusul initial si pastram revenirea la on fara experiment. T16 evalueaza separat costul si succesul agentului.
+
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)

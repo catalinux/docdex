@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from urllib.request import build_opener, ProxyHandler, Request
+from urllib.error import HTTPError
 
 
 def resident_bytes(process):
@@ -64,9 +65,21 @@ class Client:
 GENERATED_RANKING_MODES = ("off", "shadow", "on")
 
 
+def build_info(client, allow_missing=False):
+    try:
+        info = client.request("/v1/build-info", 5)
+    except HTTPError as error:
+        # Upstream v0.2.103 predates this endpoint. Never invent a revision.
+        if not allow_missing or error.code != 404:
+            raise
+        return dict(version=None, build_id=None, git_commit=None)
+    return {key: info[key] for key in ("version", "build_id", "git_commit")}
+
+
 @contextmanager
 def serve(binary, repo, generated_ranking="off", *, state_root=None, library_sources=None,
-          mcp_max_results=None, admin_token=None, pdf_python=None, tesseract=None):
+          mcp_max_results=None, admin_token=None, pdf_python=None, tesseract=None,
+          allow_missing_build_info=False):
     if generated_ranking is not None and generated_ranking not in GENERATED_RANKING_MODES:
         raise ValueError("invalid generated ranking mode")
     root = repo.parent if state_root is None else state_root
@@ -127,8 +140,7 @@ def serve(binary, repo, generated_ranking="off", *, state_root=None, library_sou
                 time.sleep(.1)
         else:
             raise TimeoutError("daemon startup")
-        info = client.request("/v1/build-info", 5)
-        client.build = {key: info[key] for key in ("version", "build_id", "git_commit")}
+        client.build = build_info(client, allow_missing_build_info)
         client.rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
                    "clientInfo": {"name": "docdex-eval", "version": "1"}, "rootUri": repo.as_uri()})
         client.tools = {item["name"] for item in client.rpc("tools/list", {})["tools"]}

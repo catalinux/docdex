@@ -1,14 +1,31 @@
 # 16 · Plan de consolidare dupa Sprint 0
 
-**25 decembrie 2026 · Propunere pe baza [auditului](15-current-state-audit.md)**
+**26 decembrie 2026 · Propunere pe baza [auditului](15-current-state-audit.md)**
 
-Obiectivul imediat este ca un agent sa recupereze informatia actuala din repo-ul potrivit, sa poata vedea cand lipsesc dovezi si sa consume mai putini tokeni la aceeasi calitate. Propun sa pastram activarea contextului la cerere si sa amanam functiile noi pana la decizia T16.
+Obiectivul imediat este ca un agent sa recupereze informatia actuala din repo-ul potrivit, sa poata vedea cand lipsesc dovezi si sa consume mai putini tokeni la aceeasi calitate. Pastram contextul la cerere pana la decizia T16.
 
 Din cele 42 de taskuri de baza, 15 au probe locale suficiente, 15 sunt partiale si 12 neincepute. Celelalte 10 sunt cele cinci extensii conditionale si cinci experimente. Estimarea preliminara de **28–48 zile-inginer** privea consolidarea unui scop restrans. Nu o folosim ca termen pentru cele 27 de taskuri de baza deschise. Reestimam dupa masurarea T16 si alegerea platformelor. [13](13-implementation-backlog.md) pastreaza criteriile si estimarile originale.
 
+## Prioritati
+
+Ordinea reflecta valoarea urmarita. [Backlog-ul](13-implementation-backlog.md) stabileste ce putem incepe. T17 poate avansa in paralel cu C4. Ordinea de mai jos nu schimba statutul taskurilor.
+
+| Prioritate | Investitie | Proba care decide continuarea |
+|---|---|---|
+| 1 | [C4 · precizia cautarii](05-retrieval-engine.md#c4) | Compara pe aceleasi cazuri cautarea lexicala, fuziunea rezultatelor si definitiile verificate. Pastreaza caile si trace-urile. Verifica apoi cereri naturale independente si costul complet. |
+| 2 | T16 · valoarea contextului dupa T11 si T15 | Compara A4 cu A3. Cere minimum 10% economie de tokeni de intrare fara pierdere de succes sau regresii suplimentare. Raporteaza separat costul cu cache si timpul. |
+| 3 | T17 · prima lucrare de infrastructura | Pe copii izolate, intrerupe fiecare pas si verifica reluarea si restaurarea 0.2.103 cu permisiunile si continutul intacte. |
+| 4–5 | T19 · identitate stabila, apoi T18 · izolare per worktree | Ambele necesita T11 si T17. Verifica redenumiri ambigue si doua checkout-uri cu acelasi HEAD si schimbari opuse. |
+| 6 | T27–T28 · actualitatea memoriei | Limiteaza T26 la istoricul necesar. Dupa T18, T19, T26 si T47, leaga faptele de sursa si opreste injectarea celor neverificabile sau expirate. |
+| 7 | T31–T34 · impact si teste | Dupa dependintele C9, explica selectia si compara cu suita completa. Pastreaza CI complet chiar daca pilotul trece pragul. |
+| 8 | T35 · context v1, conditionat | Investeste doar dupa o decizie favorabila la T16 si indeplinirea T28, T31 si T33. |
+| Ulterior | T26 extins si experimentele T48–T52 | Cere beneficiu masurat inainte de modele noi, extinderea grafului pentru cautare sau invatare continua. |
+
+**De ce masuram separat.** [Repo-Premium](https://arxiv.org/abs/2611.20455) motiveaza o baza lexicala corecta pentru cereri fara identificatori. [CodeGrep](https://aclanthology.org/2026.realm-1.80/) raporteaza economii pe probleme rezolvate, iar [Context Has a Price](https://arxiv.org/abs/2611.22238) arata ca mai putine cautari pot costa mai mult cu cache. [MemDev-Bench](https://arxiv.org/abs/2610.27524) motiveaza reverificarea istoricului. Aceste rezultate externe sustin alegerea experimentelor. Decizia de activare depinde de probele Docdex.
+
 ## Sprint 1 · Corectitudine si rezultate reproductibile
 
-C1 ([T47](06-evidence-memory.md)) si C2 (T06/T07) au trecut testele locale pe Windows. Urmeaza C3, iar C4 poate investiga esecurile in paralel. Pentru inchidere atasam revizia, configuratia, testul care esua, rezultatul ulterior si modul de revenire.
+C1 ([T47](06-evidence-memory.md)) si C2 (T06/T07) au trecut testele locale pe Windows. C4 este activ. C3 are rezultat pe Windows si asteapta rapoartele WSL si Linux. Pentru inchidere atasam revizia, configuratia, testul care esua, rezultatul ulterior si modul de revenire.
 
 | Ordine si responsabil propus | Schimbare si dependinte | Acceptare | Revenire daca apar regresii |
 |---|---|---|---|
@@ -43,13 +60,13 @@ C1 ([T47](06-evidence-memory.md)) si C2 (T06/T07) au trecut testele locale pe Wi
 
 [Comparatia existenta](context-aware-simulator.md) intre varianta compacta si cea cu definitii a economisit 12,41% din tokenii de intrare pe 10 sarcini repetate de trei ori. Primul fisier corect a coborat de la 18 la 16 din 30, perechea fisier–simbol a urcat de la 0 la 7, iar p95 a crescut de la 6,82 la 8,09 s. Fara cazul CSV, costul a crescut cu 33,42%. Acest rezultat justifica o verificare suplimentara. Comparatia A3/A4 si tinta separata de reducere cu 40% fata de catalogul MCP complet raman deschise.
 
-## Dupa decizia de produs
+## Dependinte pentru consolidare
 
-Ordinea urmatoare pastreaza dependintele din 13. Grupurile descriu fluxuri de lucru, fara o durata fixa de sprint.
+Grupurile pastreaza dependintele din 13. Prima parte din C8, T17, poate incepe inainte de decizia T16.
 
 | Grup si responsabil propus | Ordine | Criteriu de iesire |
 |---|---|---|
-| C8 · Stocare si index | T17 dupa T06/T10, apoi T18 si T19 dupa T11/T17 | Oprire la fiecare etapa si restaurare verificata. Doua worktree-uri izolate. Identitate stabila fara uniri ambigue. |
+| C8 · Stocare si index | T17 dupa T06/T10, apoi T19 si T18 dupa T11/T17 | Oprire la fiecare etapa si restaurare verificata. Doua worktree-uri izolate. Identitate stabila fara uniri ambigue. |
 | C9 · Graf | T20 dupa T17/T19, apoi T21, T22 si T23 | Compatibilitate v1/v2, dependinte Vue si workspace explicate, o constructie de adiacenta per snapshot cu RAM masurata. |
 | C10 · Memorie | T26 dupa T17, T27 dupa T18/T19/T26/T47, apoi T28 → T29 → T30 | Citirea reverifica sursa, conflictele sunt reproductibile, deciziile retrase dispar din proiectii. |
 | C11 · Impact si teste | T31 dupa T04/T21/T22, T32 dupa T19/T22, T33 dupa T31, apoi T34 | Recall impact ≥90%. Experiment C pe 200–500 commituri daca exista, recall teste ≥95% si economie fata de ownership. La zero esecuri recall este nedefinit. CI ramane complet. |

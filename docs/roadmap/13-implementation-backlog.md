@@ -1,12 +1,12 @@
 # 13 · Backlog de implementare
 
-**Sprint 1 · 25 decembrie 2026** · [Audit si dovezi pentru fiecare ID](15-current-state-audit.md) · [Plan de consolidare](16-consolidation-plan.md) · [Pregatirea lansarii](17-release-readiness.md)
+**Sprint 1 · 26 decembrie 2026** · [Audit si dovezi pentru fiecare ID](15-current-state-audit.md) · [Plan de consolidare](16-consolidation-plan.md) · [Pregatirea lansarii](17-release-readiness.md)
 
 15 finalizate, 15 partiale, 12 neincepute si 10 amanate conform propunerii. Starea indica acoperirea livrabilului individual. Verificarile transversale si decizia de lansare raman separate. La schimbarea unui statut actualizeaza si dovada din 15 si totalurile din README si 16.
 
 Coloanele Implementare si Acceptare redau planul initial. ID-urile si dependintele sunt stabile. Zilele reprezinta estimarile initiale cu cod, teste, review si documentatie pentru un inginer familiarizat cu proiectul. Caile Rust sunt relative la src.
 
-**Prioritate curenta.** [T47](06-evidence-memory.md) si [T06](16-consolidation-plan.md) au trecut testele locale. Completeaza T11, apoi ia decizia T16 pe contextul v0 existent. [Comparatia cu originalul](14-context-intelligence.md#inainte-de-t13) ramane deschisa. T48 este primul experiment optional dupa T16.
+**Prioritate curenta.** [T47](06-evidence-memory.md) si [T06](16-consolidation-plan.md) au trecut testele locale. Continua [C4](05-retrieval-engine.md#c4) pe cazuri independente, inclusiv cereri scrise de utilizatori. In paralel sunt eligibile T17 si completarile T11 pe WSL si Linux. T16 urmeaza dupa T11 si revalidarea T15. [Comparatia pe doua proiecte](14-context-intelligence.md#inainte-de-t13) ramane deschisa. T48–T52 raman amanate. Vezi [prioritatile](16-consolidation-plan.md#prioritati).
 
 P0 acopera etapele 0 si 1. P1 acopera etapele 2–5. T43–T46 sunt obligatorii pentru lansare. T24–T25 si T40–T42 se activeaza doar pentru suportul declarat. Un experiment poate fi inchis cu rezultat negativ si fallback documentat. T48–T52 sunt P2 si nu blocheaza 1.0.
 
