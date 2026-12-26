@@ -36,22 +36,32 @@ class CheckoutTests(unittest.TestCase):
                 tokio_samples(indexed)
 
     def test_tokio_followup_requires_a_hit_for_each_target_and_no_spurious_results(self):
+        manual = json.loads((EVIDENCE / "c4-tokio.json").read_text(encoding="utf8"))
+        samples = tokio_samples({path for _, _, path in manual if path})
         evidence = json.loads((EVIDENCE / "c4-followup.json").read_text(encoding="utf8"))
         extra = tokio_samples({row[2] for row in evidence["cases"] if row[2]}, followup=True)
         self.assertEqual(len(extra), 16)
         rows = {s["id"]: dict(rank=10, hits=10) if s["expected"] else dict(rank=0, hits=0)
                 for s in extra}
-        check_tokio(6, extra, rows)
-        for miss in (0, 7):
-            with self.assertRaisesRegex(ValueError, "rank regressed"):
-                check_tokio(miss, extra, rows)
+        rows.update({s["id"]: dict(rank=1, hits=10) for s in samples})
+        for kind, path, label, cutoff in [
+            ("natural", "src/net/lookup_host.rs", "host", 6),
+            ("natural", "src/runtime/task/error.rs", "join_error", 1),
+            ("exact", "src/net/tcp/listener.rs", "tcp_listener", 1),
+        ]:
+            key = next(s["id"] for s in samples if s["kind"] == kind and s["expected"] == path)
+            rows[key]["rank"] = cutoff
+            self.assertEqual(check_tokio(samples, extra, rows)[f"focused_{label}_rank"], cutoff)
+            for miss in (0, cutoff + 1):
+                with self.assertRaisesRegex(ValueError, f"{label} rank regressed"):
+                    check_tokio(samples, extra, {**rows, key: dict(rank=miss, hits=10)})
         target = next(s["id"] for s in extra if s["expected"])
         with self.assertRaisesRegex(ValueError, "rank regressed"):
-            check_tokio(1, extra, {**rows, target: dict(rank=0, hits=10)})
+            check_tokio(samples, extra, {**rows, target: dict(rank=0, hits=10)})
         negative = next(s["id"] for s in extra if not s["expected"])
         rows[negative]["hits"] = 1
         with self.assertRaisesRegex(ValueError, "unexpected hits"):
-            check_tokio(1, extra, rows)
+            check_tokio(samples, extra, rows)
 
     def test_paired_counts_churn_and_false_positives_once_per_case(self):
         samples = [dict(id=i, kind="natural" if i < 2 else "absent") for i in range(3)]

@@ -58,6 +58,61 @@ fn words(text: &str) -> impl Iterator<Item = (&str, bool)> {
     })
 }
 
+// A lexical cue only. Match a declaration at the start of a line, including
+// types inside macro bodies that the structural index may not expose.
+fn declaration(line: &str) -> Option<(&str, &str)> {
+    let mut words = line.split_whitespace().skip_while(|word| {
+        matches!(
+            *word,
+            "pub" | "pub(crate)" | "pub(super)" | "export" | "async" | "default"
+        )
+    });
+    let keyword = words.next()?;
+    let name = words.next()?.split(['(', ':', '=', '<', '{', ';']).next()?;
+    Some((keyword, name))
+}
+
+pub(super) fn type_hint(intent: &str, raw: &str) -> Option<String> {
+    if intent == "symbol"
+        && raw.len() <= 160
+        && raw.starts_with(|c: char| c.is_ascii_uppercase())
+        && raw.bytes().all(|b| b.is_ascii_alphanumeric())
+        && raw.bytes().any(|b| b.is_ascii_lowercase())
+    {
+        return Some(raw.to_owned());
+    }
+    // Error questions bypass description scoring. Recognize an adjacent
+    // phrase like "parse error" without rewriting diagnostics or traces.
+    if intent != "error" {
+        return None;
+    }
+    let question = raw.strip_suffix('?')?;
+    let plan = Focus::parse(raw)?;
+    let words = question.split_ascii_whitespace();
+    for (word, suffix) in words.clone().zip(words.skip(1)) {
+        let suffix = match suffix.to_ascii_lowercase().as_str() {
+            "error" => "Error",
+            "exception" => "Exception",
+            _ => continue,
+        };
+        if plan.term_index(word).is_some() {
+            let mut name = word.to_ascii_lowercase();
+            name[..1].make_ascii_uppercase();
+            name.push_str(suffix);
+            return Some(name);
+        }
+    }
+    None
+}
+
+pub(super) fn declares_type(body: &str, expected: &str) -> bool {
+    body.contains(expected)
+        && body.lines().filter_map(declaration).any(|(keyword, name)| {
+            matches!(keyword, "struct" | "enum" | "class" | "interface" | "trait")
+                && name == expected
+        })
+}
+
 impl Focus {
     pub(super) fn parse(raw: &str) -> Option<Self> {
         let text = raw.strip_suffix('?').unwrap_or(raw);
@@ -276,26 +331,13 @@ impl Focus {
     fn declaration_bonus(&self, body: &str, corroborated: bool) -> Option<f32> {
         let last_stem = stem(&self.last_word);
         let mut fallback = None;
-        for line in body.lines() {
-            let mut words = line.split_whitespace().skip_while(|word| {
-                matches!(
-                    *word,
-                    "pub" | "pub(crate)" | "pub(super)" | "export" | "async" | "default"
-                )
-            });
+        for (keyword, name) in body.lines().filter_map(declaration) {
             if !matches!(
-                words.next(),
-                Some("const" | "fn" | "def" | "function" | "struct" | "class" | "enum")
+                keyword,
+                "const" | "fn" | "def" | "function" | "struct" | "class" | "enum"
             ) {
                 continue;
             }
-            let Some(token) = words.next() else {
-                continue;
-            };
-            let name = token
-                .split(['(', ':', '=', '<', '{', ';'])
-                .next()
-                .unwrap_or_default();
             if name == self.last_word || (corroborated && name == last_stem) {
                 return Some(3.0);
             }
@@ -407,6 +449,84 @@ mod tests {
             score("pub struct Latch;\npub fn latch() {}"),
             score("pub fn latch() {}\npub struct Latch;")
         );
+    }
+
+    #[test]
+    fn type_hints_require_plain_input_and_a_whole_declaration() {
+        assert_eq!(
+            type_hint("symbol", "WebSocket").as_deref(),
+            Some("WebSocket")
+        );
+        assert_eq!(
+            type_hint("error", "How is a join error reported?").as_deref(),
+            Some("JoinError")
+        );
+        assert_eq!(
+            type_hint("error", "Where is a parse exception raised?").as_deref(),
+            Some("ParseException")
+        );
+        assert!(type_hint("error", "parse error at line five").is_none());
+        assert!(type_hint("error", "Is this the error message?").is_none());
+        assert!(type_hint("error", "parse AND error in input?").is_none());
+        assert!(type_hint("symbol", "net::WebSocket").is_none());
+        assert!(type_hint("symbol", "web_socket").is_none());
+        assert!(declares_type(
+            "cfg_net! {\n pub struct WebSocket<T> {\n }\n}",
+            "WebSocket"
+        ));
+        assert!(!declares_type(
+            "// struct WebSocket\nimpl WebSocket {}\nstruct WebSocketRef;\nstruct Websocket;",
+            "WebSocket"
+        ));
+    }
+
+    #[test]
+    fn focused_search_promotes_type_declarations_before_the_page_cutoff() -> anyhow::Result<()> {
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        for i in 0..20 {
+            std::fs::write(
+                repo.path().join(format!("usage{i}.rs")),
+                "fn use_it() { WebSocket::new(); WebSocket::new(); }",
+            )?;
+        }
+        let path = repo.path().join("socket.rs");
+        std::fs::write(
+            &path,
+            format!("pub struct WebSocket;\n// {}", "padding ".repeat(120)),
+        )?;
+        std::fs::write(
+            repo.path().join("failure.rs"),
+            "pub enum ParseError { Invalid } // parse error",
+        )?;
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_owned()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(repo.path().to_owned(), config)?;
+        index.reindex_all_blocking()?;
+        let search = |q, mode| index.search_with_mode(q, 1, mode).map(|p| p.0);
+        assert_ne!(search("WebSocket", Mode::On)?[0].rel_path, "socket.rs");
+        for (query, expected) in [
+            ("WebSocket", "socket.rs"),
+            ("How is a parse error handled?", "failure.rs"),
+        ] {
+            let hits = search(query, Mode::Focused)?;
+            assert_eq!(hits[0].rel_path, expected);
+            assert!(hits[0]
+                .retrieval_explanation
+                .as_ref()
+                .unwrap()
+                .signals
+                .iter()
+                .any(|s| s == "lexical_type_declaration"));
+        }
+        std::fs::remove_file(path)?;
+        assert_ne!(search("WebSocket", Mode::Focused)?[0].rel_path, "socket.rs");
+        Ok(())
     }
 
     #[test]

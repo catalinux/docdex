@@ -374,4 +374,26 @@ Timpii din tabel includ si cele patru controale negative din fiecare set si prov
 
 **Decizie.** Pastram valoarea implicita `off`. Optiunea `--check-followup` verifica acum si locurile 1–4 pentru CSV si toate controalele negative. Urmeaza cazurile `JoinError` si `TcpListener` si verificarea pe cereri noi.
 
+### C4 declaratii de tip
+
+[Raport release](evidence/c4-tokio-identifiers.json) · [Referinta](evidence/c4-latency.json) · [Protocol](../../scripts/evaluation/README.md#release-comparison-on-docdex-and-tokio)
+
+**Rezultat.** In modul `focused`, intrebarea despre diferenta dintre panica si anularea unei sarcini returneaza prima data `src/runtime/task/error.rs`. Cautarea exacta `TcpListener` returneaza `src/net/tcp/listener.rs` pe primul loc. Am verificat ambele cazuri si cautarea exacta `JoinError` la limite de 1, 3, 10 si 40 de rezultate. Optiunea `--check-followup` cere acum primul loc pentru ambele cazuri initiale la limita 10.
+
+**Cauza.** Intrebarea contine cuvintele `error` si `panic`, deci primeste intentia `error` si ocoleste ordonarea descrierilor. Fisierul cu declaratia `JoinError` era pe locul 11. Pentru `TcpListener`, mai multe teste care folosesc tipul depaseau declaratia, aflata pe locul 17 in ordinea lexicala. La limita 10, ambele fisiere ieseau din lista inainte de etapa structurala.
+
+**Modificare.** [Analiza cererii](../../src/index/focus.rs) recunoaste identificatori cu initiala mare si perechi de cuvinte alaturate precum `join error` in intrebari simple care se termina cu `?`. [Cautarea](../../src/index/mod.rs) acorda un bonus egal cu cel mai mare scor BM25 din lista, o singura data pe document de cod care declara numele exact. Pentru aceste cautari, chiar si la limite mici, fereastra permite cel putin 40 de candidati. Semnalul `lexical_type_declaration` descrie o potrivire de text la inceput de linie. Poate recunoaste si exemple din comentarii pe mai multe linii. Regula se aplica exclusiv in `focused`, pe index necriptat si cerere fara rescriere.
+
+**Verificare.** Am comparat executabilul release pentru Windows construit peste `7ece7d4` cu modificarile locale incluse si executabilul anterior, ambele identificate prin SHA-256. In trei repetari, toate cele 564 de pagini `on` coincid cu referinta. In `focused`, nicio tinta nu pierde pozitii, CSV si `lookup_host.rs` raman pe locul 3, iar toate cele 12 controale negative raman goale. Pe Docdex se schimba cinci pagini de simboluri. Trei tinte urca pe primul loc, dintre care una lipsea din Top 10.
+
+| Set in modul `focused` | Top 1 anterior / nou | Top 10 anterior / nou | p50 anterior / nou (ms) | p95 anterior / nou (ms) |
+|---|---:|---:|---:|---:|
+| Docdex · 140 de tinte | 122 / 125 | 136 / 137 | 22,13 / 20,91 | 43,31 / 46,83 |
+| Tokio · 24 de tinte | 16 / 18 | 22 / 24 | 31,95 / 30,77 | 46,26 / 45,99 |
+| Tokio suplimentar · 12 tinte | 11 / 11 | 12 / 12 | 29,66 / 29,49 | 44,00 / 42,11 |
+
+Timpii includ cele patru controale negative din fiecare set si provin din rulari separate. Pe Docdex, p95 creste cu 3,53 ms. In [comparatia alternata](#c4-latenta-si-csv) pe cele 44 de cereri Tokio, cu 352 de masuratori pe versiune, p50 trece de la 31,39 la 31,32 ms si p95 de la 45,58 la 45,41 ms.
+
+**Decizie.** Pastram valoarea implicita `off`. Cele trei tinte Docdex ramase in afara Top 10 provin din descrieri generate. Urmeaza verificarea pe cereri noi de la utilizatori si analiza acestor descrieri.
+
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)

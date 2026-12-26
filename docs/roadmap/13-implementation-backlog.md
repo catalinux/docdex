@@ -6,7 +6,7 @@
 
 Coloanele Implementare si Acceptare redau planul initial. ID-urile si dependintele sunt stabile. Zilele reprezinta estimarile initiale cu cod, teste, review si documentatie pentru un inginer familiarizat cu proiectul. Caile Rust sunt relative la src.
 
-**Prioritate curenta.** [T47](06-evidence-memory.md) si [T06](16-consolidation-plan.md) au trecut testele locale. Dupa [corectia CSV si masuratorile de latenta pe Tokio](05-retrieval-engine.md#c4-latenta-si-csv), verifica `JoinError` si `TcpListener`. Valideaza pe cereri noi de la utilizatori. In paralel sunt eligibile T17 si completarile T11 pe WSL si Linux. T16 urmeaza dupa T11 si revalidarea T15. [Comparatia pe doua proiecte](14-context-intelligence.md#inainte-de-t13) ramane deschisa. T48–T52 raman amanate. Vezi [prioritatile](16-consolidation-plan.md#prioritati).
+**Prioritate curenta.** [T47](06-evidence-memory.md) si [T06](16-consolidation-plan.md) au trecut testele locale. Dupa [verificarea declaratiilor de tip](05-retrieval-engine.md#c4-declaratii-de-tip), valideaza pe cereri noi de la utilizatori si analizeaza cele trei tinte Docdex ramase in afara Top 10. In paralel sunt eligibile T17 si completarile T11 pe WSL si Linux. T16 urmeaza dupa T11 si revalidarea T15. [Comparatia pe doua proiecte](14-context-intelligence.md#inainte-de-t13) ramane deschisa. T48–T52 raman amanate. Vezi [prioritatile](16-consolidation-plan.md#prioritati).
 
 P0 acopera etapele 0 si 1. P1 acopera etapele 2–5. T43–T46 sunt obligatorii pentru lansare. T24–T25 si T40–T42 se activeaza doar pentru suportul declarat. Un experiment poate fi inchis cu rezultat negativ si fallback documentat. T48–T52 sunt P2 si nu blocheaza 1.0.
 

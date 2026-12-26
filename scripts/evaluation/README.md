@@ -254,6 +254,7 @@ The check requires the following results in `focused` mode.
 
 - The CSV reader description must rank `src/index/table.rs` in the first four results. The partial trace for the same file is a separate case.
 - The original host resolution question must rank `src/net/lookup_host.rs` in the first six results. All extra positive targets must rank in the top ten.
+- The question about distinguishing a panic from cancellation must return `src/runtime/task/error.rs` first. The exact `TcpListener` query must return `src/net/tcp/listener.rs` first. The natural question about accepting connections has the same target and is scored separately.
 - All 12 negative controls across both projects must return zero hits.
 
-The runner writes individual extra rows to `followup.json`. In `c4-release.json`, Docdex reports `focused_csv_rank` and Tokio reports `focused_host_rank` and separate `followup` metrics.
+The runner writes individual extra rows to `followup.json`. In `c4-release.json`, Docdex reports `focused_csv_rank` and Tokio reports `focused_host_rank`, `focused_join_error_rank`, `focused_tcp_listener_rank` and separate `followup` metrics.

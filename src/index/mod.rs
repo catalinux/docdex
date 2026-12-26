@@ -1999,7 +1999,19 @@ impl Indexer {
         if limit == 0 {
             return Ok((Vec::new(), query_meta));
         }
-        let window = if rerank {
+        let (kind, normalized) = intent::classify(raw);
+        let focused =
+            mode == generated::Mode::Focused && !self.config.repo_encryption().is_enabled();
+        let type_hint = if focused && matches!(query_meta.rewrite, QueryRewrite::None) {
+            focus::type_hint(kind, raw)
+        } else {
+            None
+        };
+        let window = if type_hint.is_some() {
+            // Even a single requested hit should see the normal top-ten
+            // candidate window when looking for a declaration.
+            generated::window(limit.max(10))
+        } else if rerank {
             generated::window(limit)
         } else {
             limit
@@ -2013,11 +2025,8 @@ impl Indexer {
         let truncated = top_docs.len() > window;
         query_meta.omit("window_overflow_observed", usize::from(truncated));
         top_docs.truncate(window);
-        let (kind, normalized) = intent::classify(raw);
-        let focus = if mode == generated::Mode::Focused
-            && kind == "description"
-            && !self.config.repo_encryption().is_enabled()
-        {
+        let top_score = top_docs.first().map_or(0.0, |(score, _)| *score);
+        let focus = if focused && kind == "description" {
             focus::Focus::parse(raw)
         } else {
             None
@@ -2101,6 +2110,7 @@ impl Indexer {
             }
             let path = rel_path.clone();
             let kind = self.document_kind_from_doc(&retrieved, &rel_path);
+            let mut type_match = false;
             if rerank {
                 let body_text = self.document_body_text(&retrieved, &rel_path)?;
                 candidate_bytes = candidate_bytes.saturating_add(body_text.len());
@@ -2113,6 +2123,15 @@ impl Indexer {
                         continue;
                     };
                     score = weight * 3.0 + score * 0.1;
+                } else if kind == DocumentKind::Code
+                    && type_hint
+                        .as_deref()
+                        .is_some_and(|name| focus::declares_type(&body_text, name))
+                {
+                    // Lift definitions above uses on this query's own BM25
+                    // scale, retaining lexical order among definitions.
+                    score += top_score;
+                    type_match = true;
                 }
                 evidence.insert(
                     doc_id.clone(),
@@ -2140,6 +2159,9 @@ impl Indexer {
             let score_breakdown = Some(build_hit_score_breakdown(score, 0.0, 0.0));
             let provenance = Some(build_hit_provenance(&doc_id, &rel_path, &path, None, None));
             let mut signals = vec!["bm25_query_match".to_string()];
+            if type_match {
+                signals.push("lexical_type_declaration".into());
+            }
             if focus.is_some() {
                 if position >= original_len {
                     signals[0] = "normalized_pair_match".into();

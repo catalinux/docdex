@@ -83,17 +83,27 @@ def check_csv(samples, rows):
     return rank
 
 
-def check_tokio(host_rank, samples, rows):
-    """Check the previously lost rank and the frozen follow-up after pairing."""
-    if not 1 <= host_rank <= 6:
-        raise ValueError(f"Tokio host lookup rank regressed: {host_rank}")
-    for sample in samples:
+def check_tokio(samples, extra, rows):
+    """Keep the exact listener lookup distinct from the question about accepting connections."""
+    ranks = {}
+    for label, kind, path, cutoff in [
+        ("host", "natural", "src/net/lookup_host.rs", 6),
+        ("join_error", "natural", "src/runtime/task/error.rs", 1),
+        ("tcp_listener", "exact", "src/net/tcp/listener.rs", 1),
+    ]:
+        key, = (s["id"] for s in samples if s["kind"] == kind and s["expected"] == path)
+        rank = rows[key]["rank"]
+        if not 1 <= rank <= cutoff:
+            raise ValueError(f"Tokio {label} rank regressed: {rank}")
+        ranks[f"focused_{label}_rank"] = rank
+    for sample in extra:
         result = rows[sample["id"]]
         if sample["kind"] == "absent":
             if result["hits"]:
                 raise ValueError(f'unexpected hits for {sample["id"]}')
         elif not 1 <= result["rank"] <= 10:
             raise ValueError(f'target rank regressed for {sample["id"]}')
+    return ranks
 
 
 def evaluate(binary, repo, corpus, out, repeats, *, check_followup=False):
@@ -141,9 +151,7 @@ def evaluate(binary, repo, corpus, out, repeats, *, check_followup=False):
         result["followup"] = dict(questions=FOLLOWUP, **paired(extra, extra_rows, repeats))
         with (out / "followup.json").open("x", encoding="utf8") as file:
             json.dump(extra_rows, file)
-        host = next(s for s in samples if s["expected"] == "src/net/lookup_host.rs")
-        result["focused_host_rank"] = focused[host["id"]]["rank"]
-        check_tokio(result["focused_host_rank"], extra, focused)
+        result.update(check_tokio(samples, extra, focused))
     return result
 
 
@@ -154,7 +162,7 @@ def main():
     parser.add_argument("--tokio-crate", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--check-followup", action="store_true",
-                        help="Check CSV, Tokio host lookup, negative controls and 16 extra Tokio cases")
+                        help="Check CSV, Tokio host lookup, JoinError, TcpListener, negative controls and 16 extra cases")
     args = parser.parse_args()
     binary, repo = args.binary.resolve(strict=True), args.repo.resolve(strict=True)
     subprocess.run(["git", "diff", "--quiet", "HEAD"], cwd=repo, check=True)
