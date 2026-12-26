@@ -12,7 +12,7 @@ Ordinea reflecta valoarea urmarita. [Backlog-ul](13-implementation-backlog.md) s
 
 | Prioritate | Investitie | Proba care decide continuarea |
 |---|---|---|
-| 1 | [C4 · precizia cautarii](05-retrieval-engine.md#c4) | [Modul `focused`](05-retrieval-engine.md#c4-candidati-si-relevanta) recupereaza cele patru tinte si trece controalele negative. [Scanarea optimizata](05-retrieval-engine.md#c4-performanta) pastreaza toate cele 432 de liste. Pastreaza modul experimental, verifica latenta in release si investigheaza cele doua ranguri mai slabe inainte de extindere. |
+| 1 | [C4 · precizia cautarii](05-retrieval-engine.md#c4) | [In release](05-retrieval-engine.md#c4-release-si-tokio), `focused` castiga noua tinte in Top 10 pe Docdex. Pe Tokio pierde doua si recupereaza una. Pastreaza modul experimental, verifica declaratiile `Barrier` si `Notify`, cele doua controale negative si scaderile de rang, apoi masoara din nou inclusiv pe cereri noi. |
 | 2 | T16 · valoarea contextului dupa T11 si T15 | Compara A4 cu A3. Cere minimum 10% economie de tokeni de intrare fara pierdere de succes sau regresii suplimentare. Raporteaza separat costul cu cache si timpul. |
 | 3 | T17 · prima lucrare de infrastructura | Pe copii izolate, intrerupe fiecare pas si verifica reluarea si restaurarea 0.2.103 cu permisiunile si continutul intacte. |
 | 4–5 | T19 · identitate stabila, apoi T18 · izolare per worktree | Ambele necesita T11 si T17. Verifica redenumiri ambigue si doua checkout-uri cu acelasi HEAD si schimbari opuse. |

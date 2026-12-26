@@ -10,9 +10,38 @@ from checkout import (KINDS, batch_hits, cases, identifier_trial, measure, rank,
                       study_identifiers, summarize, validate_pairs, words)
 from compare_identifiers import EVIDENCE, REVISION, VARIANTS, check_pages, compare, load_samples, retrieve, summary
 from daemon import build_info, serve
+from validate_c4 import paired, tokio_samples
 
 
 class CheckoutTests(unittest.TestCase):
+    def test_tokio_cases_are_frozen_and_require_indexed_targets(self):
+        manual = json.loads((EVIDENCE / "c4-tokio.json").read_text(encoding="utf8"))
+        indexed = {path for _, _, path in manual if path}
+        samples = tokio_samples(indexed)
+        self.assertEqual(len({s["query"] for s in samples}), 28)
+        with self.assertRaisesRegex(ValueError, "unindexed"):
+            tokio_samples(indexed - {"src/sync/barrier.rs"})
+        with patch("validate_c4.json.loads", return_value=manual[::-1]):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                tokio_samples(indexed)
+
+    def test_paired_counts_churn_and_false_positives_once_per_case(self):
+        samples = [dict(id=i, kind="natural" if i < 2 else "absent") for i in range(3)]
+        rows = [dict(**sample, variant=mode, run=run, rank=ranks[sample["id"]],
+                     hits=int(bool(ranks[sample["id"]])) if sample["id"] < 2 else int(mode == "on"),
+                     page_digest="stable", ms=run + 1, searches=1, symbol_calls=0)
+                for mode, ranks in [("on", [1, 0, 0]), ("focused", [0, 2, 0])]
+                for run in range(2) for sample in samples]
+        result = paired(samples, rows, 2)
+        totals = result["groups"]["all"]
+        self.assertEqual((totals["lost_top10"], totals["gained_top10"]), (1, 1))
+        self.assertEqual((totals["on"]["false_positives"], totals["focused"]["false_positives"]), (1, 0))
+        self.assertEqual((totals["on"]["n"], totals["on"]["p95_ms"]), (2, 2))
+        self.assertEqual(result["changes"][-1], dict(case=3, kind="absent", metric="hits", on=1, focused=0))
+        for invalid in [rows[:-1], rows + rows[:1], [dict(rows[0], page_digest="changed"), *rows[1:]]]:
+            with self.assertRaises(ValueError):
+                paired(samples, invalid, 2)
+
     def test_only_explicit_legacy_runs_allow_missing_build_endpoint(self):
         client = Mock()
         client.request.side_effect = HTTPError("local", 404, "missing", {}, None)

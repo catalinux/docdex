@@ -232,3 +232,18 @@ python -B scripts/evaluation/compare_identifiers.py --repo "$CORPUS" --binary "$
 ```
 
 `--check-pages` checks the case digest, pinned revision, limit, repetition count, mode and per-case ranks. Native runs also hash each ordered list of (document ID, relative path, score) after the timer stops. The check rejects missing pages, duplicates and changes anywhere in the returned list, including tied results and rows within one file. It requires a reference with `page_digest` values. It does not enforce a timing threshold or compare snippets. Review p50 and p95 alongside the paired results.
+
+### Release comparison on Docdex and Tokio
+
+Use Python 3.12+ and the disposable `CORPUS` with the exact revision and line endings described [above](#c4). Set `TOKIO_CRATE` to the cached Cargo archive `tokio-1.50.0.crate` under `$CARGO_HOME/registry/cache/<registry>/`. The runner checks its SHA-256 against the pinned value from Cargo.lock before unpacking it in a temporary directory. It never builds Tokio. Keep the output directory outside both corpora and stop other test or build jobs before measuring.
+
+```sh
+cargo build --offline --locked --release --bin docdexd
+python -B scripts/evaluation/validate_c4.py --repo "$CORPUS" --binary target/release/docdexd --tokio-crate "$TOKIO_CRATE" --out target/c4/release-check
+```
+
+On Windows use the executable with the `.exe` extension. Only the build command selects the release profile. The runner records the binary hash and build identity. It checks the Docdex sample digest from the dev comparison and the independent [Tokio cases](../../docs/roadmap/evidence/c4-tokio.json). Each positive case has one implementation file as its target. The `single` requests use generic editing verbs and one relevant term. The `exact` controls cover two symbols and two paths. The English questions were authored for this evaluation before retrieval. Treat them as regression cases after reviewing results.
+
+The runner visits Docdex and then Tokio. Each project runs `on` then `focused` with separately built temporary indexes, matching indexed paths, disabled web and memory, the same seeded order and three repetitions. Each time measures one ten-hit MCP batch request including local transport, excluding indexing. No warmup is discarded. Rerun with a fresh output directory to gauge timing variation.
+
+`c4-release.json` counts targets once and computes nearest-rank p50 and p95 over all timed calls. It reports both Top 10 losses and gains. Changes refer to one-based positions in the input order (Docdex manual cases then generated cases, or Tokio JSON order). A zero rank is a miss. For negative controls the reported value is the hit count. Missing, duplicate or unstable observations invalidate the comparison. A valid comparison can show worse retrieval. Review the changes before deciding whether to enable the mode. Four local per-mode reports retain the individual timings and page digests for [parity checks](#checking-native-ranking-parity-across-builds).

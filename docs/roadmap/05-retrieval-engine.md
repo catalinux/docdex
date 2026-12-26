@@ -258,6 +258,36 @@ Pe proiectul sintetic separat, toate scorurile agregate au ramas identice dupa o
 
 [Masuratorile pe clase](evidence/c4-performance.json) folosesc duratele apelurilor MCP `docdex_batch_search` cu o singura cerere. Am profilat separat `docdex_search` cu `DOCDEX_SEARCH_TIMINGS=1` pe cele 16 formulari naturale. Media etapei `lexical_candidates` a scazut de la 164 la 67 ms. Castigul este concentrat pe descrieri. Pe trace-uri incomplete p95 a crescut de la 81 la 90 ms intr-un esantion de doar 12 apeluri.
 
-**Decizie.** Pastram modul experimental. Am ajustat algoritmul pe aceste exemple, asa ca le folosim ca teste de regresie. Urmeaza verificarea pe un proiect independent cu intrebari noi, inclusiv cazuri cu un singur termen relevant, si masurarea unui build release. T16 evalueaza separat succesul si costul pentru agent.
+Am ajustat algoritmul pe aceste exemple, asa ca le folosim ca teste de regresie. T16 evalueaza separat succesul si costul pentru agent.
+
+### C4 release si Tokio
+
+**Decizie.** Pastram valoarea implicita `off`. Modul `focused` ramane experimental. In release a recuperat noua tinte in Top 10 pe Docdex, dar pe Tokio a pierdut doua si a recuperat una. Urmatorul pas este sa verificam declaratiile de tip pentru cererile cu un singur termen util si sa reducem rezultatele pentru intrebari fara raspuns.
+
+[Raport pe clase si schimbari de rang](evidence/c4-release.json) · [Intrebarile Tokio](evidence/c4-tokio.json) · [Protocol](../../scripts/evaluation/README.md#release-comparison-on-docdex-and-tokio)
+
+Am compilat `b45f8fa` pe Windows cu `cargo build --offline --locked --release --bin docdexd`. Am folosit acelasi executabil pentru `on` si apoi `focused`, cu indexuri temporare separate, aceleasi cai indexate in fiecare pereche, web si memorie oprite. Am masurat cate trei repetari in aceeasi ordine pseudoaleatoare. Cele 1.032 de raspunsuri acopera 144 de cereri Docdex si 28 Tokio in ambele moduri. Listele si scorurile au fost stabile intre repetari.
+
+| Cereri | Top 1 on / focused | Top 10 on / focused | p50 on / focused (ms) | p95 on / focused (ms) |
+|---|---:|---:|---:|---:|
+| Docdex · 16 naturale | 5 / 11 | 12 / 16 | 23,7 / 39,5 | 36,1 / 62,4 |
+| Docdex · 140 cu tinta | 106 / 122 | 127 / 136 | — | — |
+| Tokio · 16 naturale | 8 / 10 | 15 / 15 | 23,9 / 28,1 | 33,0 / 47,8 |
+| Tokio · 4 cu un singur termen util | 0 / 2 | 3 / 2 | 25,4 / 42,3 | 134,2 / 55,4 |
+| Tokio · 4 simboluri si cai | 3 / 3 | 3 / 3 | 19,3 / 18,6 | 26,1 / 27,4 |
+| Tokio · 24 cu tinta | 11 / 15 | 21 / 20 | — | — |
+
+Timpii includ apelul local MCP si exclud indexarea. Pe toate cererile, inclusiv controalele negative, p95 a crescut de la 31,2 la 48,8 ms pe Docdex si de la 32,8 la 51,5 ms pe Tokio. Pentru grupele mici p95 reprezinta maximul din 12 apeluri. Ordinea fixa a modurilor si cache-urile sistemului limiteaza interpretarea diferentelor mici.
+
+**Docdex.** Pe copia `4d00743` cu 717 cai indexate, toate cele 432 de liste `focused` coincid cu [rularea dev optimizata](evidence/c4-performance.json), inclusiv ID-urile, ordinea, caile si scorurile. Fata de `on`, am recuperat patru tinte pe cereri naturale si cinci pe descrieri generate. Nu am pierdut tinte din Top 10. Cele doua scaderi de rang din comparatia precedenta se reproduc. Caile si trace-urile complete raman fiecare la 30/30 pe primul loc.
+
+**Tokio.** Am verificat arhiva sursa 1.50.0 din cache-ul Cargo fata de suma din `Cargo.lock`. Am indexat 544 de cai. Am stabilit cererile in engleza si cate un fisier tinta inainte de prima cautare. Cererile sunt scrise pentru evaluare. Nu avem inca validare pe cereri reale de la utilizatori. De acum folosim aceste exemple pentru regresie.
+
+- La cererile naturale, ambele moduri rateaza cazul 15 despre diferenta dintre anulare si panica la `JoinError`. Cazurile 3, 10 si 16 coboara in clasament, dar raman in Top 10.
+- La cererile cu un singur termen util, `barrier` si `notify` ies din Top 10 de pe locurile 2 si 10. Prima cerere mai primeste sapte rezultate, a doua niciunul. `mutex` intra pe primul loc, iar `sleep` urca de pe 6 pe 1.
+- [Focus::names_declaration](../../src/index/focus.rs) compara numele declarat cu ultimul cuvant convertit la litere mici. In lipsa unui al doilea termen apropiat, `pub struct Barrier` si `pub struct Notify` nu trec aceasta verificare. Celelalte doua fisiere declara si functiile `mutex` si `sleep`. Verificam o potrivire a numelui complet fara distinctie intre majuscule si minuscule inainte de a modifica regula.
+- Cele patru cautari exacte au liste identice intre moduri. Ambele rateaza fisierul de implementare pentru `TcpListener`. Acest caz necesita analiza separata a candidatilor pentru simboluri.
+
+**Controale negative.** Pe Docdex, numarul cererilor cu rezultate nedorite scade de la 4/4 la 0/4. Pe Tokio scade de la 4/4 la 2/4. Intrebarile despre carduri de plata si resetarea parolei primesc inca 10 si respectiv 8 rezultate. La urmatoarea incercare verificam din nou ambele proiecte si folosim un set nou de cereri pentru decizia de extindere.
 
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)

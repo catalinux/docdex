@@ -1,0 +1,132 @@
+"""Paired native C4 evaluation on a pinned Docdex checkout and the Tokio source crate."""
+import argparse
+from collections import defaultdict
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+
+from checkout import binary_digest, digest, indexed_paths, result_limit
+from compare_identifiers import EVIDENCE, REVISION, compare, load_samples, summary
+from daemon import serve
+
+
+MODES = ("on", "focused")
+TOKIO = "tokio-1.50.0"
+CRATE_SHA256 = "27ad5e34374e03cfffefc301becb44e9dc3c17584f414349ebe29ed26661822d"
+QUESTIONS = "9866056c40849e4f5638f8c73b19d00d7b8fd43e785aee3c647c4d03a6cceee8"
+
+
+def tokio_samples(indexed):
+    cases = json.loads((EVIDENCE / "c4-tokio.json").read_text(encoding="utf8"))
+    if digest(cases) != QUESTIONS:
+        raise ValueError("Tokio reference queries or targets changed")
+    if any(path and path not in indexed for _, _, path in cases):
+        raise ValueError("unindexed Tokio target")
+    return [dict(id=digest([kind, query, path]), kind=kind, query=query, expected=path)
+            for kind, query, path in cases]
+
+
+def paired(samples, rows, repeats):
+    """Count each target once, using every timed request for latency."""
+    by_id = {s["id"]: s["kind"] for s in samples}
+    expected = {(key, mode, run) for key in by_id for mode in MODES for run in range(repeats)}
+    actual = {(r["id"], r["variant"], r["run"]) for r in rows}
+    if repeats < 1 or not samples or len(by_id) != len(samples) or actual != expected or len(rows) != len(expected):
+        raise ValueError("incomplete or duplicate case, mode or run")
+    pages = {}
+    timings = defaultdict(list)
+    for r in rows:
+        key, mode = r["id"], r["variant"]
+        page = r["rank"], r["hits"], r["page_digest"]
+        if not page[2] or by_id[key] != r["kind"] or pages.setdefault((key, mode), page) != page:
+            raise ValueError(f"unstable result for {key} in {mode}")
+        timings[r["kind"], mode].append(r)
+        timings["all", mode].append(r)
+
+    groups = {}
+    for kind in [*dict.fromkeys(by_id.values()), "all"]:
+        group = groups[kind] = dict(lost_top10=0, gained_top10=0)
+        for mode in MODES:
+            stats = summary(timings[kind, mode])
+            group[mode] = {k: stats[k] // repeats for k in ("n", "top1", "top10", "absent", "false_positives")}
+            group[mode].update(p50_ms=stats["p50_ms"], p95_ms=stats["p95_ms"])
+    changes = []
+    for i, (key, kind) in enumerate(by_id.items(), 1):
+        a, b = (pages[key, mode] for mode in MODES)
+        metric = "hits" if kind == "absent" else "rank"
+        before, after = (a[1], b[1]) if kind == "absent" else (a[0], b[0])
+        if before != after:
+            changes.append(dict(case=i, kind=kind, metric=metric, on=before, focused=after))
+        if kind != "absent" and bool(before) != bool(after):
+            field = "lost_top10" if before else "gained_top10"
+            groups[kind][field] += 1
+            groups["all"][field] += 1
+    return dict(groups=groups, changes=changes)
+
+
+def evaluate(binary, repo, corpus, out, repeats):
+    rows = []
+    samples = build = paths = None
+    name = "docdex" if corpus == REVISION else TOKIO
+    binary_hash = binary_digest(binary)
+    pages = {}
+    for mode in MODES:
+        print(name, mode, flush=True)
+        with tempfile.TemporaryDirectory() as root:
+            with serve(binary, repo, mode, state_root=Path(root), mcp_max_results=10) as client:
+                indexed = set(indexed_paths(client))
+                if result_limit(client) != 10:
+                    raise ValueError("expected ten hits")
+                current = tokio_samples(indexed) if corpus == CRATE_SHA256 else load_samples(repo, indexed)
+                if corpus == REVISION:
+                    baseline = json.loads((EVIDENCE / "c4-performance.json").read_text(encoding="utf8"))
+                    if digest(current) != baseline["cases"]:
+                        raise ValueError("Docdex case set changed since the dev run")
+                if samples is not None and (current != samples or indexed != paths or client.build != build):
+                    raise ValueError("cases, indexed paths or build changed between modes")
+                samples, build, paths = current, client.build, indexed
+                run = compare(client, samples, repeats, native_ranking=mode)
+                rows.extend(run)
+        if binary_digest(binary) != binary_hash:
+            raise ValueError("binary changed during evaluation")
+        pages[mode] = digest(sorted((r["id"], r["run"], r["page_digest"]) for r in run))
+        report = dict(corpus=corpus, cases=digest(samples), build=build, binary_sha256=binary_hash,
+                      repeats=repeats, cutoff=10, indexed_paths=len(paths), paths_digest=digest(sorted(paths)))
+        with (out / f"{name}-{mode}.json").open("x", encoding="utf8") as file:
+            json.dump(dict(report, rows=run), file)
+    return dict(report, page_digest=pages, **paired(samples, rows, repeats))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--repo", type=Path, required=True)
+    parser.add_argument("--tokio-crate", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    binary, repo = args.binary.resolve(strict=True), args.repo.resolve(strict=True)
+    subprocess.run(["git", "diff", "--quiet", "HEAD"], cwd=repo, check=True)
+    if subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard"], cwd=repo):
+        parser.error("use a clean checkout")
+    data = args.tokio_crate.read_bytes()
+    if hashlib.sha256(data).hexdigest() != CRATE_SHA256:
+        parser.error("wrong Tokio crate checksum")
+    args.out.mkdir(parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory() as root:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+            archive.extractall(root, filter="data")
+        docdex = evaluate(binary, repo, REVISION, args.out, 3)
+        tokio = evaluate(binary, Path(root) / TOKIO, CRATE_SHA256, args.out, 3)
+    if docdex["binary_sha256"] != tokio["binary_sha256"] or docdex["build"] != tokio["build"]:
+        raise ValueError("expected the same build for both projects")
+    with (args.out / "c4-release.json").open("x", encoding="utf8") as file:
+        json.dump({"docdex": docdex, TOKIO: tokio}, file, indent=2)
+        file.write("\n")
+
+
+if __name__ == "__main__":
+    main()
