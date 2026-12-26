@@ -1,0 +1,124 @@
+"""Run the C4 comparisons on the pinned Docdex checkout, with independent timed requests."""
+import argparse
+from collections import Counter
+import csv
+import json
+import math
+from pathlib import Path
+import random
+import subprocess
+import tempfile
+import time
+
+from checkout import (batch_hits, binary_digest, cases, digest, identifier_trial, indexed_paths,
+                      rank, result_limit, validate_pairs)
+from daemon import serve
+
+
+REVISION = "4d00743df22cea4461c76e51b3266c90397e1d6c"
+EVIDENCE = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence"
+VARIANTS = ("on", "symbols", "fusion", "combined", "bounded")
+
+
+def load_samples(repo, indexed):
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    if revision != REVISION:
+        raise ValueError("the C4 corpus requires the pinned Docdex revision")
+    generated = list(cases(repo, indexed, 30))
+    with (EVIDENCE / "c4.csv").open(encoding="utf8", newline="") as stream:
+        validate_pairs(generated, csv.DictReader(stream))
+    manual = json.loads((EVIDENCE / "c4-queries.json").read_text(encoding="utf8"))
+    samples = []
+    for kind, query, target in manual:
+        if not query.strip() or kind not in {"natural", "partial_trace", "absent"}:
+            raise ValueError("invalid C4 query")
+        if (target is None) != (kind == "absent") or (target is not None and target not in indexed):
+            raise ValueError("missing or unindexed C4 target")
+        samples.append(dict(id=digest([kind, query, target]), kind=kind, query=query, expected=target))
+    if Counter(s["kind"] for s in samples) != {"natural": 16, "partial_trace": 4, "absent": 4}:
+        raise ValueError("incomplete C4 query set")
+    if len({s["query"] for s in samples}) != len(samples):
+        raise ValueError("duplicate C4 queries")
+    return samples + generated
+
+
+def retrieve(client, query, variant):
+    if variant not in VARIANTS:
+        raise ValueError("unknown variant")
+    paths = [hit["path"] for hit in batch_hits(client, [query], 10)[0]]
+    if variant == "on":
+        return paths, 1, 0
+    fused, promoted, combined, extra, calls = identifier_trial(
+        client, query, paths, 10, fusion=variant != "symbols",
+        symbols=variant != "fusion", bounded=variant == "bounded")
+    result = {"fusion": fused, "symbols": promoted}.get(variant, combined)
+    return result, 1 + extra, calls
+
+
+def compare(client, samples, repeats):
+    rng = random.Random(42)
+    rows = []
+    for run in range(repeats):
+        order = list(samples)
+        rng.shuffle(order)
+        for sample in order:
+            variants = list(VARIANTS)
+            rng.shuffle(variants)
+            for variant in variants:
+                start = time.perf_counter()
+                paths, searches, calls = retrieve(client, sample["query"], variant)
+                ms = round((time.perf_counter() - start) * 1000, 3)
+                rows.append(dict(id=sample["id"], kind=sample["kind"], run=run, variant=variant,
+                                 rank=rank(paths, sample["expected"]), hits=len(paths),
+                                 searches=searches, symbol_calls=calls, ms=ms))
+    return rows
+
+
+def summary(rows):
+    timings = sorted(r["ms"] for r in rows)
+    positive = [r for r in rows if r["kind"] != "absent"]
+    return dict(n=len(positive), top1=sum(r["rank"] == 1 for r in positive),
+                top10=sum(bool(r["rank"]) for r in positive),
+                absent=sum(r["kind"] == "absent" for r in rows),
+                false_positives=sum(r["kind"] == "absent" and r["hits"] > 0 for r in rows),
+                searches=sum(r["searches"] for r in rows), symbol_calls=sum(r["symbol_calls"] for r in rows),
+                p50_ms=timings[math.ceil(len(rows)*.5)-1], p95_ms=timings[math.ceil(len(rows)*.95)-1])
+
+
+def summaries(rows):
+    groups = {"manual": {"natural", "partial_trace", "absent"},
+              "generated": {"symbol", "description", "path", "trace"},
+              "natural": {"natural"}}
+    return {group: {v: summary([r for r in rows if r["variant"] == v and r["kind"] in kinds])
+                    for v in VARIANTS}
+            for group, kinds in groups.items()}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", type=Path, required=True)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--repeats", type=int, default=3)
+    args = parser.parse_args()
+    if args.repeats < 1 or args.out.exists():
+        parser.error("use positive repeats and a new output file")
+    repo = args.repo.resolve(strict=True)
+    binary = args.binary.resolve(strict=True)
+    with tempfile.TemporaryDirectory() as root:
+        with serve(binary, repo, "on", state_root=Path(root), mcp_max_results=10) as client:
+            if result_limit(client) != 10:
+                raise ValueError("expected ten hits")
+            samples = load_samples(repo, set(indexed_paths(client)))
+            rows = compare(client, samples, args.repeats)
+            report = dict(corpus=REVISION, cases=digest(samples), build=client.build,
+                          binary_sha256=binary_digest(binary), repeats=args.repeats, cutoff=10)
+    report["summary"] = summaries(rows)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("x", encoding="utf8") as stream:
+        json.dump(dict(report, rows=rows), stream)
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()

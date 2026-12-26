@@ -194,3 +194,17 @@ Recorded Windows dev builds for the [C4 report](../../docs/roadmap/05-retrieval-
 |---|---|---|
 | Original v0.2.103 | `9d7d88caef9da271c3a696288d8190ab9f78786a` | `34af0dc99b8ea595be840411ad016f77a25d60f2e33a377cb2b2159eb9959515` |
 | Fork off and on | `5ff1114e530a5f347197c9b84c4a5274eb66fe6b` | `52db56fe09214de295eb96bb917f04cd89da960b66e405d48110a909f564e554` |
+
+### Paired C4 timing and manual queries
+
+Use the same pinned corpus, line endings and fork binary as above. Run the following from the working repository with no concurrent benchmarks.
+
+```sh
+python -B scripts/evaluation/compare_identifiers.py --repo "$CORPUS" --binary "$FORK" --repeats 3 --out target/c4/paired.json
+```
+
+The runner checks the checkout revision, the 120 ordered generated IDs, the indexed targets and the ten-hit limit. It adds [24 fixed queries](../../docs/roadmap/evidence/c4-queries.json) kept outside the indexed checkout. The 16 English requests paraphrase earlier Docdex changes, including PDF cancellation (`73cca74`), telemetry retention (`3234ab8`), LFS handling (`ede0e49` and `208df97`) and Git diff scope (`16ba05e`). Each has one manually selected implementation file. The four partial traces omit the directory or the entire path. Four unrelated tasks check for false positives. These are authored probes. They cannot establish accuracy on actual user traffic, and other relevant files can exist.
+
+Every repeat shuffles cases and then variants per case with a seeded generator. Every variant starts with its own single-query MCP batch. `on` stops there. `symbols` verifies the original list, `fusion` only adds compact retrieval, and `combined` verifies the fused list. `bounded` checks at most four eligible source files in fused order, stops on the first exact normalized definition and moves only that file ahead of the original results. It retains the original order when verification finds nothing. The same identifier gate applies to all four experiments, so punctuation, partial trace syntax and long questions can bypass the extra work.
+
+Latency includes the initial lookup and additional MCP requests, excluding indexing and grading. Requests share a daemon and its caches. The report uses nearest-rank percentiles. Counts in `summary` are summed over repeats, with no-answer cases excluded from Top 1 and Top 10. A false positive is any nonempty result on a negative control. Compare rows by `id` and `run` before attributing changes to a variant. For manual cases the ID is `checkout.digest([kind, query, target])`. Reports omit raw queries, paths and source text.

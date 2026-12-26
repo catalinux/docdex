@@ -147,13 +147,14 @@ def validate_pairs(samples, rows):
         raise ValueError("missing, duplicate or reordered cases")
 
 
-def identifier_trial(client, query, paths, cutoff):
+def identifier_trial(client, query, paths, cutoff, *, fusion=True, symbols=True, bounded=False):
     """Offline only. The expected file and the generator's intent label are never inputs."""
     if not re.fullmatch(r"[A-Za-z0-9_]+(?: [A-Za-z0-9_]+){0,7}", query):
         return paths, paths, paths, 0, 0
     compact = query.replace(" ", "").lower()
     extra = []
-    if " " in query:
+    search = fusion and " " in query
+    if search:
         extra = [h["path"] for h in batch_hits(client, [compact], cutoff)[0]]
     # Reciprocal rank fusion, with original order breaking ties.
     scores = Counter()
@@ -164,6 +165,8 @@ def identifier_trial(client, query, paths, cutoff):
     definitions = set()
     calls = 0
     for path in fused:
+        if not symbols or (bounded and (calls >= 4 or definitions)):
+            break
         if Path(path).suffix not in {".rs", ".js", ".jsx", ".ts", ".tsx", ".py"}:
             continue
         response = client.tool("docdex_symbols", {"path": path}, 30)
@@ -176,7 +179,11 @@ def identifier_trial(client, query, paths, cutoff):
     def promote(ranking):
         return sorted(ranking, key=lambda path: path not in definitions)[:cutoff]
 
-    return fused[:cutoff], promote(paths), promote(fused), int(" " in query), calls
+    # For the bounded trial, never displace a lexical result on fusion alone.
+    combined = promote(fused)
+    if bounded:
+        combined = list(dict.fromkeys([*definitions, *paths]))[:cutoff]
+    return fused[:cutoff], promote(paths), combined, int(search), calls
 
 
 def study_identifiers(client, samples, observations, rows, cutoff):

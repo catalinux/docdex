@@ -8,6 +8,7 @@ from urllib.error import HTTPError
 
 from checkout import (KINDS, batch_hits, cases, identifier_trial, measure, rank, result_limit,
                       study_identifiers, summarize, validate_pairs, words)
+from compare_identifiers import EVIDENCE, REVISION, VARIANTS, compare, load_samples, retrieve, summary
 from daemon import build_info, serve
 
 
@@ -35,9 +36,75 @@ class CheckoutTests(unittest.TestCase):
     def test_study_preserves_direct_paths_and_traces_without_extra_calls(self):
         client = Mock()
         paths = ["lib/worker.ts"]
-        for query in ("lib/worker.ts", "at worker (lib/worker.ts:1:1)"):
+        for query in ("lib/worker.ts", "at worker (lib/worker.ts:1:1)", "which worker?",
+                      "one two three four five six seven eight nine"):
             self.assertEqual(identifier_trial(client, query, paths, 10), (paths, paths, paths, 0, 0))
         client.tool.assert_not_called()
+
+    def test_bounded_trial_stops_at_first_match_or_four_source_files(self):
+        paths = ["guide.md", "a.rs", "b.rs", "c.rs", "d.rs", "e.rs"]
+        client = Mock()
+        client.tool.side_effect = [{"file": "a.rs", "symbols": []},
+                                   {"file": "b.rs", "symbols": [{"name": "LoadWidget"}]}]
+        result = identifier_trial(client, "load_widget", paths, 10, bounded=True)
+        self.assertEqual(result[2:], (["b.rs", "guide.md", "a.rs", *paths[3:]], 0, 2))
+        client.tool.side_effect = [{"file": p, "symbols": []} for p in paths[1:5]]
+        result = identifier_trial(client, "load_widget", paths, 10, bounded=True)
+        self.assertEqual(result[2:], (paths, 0, 4))
+
+    def test_bounded_trial_requires_confirmation_before_adding_a_fused_hit(self):
+        for matches in (False, True):
+            client = Mock()
+            client.tool.side_effect = [
+                {"truncated": False, "results": [{"query": "loadwidget", "response": {
+                    "hits": [{"path": "b.rs"}]}}]},
+                {"file": "b.rs", "symbols": [{"name": "load_widget"}] if matches else []}]
+            result = identifier_trial(client, "load widget", ["guide.md"], 1, bounded=True)
+            self.assertEqual(result[2:], (["b.rs"] if matches else ["guide.md"], 1, 1))
+
+    def test_timed_variants_issue_independent_calls(self):
+        paths = ["a.rs", "b.rs"]
+        for variant, counts in [("on", (1, 0)), ("fusion", (2, 0)), ("symbols", (1, 2)),
+                                ("combined", (2, 2)), ("bounded", (2, 1))]:
+            client = Mock()
+            client.tool.side_effect = [{"file": p, "symbols": [{"name": "load_widget"}]} for p in paths]
+            with patch("checkout.batch_hits", return_value=[[{"path": "a.rs"}]]) as extra, \
+                    patch("compare_identifiers.batch_hits", return_value=[[{"path": p} for p in paths]]) as base:
+                self.assertEqual(retrieve(client, "load widget", variant), (paths, *counts))
+                base.assert_called_once_with(client, ["load widget"], 10)
+                self.assertEqual((1 + extra.call_count, client.tool.call_count), counts)
+
+    def test_paired_runs_separate_negative_controls_and_omit_private_inputs(self):
+        samples = [dict(id="pos", kind="natural", query="private query", expected="target.rs"),
+                   dict(id="neg", kind="absent", query="unknown", expected=None)]
+        with patch("compare_identifiers.retrieve", return_value=(["target.rs"], 1, 0)) as run:
+            rows = compare(Mock(), samples, 2)
+        self.assertEqual(run.call_count, len(samples) * 2 * len(VARIANTS))
+        self.assertEqual({(r["run"], r["id"], r["variant"]) for r in rows},
+                         {(i, s["id"], v) for i in range(2) for s in samples for v in VARIANTS})
+        self.assertNotIn("private query", json.dumps(rows))
+        self.assertNotIn("target.rs", json.dumps(rows))
+        stats = summary([r for r in rows if r["variant"] == "on"])
+        self.assertEqual((stats["n"], stats["top1"], stats["absent"], stats["false_positives"]),
+                         (2, 2, 2, 2))
+
+    def test_wrong_corpus_rejected_before_case_selection(self):
+        with patch("compare_identifiers.subprocess.check_output", return_value="other"):
+            with self.assertRaisesRegex(ValueError, "revision"):
+                load_samples(Path("."), set())
+
+    def test_manual_queries_require_indexed_targets_and_complete_groups(self):
+        manual = json.loads((EVIDENCE / "c4-queries.json").read_text(encoding="utf8"))
+        indexed = {target for _, _, target in manual if target}
+        with patch("compare_identifiers.subprocess.check_output", return_value=REVISION), \
+                patch("compare_identifiers.cases", return_value=[]), \
+                patch("compare_identifiers.validate_pairs"):
+            self.assertEqual(len(load_samples(Path("."), indexed)), 24)
+            with self.assertRaisesRegex(ValueError, "unindexed"):
+                load_samples(Path("."), set())
+            with patch("compare_identifiers.json.loads", return_value=manual[:-1]):
+                with self.assertRaisesRegex(ValueError, "incomplete"):
+                    load_samples(Path("."), indexed)
 
     def test_fusion_and_definition_selection_are_separate_and_bounded(self):
         client = Mock()

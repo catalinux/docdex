@@ -162,7 +162,7 @@ Dupa review, toate cele 120 de ranguri la limita de 8 au ramas identice cu cele 
 
 ## C4
 
-**26 decembrie 2026 · in lucru.** Verificarea simbolurilor existente merita testata prima pe cereri naturale. Singura a adus 12 rezultate noi pe primul loc. Combinatia cu fuziunea a mai adus trei. Pastram clasarea din produs pana masuram precizia si costul pe cereri independente.
+**26 decembrie 2026 · decizie dupa [proba pe cereri naturale](#cereri-naturale-si-cost).** Pastram comportamentul curent. Potrivirea exacta cu definitii ajuta la cautarea dupa nume, dar masuratorile de mai jos nu justifica activarea ei pentru cereri libere.
 
 Am reluat pe Windows cele 60 de cazuri [Sprint 0](evidence/sprint0/on.json) in aceeasi ordine si am adaugat 60 de fisiere distincte din acelasi checkout Docdex. Descrierile provin din numele definitiilor. Acest generator favorizeaza potrivirea dupa nume. Comparatia anterioara pe doua proiecte ramane separata.
 
@@ -193,6 +193,24 @@ Desi toate cele 60 de ID-uri coincid, in Sprint 0 scorul off era 30/60, iar on 4
 
 In aceasta rulare, indexarea / cautarea de baza au durat 163.46 / 5.39 s pentru original, 164.92 / 6.05 s pentru off si 181.80 / 7.04 s pentru on. Rularile s-au suprapus partial. Timpii sunt orientativi. Dupa cautarea on, evaluarea comuna a celor trei variante a durat 3.72 s pentru 28 de cautari si 240 de apeluri `docdex_symbols` suplimentare. Nu putem deduce din acest timp latenta fiecarei variante sau costul unei sarcini de agent.
 
-[Protocol de reproducere](../../scripts/evaluation/README.md#c4). In continuare comparam separat verificarile de simboluri si fuziunea pe cereri scrise fara acces la numele tinta, inclusiv cazuri fara raspuns si trace-uri incomplete. Masuram latenta si apelurile pe varianta, reverificam regresiile pe corpusul initial si pastram revenirea la on fara experiment. T16 evalueaza separat costul si succesul agentului.
+### Cereri naturale si cost
+
+Am adaugat [24 de cazuri manuale](evidence/c4-queries.json) in afara checkout-ului indexat. Cele 16 formulari in engleza pornesc de la schimbari anterioare din istoria Git. Fiecare are o singura tinta verificata manual, desi pot fi relevante si alte fisiere. Cele patru trace-uri incomplete omit directorul sau calea. Ultimele patru cer functionalitate absenta din Docdex. Acesta este un pilot pe un singur proiect, fara trafic real de la utilizatori.
+
+[Protocol](../../scripts/evaluation/README.md#paired-c4-timing-and-manual-queries) · [Rezultate si costuri](evidence/c4-costs.json). Am rulat 144 de cazuri × 5 variante × 3 repetari pe acelasi daemon izolat, in ordine amestecata. Fiecare varianta porneste cu o cautare proprie. Toate rangurile s-au repetat. Cele patru variante anterioare au reprodus integral [rangurile generate](evidence/c4.csv). Raportam cazuri distincte, apeluri pe repetare si timpii tuturor repetarilor, inclusiv cautarea initiala. Cache-urile sunt comune. Timpii descriu acest build Windows dev.
+
+| Varianta | Top 1 / Top 10 pe 120 generate | Top 1 / Top 10 pe 16 naturale | Cautari + apeluri de simboluri pe 16 naturale | p50 / p95 pe cereri naturale (ms) |
+|---|---|---|---|---|
+| On | 99 / 111 | 5 / 12 | 16 + 0 | 51 / 87 |
+| Simboluri | 111 / 111 | 5 / 12 | 16 + 65 | 102 / 189 |
+| Fuziune | 100 / 117 | 5 / 12 | 28 + 0 | 75 / 124 |
+| Ambele | 114 / 117 | 5 / 12 | 28 + 65 | 143 / 238 |
+| Maximum patru verificari | 112 / 114 | 5 / 12 | 28 + 45 | 122 / 171 |
+
+Varianta limitata verifica primele patru fisiere eligibile in ordinea data de fuziune. Se opreste la prima definitie confirmata si promoveaza numai acel fisier. Pe cazurile generate reduce apelurile de simboluri de la 240 la 93, cu doua rezultate Top 1 mai putin fata de combinatia completa. Pastreaza 30/30 pe cai si 30/30 pe trace-urile complete.
+
+Niciun rang al tintelor manuale nu s-a schimbat. Patru dintre cele 16 cereri naturale ocolesc experimentul din cauza punctuatiei sau lungimii. Pentru celelalte 12 cautarea suplimentara nu a schimbat pozitia tintei. Pe trace-uri incomplete toate variantele obtin 2/4 Top 1 si 4/4 Top 10. Toate intorc rezultate la fiecare dintre cele patru cereri fara raspuns. Aceste controale sunt excluse din Top 1 si Top 10.
+
+**Urmatorul pas C4.** Investigheaza cele patru tinte absente din Top 10 (cazurile 1, 3, 6 si 8) si rezultatele nerelevante pentru cazurile 21–24. Compara selectia candidatilor si un prag de relevanta cu baza on. Masoara explicit cate raspunsuri corecte se pierd prin filtrare, apoi verifica pe cereri independente din alt proiect. Pastreaza verificarile de nume in evaluator. T16 ramane evaluarea separata a succesului si costului pentru agent.
 
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)

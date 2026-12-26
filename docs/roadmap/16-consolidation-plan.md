@@ -12,7 +12,7 @@ Ordinea reflecta valoarea urmarita. [Backlog-ul](13-implementation-backlog.md) s
 
 | Prioritate | Investitie | Proba care decide continuarea |
 |---|---|---|
-| 1 | [C4 · precizia cautarii](05-retrieval-engine.md#c4) | Compara pe aceleasi cazuri cautarea lexicala, fuziunea rezultatelor si definitiile verificate. Pastreaza caile si trace-urile. Verifica apoi cereri naturale independente si costul complet. |
+| 1 | [C4 · precizia cautarii](05-retrieval-engine.md#c4) | [Pilotul](05-retrieval-engine.md#cereri-naturale-si-cost) a gasit 5/16 tinte pe primul loc indiferent de varianta. Pastreaza clasarea curenta. Investigheaza tintele absente si rezultatele nerelevante, apoi verifica pe un alt proiect. |
 | 2 | T16 · valoarea contextului dupa T11 si T15 | Compara A4 cu A3. Cere minimum 10% economie de tokeni de intrare fara pierdere de succes sau regresii suplimentare. Raporteaza separat costul cu cache si timpul. |
 | 3 | T17 · prima lucrare de infrastructura | Pe copii izolate, intrerupe fiecare pas si verifica reluarea si restaurarea 0.2.103 cu permisiunile si continutul intacte. |
 | 4–5 | T19 · identitate stabila, apoi T18 · izolare per worktree | Ambele necesita T11 si T17. Verifica redenumiri ambigue si doua checkout-uri cu acelasi HEAD si schimbari opuse. |

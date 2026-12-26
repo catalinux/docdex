@@ -4,7 +4,7 @@
 
 ## Ce avem si ce urmeaza
 
-**Acum lucram la [C4 · calitatea cautarii](05-retrieval-engine.md#c4).** Am reluat cele 11 ratari Top 1. Pe 120 de cazuri generate, verificarea simbolurilor a ridicat Top 1 de la 99 la 111, iar impreuna cu fuziunea la 114. Urmeaza cereri naturale si masurarea costului pe varianta. T17 poate incepe in paralel cu o proba de restaurare. T11 ramane deschis pe WSL si Linux. Dupa T11 si reverificarea T15, T16 decide daca extindem contextul automat. [Ordinea investitiilor](16-consolidation-plan.md#prioritati) pastreaza dependintele tehnice.
+**Acum lucram la [C4 · calitatea cautarii](05-retrieval-engine.md#c4).** [Pilotul pe formulari naturale](05-retrieval-engine.md#cereri-naturale-si-cost) a pastrat Top 1 la 5/16 in toate variantele. Cele patru cereri fara raspuns au primit rezultate. Pastram clasarea actuala si investigam selectia candidatilor si filtrarea rezultatelor nerelevante. T17 poate incepe in paralel cu o proba de restaurare. T11 ramane deschis pe WSL si Linux. Dupa T11 si reverificarea T15, T16 decide daca extindem contextul automat. [Ordinea investitiilor](16-consolidation-plan.md#prioritati) pastreaza dependintele tehnice.
 
 **15 taskuri finalizate, 15 partiale, 12 neincepute si 10 propuse pentru amanare.** Din cele 42 de baza raman 27 deschise. Propunerea de amanare acopera cinci extensii conditionale si cinci experimente. Aceste numere descriu livrabile cu dimensiuni diferite.
 
