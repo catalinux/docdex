@@ -208,3 +208,16 @@ The runner checks the checkout revision, the 120 ordered generated IDs, the inde
 Every repeat shuffles cases and then variants per case with a seeded generator. Every variant starts with its own single-query MCP batch. `on` stops there. `symbols` verifies the original list, `fusion` only adds compact retrieval, and `combined` verifies the fused list. `bounded` checks at most four eligible source files in fused order, stops on the first exact normalized definition and moves only that file ahead of the original results. It retains the original order when verification finds nothing. The same identifier gate applies to all four experiments, so punctuation, partial trace syntax and long questions can bypass the extra work.
 
 Latency includes the initial lookup and additional MCP requests, excluding indexing and grading. Requests share a daemon and its caches. The report uses nearest-rank percentiles. Counts in `summary` are summed over repeats, with no-answer cases excluded from Top 1 and Top 10. A false positive is any nonempty result on a negative control. Compare rows by `id` and `run` before attributing changes to a variant. For manual cases the ID is `checkout.digest([kind, query, target])`. Reports omit raw queries, paths and source text.
+
+### Native C4 ranking
+
+Use a binary built with the experimental `focused` mode and the pinned checkout described above. For each run, `--native-ranking` passes the named mode into the isolated daemon. Each case issues one MCP search with a ten-hit limit and no client-side reranking. Run separately on the same machine for latency comparisons.
+
+```sh
+python -B scripts/evaluation/compare_identifiers.py --repo "$CORPUS" --binary "$FORK" --native-ranking on --out target/c4/base.json
+python -B scripts/evaluation/compare_identifiers.py --repo "$CORPUS" --binary "$FORK" --native-ranking focused --out target/c4/focused.json
+python -B scripts/evaluation/run.py "$FORK" --query-mode natural --generated-ranking on --out target/c4/shop-on --repeats 1
+python -B scripts/evaluation/run.py "$FORK" --query-mode natural --generated-ranking focused --out target/c4/shop-focused --repeats 1 --check-baseline target/c4/shop-on/quality.json
+```
+
+Check the case digest, binary hash, cutoff and repeat count before pairing rows by `(id, run)`. Count lost Top 10 targets separately from newly recovered ones. For negative controls compare `hits` with zero. The shop fixture uses synthetic tasks and a simulated edit oracle. Set `DOCDEX_TEST_BINARY` to the same executable for the MCP regression tests, including a separate shipping example.

@@ -1,0 +1,340 @@
+{
+  "corpus": "4d00743df22cea4461c76e51b3266c90397e1d6c",
+  "cases": "2d390573d7184b0b61164abcf6e61472c4bfe54b7bd7fa928937068f11d16e3c",
+  "build": {
+    "version": "0.2.103",
+    "build_id": "949b591c-6ede-4e74-bc8c-f97db25c0281",
+    "git_commit": "ce5b026886c9ee34ba40608f2163cc770e8dbf91"
+  },
+  "binary_sha256": "409a20f06e23c8d8cdc804b35f3d37abbbc31a37b4694242db0af29622643574",
+  "repeats": 3,
+  "cutoff": 10,
+  "by_kind": {
+    "natural": {
+      "n": 16,
+      "on": {
+        "top1": 5,
+        "top10": 12,
+        "p50_ms": 80.542,
+        "p95_ms": 141.445
+      },
+      "focused": {
+        "top1": 11,
+        "top10": 16,
+        "p50_ms": 311.83,
+        "p95_ms": 639.962
+      },
+      "lost_top10": 0,
+      "gained_top10": 4
+    },
+    "partial_trace": {
+      "n": 4,
+      "on": {
+        "top1": 2,
+        "top10": 4,
+        "p50_ms": 72.22,
+        "p95_ms": 87.979
+      },
+      "focused": {
+        "top1": 2,
+        "top10": 4,
+        "p50_ms": 69.75,
+        "p95_ms": 129.352
+      },
+      "lost_top10": 0,
+      "gained_top10": 0
+    },
+    "absent": {
+      "n": 4,
+      "on": {
+        "nonempty": 4,
+        "p50_ms": 71.479,
+        "p95_ms": 149.084
+      },
+      "focused": {
+        "nonempty": 0,
+        "p50_ms": 326.716,
+        "p95_ms": 613.165
+      },
+      "lost_top10": 0,
+      "gained_top10": 0
+    },
+    "symbol": {
+      "n": 30,
+      "on": {
+        "top1": 27,
+        "top10": 29,
+        "p50_ms": 39.375,
+        "p95_ms": 113.279
+      },
+      "focused": {
+        "top1": 27,
+        "top10": 29,
+        "p50_ms": 42.225,
+        "p95_ms": 113.053
+      },
+      "lost_top10": 0,
+      "gained_top10": 0
+    },
+    "path": {
+      "n": 30,
+      "on": {
+        "top1": 30,
+        "top10": 30,
+        "p50_ms": 44.75,
+        "p95_ms": 79.694
+      },
+      "focused": {
+        "top1": 30,
+        "top10": 30,
+        "p50_ms": 50.551,
+        "p95_ms": 107.168
+      },
+      "lost_top10": 0,
+      "gained_top10": 0
+    },
+    "trace": {
+      "n": 30,
+      "on": {
+        "top1": 30,
+        "top10": 30,
+        "p50_ms": 68.271,
+        "p95_ms": 135.901
+      },
+      "focused": {
+        "top1": 30,
+        "top10": 30,
+        "p50_ms": 78.964,
+        "p95_ms": 155.443
+      },
+      "lost_top10": 0,
+      "gained_top10": 0
+    },
+    "description": {
+      "n": 30,
+      "on": {
+        "top1": 12,
+        "top10": 22,
+        "p50_ms": 81.553,
+        "p95_ms": 152.759
+      },
+      "focused": {
+        "top1": 22,
+        "top10": 27,
+        "p50_ms": 272.317,
+        "p95_ms": 564.512
+      },
+      "lost_top10": 0,
+      "gained_top10": 5
+    }
+  },
+  "manual_order": [
+    {
+      "case": 1,
+      "on": 0,
+      "focused": 2
+    },
+    {
+      "case": 2,
+      "on": 1,
+      "focused": 1
+    },
+    {
+      "case": 3,
+      "on": 0,
+      "focused": 1
+    },
+    {
+      "case": 4,
+      "on": 10,
+      "focused": 6
+    },
+    {
+      "case": 5,
+      "on": 3,
+      "focused": 1
+    },
+    {
+      "case": 6,
+      "on": 0,
+      "focused": 1
+    },
+    {
+      "case": 7,
+      "on": 1,
+      "focused": 1
+    },
+    {
+      "case": 8,
+      "on": 0,
+      "focused": 3
+    },
+    {
+      "case": 9,
+      "on": 5,
+      "focused": 1
+    },
+    {
+      "case": 10,
+      "on": 1,
+      "focused": 1
+    },
+    {
+      "case": 11,
+      "on": 3,
+      "focused": 4
+    },
+    {
+      "case": 12,
+      "on": 3,
+      "focused": 1
+    },
+    {
+      "case": 13,
+      "on": 3,
+      "focused": 1
+    },
+    {
+      "case": 14,
+      "on": 1,
+      "focused": 1
+    },
+    {
+      "case": 15,
+      "on": 1,
+      "focused": 1
+    },
+    {
+      "case": 16,
+      "on": 10,
+      "focused": 3
+    },
+    {
+      "case": 17,
+      "on": 1,
+      "focused": 1
+    },
+    {
+      "case": 18,
+      "on": 8,
+      "focused": 8
+    },
+    {
+      "case": 19,
+      "on": 2,
+      "focused": 2
+    },
+    {
+      "case": 20,
+      "on": 1,
+      "focused": 1
+    },
+    {
+      "case": 21,
+      "on_hits": 3,
+      "focused_hits": 0
+    },
+    {
+      "case": 22,
+      "on_hits": 10,
+      "focused_hits": 0
+    },
+    {
+      "case": 23,
+      "on_hits": 10,
+      "focused_hits": 0
+    },
+    {
+      "case": 24,
+      "on_hits": 10,
+      "focused_hits": 0
+    }
+  ],
+  "generated_rank_changes": [
+    {
+      "id": "abf2c429a709ea164df6cacb7ee4489271ed869364cd081ffd256514eea7701b",
+      "on": 6,
+      "focused": 1
+    },
+    {
+      "id": "a6d9cc212317fbfd3c7a66cae6446f0bb5f28e7f1c754425d010c83219cbbf2a",
+      "on": 0,
+      "focused": 1
+    },
+    {
+      "id": "043ce56055abbe4fe8fed3e5177248f2cf10d936cf0fdf75517c6bf306b02788",
+      "on": 2,
+      "focused": 1
+    },
+    {
+      "id": "f1874292e3801853546da1538d10a3588118a093637460df5a019e4813e46fe7",
+      "on": 2,
+      "focused": 1
+    },
+    {
+      "id": "1431b95585424ade102ba25b846585a623017c983ddd83305e5d3d2ef2fdd98b",
+      "on": 2,
+      "focused": 1
+    },
+    {
+      "id": "ce24e82abd79fe83186670997fe467d70a8f02ee53654a0d5b7c572a6b93c1f3",
+      "on": 10,
+      "focused": 2
+    },
+    {
+      "id": "b5d2dfbea2263dd8ddba72efc9fadee970c8371c8eb1ae125234990be1b681f3",
+      "on": 0,
+      "focused": 1
+    },
+    {
+      "id": "39b699653a2ccbb94d8352cd27d6be3b29723bebe9ea91e2a2b18416a245d079",
+      "on": 5,
+      "focused": 1
+    },
+    {
+      "id": "c5d2c937bc82b3ef63a84ac971650ce3c6eadbab776f91883d60cea7d947a05a",
+      "on": 8,
+      "focused": 1
+    },
+    {
+      "id": "9d77d8b6e25d81bb00449bb260e921d7ca5cb19466dc5cfac93f2af5b0c8cb47",
+      "on": 1,
+      "focused": 2
+    },
+    {
+      "id": "1b569597adb3820da72fad8b31cdd494e2cef93b06092996e2190e22c36e06e8",
+      "on": 0,
+      "focused": 2
+    },
+    {
+      "id": "483e8d2ed7ec059be5be0341f7469e6d1a172f399b3dda03ebedb96f7f7cb8dd",
+      "on": 3,
+      "focused": 1
+    },
+    {
+      "id": "4ba976249b4be9d57893d429d093b413ccafa1e9372e4a92cc5fec1064ab27a8",
+      "on": 0,
+      "focused": 1
+    },
+    {
+      "id": "d6baead9f468aaee1b4a50214c040abeccab3a56df99099b9fd882a518332bfe",
+      "on": 0,
+      "focused": 1
+    }
+  ],
+  "shop_fixture": {
+    "on": {
+      "A3/cold": 6,
+      "A3/warm": 6,
+      "A4/cold": 11,
+      "A4/warm": 11
+    },
+    "focused": {
+      "A3/cold": 7,
+      "A3/warm": 7,
+      "A4/cold": 11,
+      "A4/warm": 11
+    },
+    "n_per_group": 12
+  }
+}

@@ -1,0 +1,305 @@
+//! Experimental reranking for plain English descriptions, on the pinned lexical snapshot.
+use super::DocumentKind;
+
+pub(super) struct Focus {
+    terms: Vec<String>,
+    last_word: String,
+}
+
+fn stem(word: &str) -> &str {
+    for suffix in ["ing", "ed", "s"] {
+        if let Some(base) = word.strip_suffix(suffix) {
+            if base.len() >= 4 && !word.ends_with("ss") {
+                return base;
+            }
+        }
+    }
+    word
+}
+
+impl Focus {
+    pub(super) fn parse(raw: &str) -> Option<Self> {
+        let text = raw.strip_suffix('?').unwrap_or(raw);
+        if text.len() > 160
+            || !text.bytes().all(|b| b.is_ascii_alphabetic() || b == b' ')
+            || text.split_whitespace().count() < 3
+        {
+            return None;
+        }
+        let mut terms = Vec::new();
+        for word in text.split_whitespace() {
+            if matches!(word, "AND" | "OR" | "NOT")
+                || word
+                    .as_bytes()
+                    .windows(2)
+                    .any(|p| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase())
+            {
+                return None;
+            }
+            let lower = word.to_ascii_lowercase();
+            if lower.len() < 3
+                || matches!(
+                    lower.as_str(),
+                    "how"
+                        | "are"
+                        | "what"
+                        | "where"
+                        | "when"
+                        | "the"
+                        | "and"
+                        | "for"
+                        | "with"
+                        | "from"
+                        | "during"
+                        | "into"
+                        | "after"
+                        | "before"
+                        | "this"
+                        | "that"
+                        | "who"
+                        | "which"
+                        | "does"
+                        | "why"
+                        | "its"
+                        | "have"
+                        | "can"
+                )
+            {
+                continue;
+            }
+            let term = stem(&lower).to_owned();
+            if !terms.contains(&term) {
+                terms.push(term);
+            }
+        }
+        (3..=10).contains(&terms.len()).then_some(Self {
+            last_word: text.split_whitespace().next_back()?.to_ascii_lowercase(),
+            terms,
+        })
+    }
+
+    // Only lowercase ASCII words can reach the parser. Never broaden explicit query syntax.
+    pub(super) fn pair(&self) -> String {
+        self.terms[self.terms.len() - 2..].join(" AND ")
+    }
+
+    pub(super) fn score(&self, path: &str, body: &str, kind: DocumentKind) -> Option<f32> {
+        let mut counts = [0u8; 10];
+        let mut in_path = [false; 10];
+        let mut previous = None;
+        let mut nearby = false;
+        let mut definition = false;
+        let mut phrase = false;
+        let mut position = 0usize;
+        for (is_path, text) in [(true, path), (false, body)] {
+            let mut declaration = false;
+            let mut consecutive = 0;
+            for token in text.split(|c: char| !c.is_ascii_alphabetic()) {
+                if token.is_empty() {
+                    continue;
+                }
+                let mut start = 0;
+                let bytes = token.as_bytes();
+                for end in 1..=bytes.len() {
+                    if end < bytes.len()
+                        && !(bytes[end - 1].is_ascii_lowercase() && bytes[end].is_ascii_uppercase())
+                    {
+                        continue;
+                    }
+                    let word = &token[start..end];
+                    start = end;
+                    position += 1;
+                    let mut matched = None;
+                    if word.len() >= 3 && word.len() <= 163 {
+                        let folded;
+                        let normalized = if word.bytes().any(|b| b.is_ascii_uppercase()) {
+                            folded = word.to_ascii_lowercase();
+                            stem(&folded)
+                        } else {
+                            stem(word)
+                        };
+                        if let Some(i) = self.terms.iter().position(|term| term == normalized) {
+                            matched = Some(i);
+                            if is_path {
+                                in_path[i] = true;
+                            } else {
+                                counts[i] = counts[i].saturating_add(1);
+                                definition |= declaration;
+                            }
+                            if let Some((j, at)) = previous {
+                                nearby |= i != j && position - at <= 32;
+                            }
+                            previous = Some((i, position));
+                        }
+                    }
+                    consecutive = match matched {
+                        Some(0) => 1,
+                        Some(i) if i == consecutive => consecutive + 1,
+                        _ => 0,
+                    };
+                    phrase |= consecutive == self.terms.len();
+                    declaration = matches!(
+                        word,
+                        "fn" | "function" | "def" | "class" | "struct" | "enum" | "const"
+                    );
+                }
+            }
+        }
+        // A request may describe an edit and name just one declaration at the end.
+        // Treat this as a lexical cue, not as verified structural evidence.
+        let distinct = (0..self.terms.len())
+            .filter(|&i| counts[i] > 0 || in_path[i])
+            .count();
+        let named =
+            kind == DocumentKind::Code && definition && self.names_declaration(body, distinct > 1);
+        if !nearby && !named {
+            return None;
+        }
+        let mut score = 0.0;
+        for (i, count) in counts.iter().enumerate() {
+            if *count > 0 || in_path[i] {
+                score += 1.0 + f32::from((*count).min(12)) * 0.15;
+                if in_path[i] {
+                    score += 1.5;
+                }
+            }
+        }
+        if kind == DocumentKind::Code {
+            score += 1.25;
+            if let Some(name) = std::path::Path::new(path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+            {
+                if self.terms.iter().any(|term| term == stem(name)) {
+                    score += 2.0;
+                }
+            }
+            if definition {
+                score += 1.0;
+            }
+        }
+        if named {
+            score += 3.0;
+        }
+        if phrase {
+            score += 6.0;
+        }
+        Some(score)
+    }
+
+    fn names_declaration(&self, body: &str, corroborated: bool) -> bool {
+        if !self.terms.iter().any(|term| term == stem(&self.last_word)) {
+            return false;
+        }
+        body.lines().any(|line| {
+            let mut words = line.split_whitespace().skip_while(|word| {
+                matches!(
+                    *word,
+                    "pub" | "pub(crate)" | "pub(super)" | "export" | "async" | "default"
+                )
+            });
+            matches!(
+                words.next(),
+                Some("const" | "fn" | "def" | "function" | "struct" | "class" | "enum")
+            ) && words.next().is_some_and(|name| {
+                let name = name
+                    .split(['(', ':', '=', '<', '{', ';'])
+                    .next()
+                    .unwrap_or_default();
+                name == self.last_word || (corroborated && name == stem(&self.last_word))
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::{generated::Mode, IndexConfig, Indexer};
+
+    #[test]
+    fn structured_queries_are_untouched() {
+        for raw in [
+            "read_config",
+            "src/api/mod.rs",
+            "at worker (app.rs:9:1)",
+            "read AND write",
+            "body:read write settings",
+            "query +required -absent",
+            "open \"file path\"",
+            "écrire une requête",
+            "foo bar",
+            "foo foo foo",
+            "finish editing badgeTitle",
+        ] {
+            assert!(Focus::parse(raw).is_none(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_single_named_declaration_survives_without_matching_substrings() {
+        let plan = Focus::parse("Update the Romanian greeting").unwrap();
+        let body = "export const greeting = 1;";
+        assert!(plan.score("labels.ts", body, DocumentKind::Code).is_some());
+        assert!(plan.score("notes.md", body, DocumentKind::Doc).is_none());
+        assert!(plan
+            .score("labels.ts", "const greeting_old = 1;", DocumentKind::Code)
+            .is_none());
+    }
+
+    #[test]
+    fn requires_distinct_terms_in_a_local_window() {
+        let plan = Focus::parse("How are service requests counted?").unwrap();
+        assert_eq!(plan.pair(), "request AND count");
+        let score = |text: &str| plan.score("example.rs", text, DocumentKind::Code);
+        assert_eq!(score("service service services"), None);
+        assert_eq!(
+            score(&format!("service {} count", "noise ".repeat(32))),
+            None
+        );
+        assert!(score("fn requestCount() {}").is_some());
+        assert!(score("service_request").is_some());
+    }
+
+    #[test]
+    fn recovers_inflected_terms_and_abstains_on_incidental_matches() -> anyhow::Result<()> {
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let target = repo.path().join("worker.rs");
+        std::fs::write(&target, "fn count(request: Request) {}")?;
+        std::fs::write(repo.path().join("guide.md"), "service service service")?;
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_owned()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(repo.path().to_owned(), config)?;
+        index.reindex_all_blocking()?;
+        let search = |q, mode| index.search_with_mode(q, 10, mode);
+        let query = "service requests counted";
+        assert_eq!(search(query, Mode::On)?.0[0].rel_path, "guide.md");
+        let (hits, meta) = search(query, Mode::Focused)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rel_path, "worker.rs");
+        assert!(hits[0]
+            .retrieval_explanation
+            .as_ref()
+            .unwrap()
+            .signals
+            .iter()
+            .any(|s| s == "normalized_pair_match"));
+        assert_eq!(meta.omissions["insufficient_term_support"], 1);
+        assert!(search("service lunar calendar", Mode::Focused)?
+            .0
+            .is_empty());
+        assert_eq!(
+            search("worker.rs", Mode::Focused)?.0[0].rel_path,
+            "worker.rs"
+        );
+        std::fs::remove_file(target)?;
+        assert!(search(query, Mode::Focused)?.0.is_empty());
+        Ok(())
+    }
+}

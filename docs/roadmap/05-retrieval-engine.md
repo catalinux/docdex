@@ -27,6 +27,7 @@ Seteaza `DOCDEX_GENERATED_RANKING` in mediul procesului Docdex. Nu e necesara re
 | `off` (implicit) | Ranking lexical existent. Foloseste acest mod si pentru revenire. |
 | `shadow` | Ambele cautari folosesc acelasi snapshot Tantivy. Livreaza varianta existenta si scrie in logul debug daca ordinea difera, impreuna cu `legacy_elapsed_us` si `generated_elapsed_us`. A doua trecere compara ID-urile, refoloseste verificarile comune si omite fragmentele. Timpul ei masoara doar comparatia, fara costul complet de livrare in modul `on`. |
 | `on` | Aplica noul ranking lexical inainte de top-k. Etapele ulterioare de ranking structural pot schimba ordinea. |
+| `focused` (experimental) | Extinde `on` pentru descrieri in engleza. [Masuratori si limite](#c4-candidati-si-relevanta). Selecteaza `on` pentru comparatia precedenta. |
 
 Pentru k pozitiv, fereastra lexicala este `min(max(4*k, 16), k+64)`. Un rezultat suplimentar detecteaza truncarea. O cale relativa exacta, inclusiv cu separator Windows, se cauta separat prin ID in acelasi index si poate adauga un candidat. Nu citim documente neindexate ca fallback. In `retrieval_explanation.signals`, `lexical_rank` indica pozitia inainte si dupa ajustare in aceasta fereastra, iar `candidate_window_truncated` indica existenta altor candidati.
 
@@ -162,7 +163,7 @@ Dupa review, toate cele 120 de ranguri la limita de 8 au ramas identice cu cele 
 
 ## C4
 
-**26 decembrie 2026 · decizie dupa [proba pe cereri naturale](#cereri-naturale-si-cost).** Pastram comportamentul curent. Potrivirea exacta cu definitii ajuta la cautarea dupa nume, dar masuratorile de mai jos nu justifica activarea ei pentru cereri libere.
+**26 decembrie 2026 · [candidati si relevanta](#c4-candidati-si-relevanta).** Modul experimental `focused` a recuperat cele patru tinte absente si a eliminat rezultatele pe cele patru controale negative. Pastram setarea implicita. Probele de mai jos separa clasarea in daemon de primul experiment, care verifica definitiile prin apeluri MCP suplimentare.
 
 Am reluat pe Windows cele 60 de cazuri [Sprint 0](evidence/sprint0/on.json) in aceeasi ordine si am adaugat 60 de fisiere distincte din acelasi checkout Docdex. Descrierile provin din numele definitiilor. Acest generator favorizeaza potrivirea dupa nume. Comparatia anterioara pe doua proiecte ramane separata.
 
@@ -211,6 +212,33 @@ Varianta limitata verifica primele patru fisiere eligibile in ordinea data de fu
 
 Niciun rang al tintelor manuale nu s-a schimbat. Patru dintre cele 16 cereri naturale ocolesc experimentul din cauza punctuatiei sau lungimii. Pentru celelalte 12 cautarea suplimentara nu a schimbat pozitia tintei. Pe trace-uri incomplete toate variantele obtin 2/4 Top 1 si 4/4 Top 10. Toate intorc rezultate la fiecare dintre cele patru cereri fara raspuns. Aceste controale sunt excluse din Top 1 si Top 10.
 
-**Urmatorul pas C4.** Investigheaza cele patru tinte absente din Top 10 (cazurile 1, 3, 6 si 8) si rezultatele nerelevante pentru cazurile 21–24. Compara selectia candidatilor si un prag de relevanta cu baza on. Masoara explicit cate raspunsuri corecte se pierd prin filtrare, apoi verifica pe cereri independente din alt proiect. Pastreaza verificarile de nume in evaluator. T16 ramane evaluarea separata a succesului si costului pentru agent.
+### C4 candidati si relevanta
+
+**Activare explicita.** `DOCDEX_GENERATED_RANKING=focused` foloseste aceeasi schema de index. Reporneste daemonul cu valoarea anterioara pentru revenire. Valoarea implicita ramane `off`. Comparatia C4 foloseste `on` drept baza.
+
+Am verificat mai intai [cererile manuale](evidence/c4-queries.json) la limita de 50. Trei tinte au aparut pe locurile 34, 12 si 29. Cea pentru numararea tokenilor a ramas absenta. Pe controale, termeni precum `calculate` si `records` au atras rezultate fara legatura cu sarcina. Fereastra de candidati depinde de limita, deci acest diagnostic este separat de masurarea la zece rezultate.
+
+Modul experimental actioneaza numai pe descrieri simple cu 3–10 termeni distincti dupa normalizare. Omite cai, urme de stiva, identificatori camelCase, sintaxa explicita de cautare, caractere non-ASCII si indexuri criptate. Foloseste forme scurte pentru unele sufixe englezesti. Pe acelasi snapshot, pe langa fereastra lexicala, cauta conjunctia ultimilor doi termeni si adauga cel mult 32 de candidati distincti. Pastreaza regulile de eligibilitate si verificarea sursei.
+
+Un candidat trebuie sa contina doi termeni diferiti la cel mult 32 de pozitii distanta in cale si continut sau sa aiba un indiciu de declaratie pentru ultimul cuvant. Verificarea declaratiei este textuala. Scorul tine cont de ordine, repetare limitata, cale si numele fisierului. Semnalele `normalized_pair_match` si `focused_query_match` indica sursa suplimentara si evaluarea. `insufficient_term_support` numara candidatii eliminati. Daca filtrul goleste lista, cautarea structurala locala nu o completeaza din nou pe suprafata de cautare. Bibliotecile si web-ul se evalueaza separat.
+
+[Protocol de reproducere](../../scripts/evaluation/README.md#native-c4-ranking) · [Ranguri si costuri](evidence/c4-relevance.json). Modurile `on` si `focused` folosesc acelasi executabil Windows dev si acelasi index local al copiei Docdex `4d00743`. Binarul raporteaza revizia de baza `ce5b026` si include modificarile C4 inainte de commit. Raportul identifica executabilul prin SHA-256. Am verificat toate cele 144 de ID-uri si rangurile pereche la limita 10, cu trei repetari per mod.
+
+| Clasa | On Top 1 / Top 10 | Focused Top 1 / Top 10 | Tinte pierdute din Top 10 |
+|---|---|---|---|
+| Cereri naturale, 16 | 5 / 12 | 11 / 16 | 0 |
+| Trace-uri incomplete, 4 | 2 / 4 | 2 / 4 | 0 |
+| Descrieri generate, 30 | 12 / 22 | 22 / 27 | 0 |
+| Simboluri, 30 | 27 / 29 | 27 / 29 | 0 |
+| Cai, 30 | 30 / 30 | 30 / 30 | 0 |
+| Trace-uri complete, 30 | 30 / 30 | 30 / 30 | 0 |
+
+- Tinta pentru numararea tokenilor apare pe 2, cea pentru reutilizarea fragmentelor pe 1, statisticile pe extensii pe 1, iar istoricul executarilor pe 3. Numarul de controale negative cu rezultate scade de la 4/4 la 0/4.
+- Doua ranguri scad. Cererea 11 despre CSV trece de pe 3 pe 4 si descrierea generata `9d77d8b6` de pe 1 pe 2. Nicio tinta prezenta anterior in Top 10 nu a iesit din lista.
+- Pe proiectul sintetic separat, prima incercare a pierdut cazurile `locale` si `edited`. Dupa protejarea numelor de declaratii si a identificatorilor camelCase, simulatorul A4 a revenit la 11/12 in ambele moduri, iar A3 a trecut de la 6/12 la 7/12, la rece si la cald. Cazul `spacing` ramane nerezolvat in A4. Am folosit o repetare si acelasi prag de regresie.
+
+**Latenta.** Dupa incheierea compilarilor si a testelor, am repetat masurarea separat, mai intai cu `on`, apoi cu `focused`. Pe cele 16 cereri naturale p50 a crescut de la 81 la 312 ms si p95 de la 141 la 640 ms. Timpii includ apelul MCP si exclud indexarea. Rangurile si numarul de rezultate au coincis cu prima serie in toate cele 864 de masuratori. Aceste valori descriu buildul de dezvoltare pe Windows.
+
+**Decizie.** Am ajustat algoritmul pe aceste exemple. Ele sunt acum teste de regresie. Inaintea activarii generale, masuram pe un proiect independent cu intrebari noi, verificam cazurile cu un singur termen relevant si reducem costul scanarii candidatilor. T16 ramane evaluarea separata a succesului si costului pentru agent.
 
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)

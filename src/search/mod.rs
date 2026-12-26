@@ -2507,7 +2507,12 @@ fn search_with_optional_libs(
     let (mut repo_hits, mut query_meta) = search_repo_with_bounded_refill(indexer, query, limit)?;
     if surface == RankingSurface::Search {
         if let Some(generation) = &mut query_meta.generation {
-            if !generation.partial {
+            if !generation.partial
+                && !(repo_hits.is_empty()
+                    && query_meta
+                        .omissions
+                        .contains_key("insufficient_term_support"))
+            {
                 apply_ranking_deltas(indexer, &mut repo_hits, query, limit, surface)?;
                 generation.partial |= *generation != indexer.generation();
             }

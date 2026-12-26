@@ -8,12 +8,14 @@ pub(super) enum Mode {
     Off,
     Shadow,
     On,
+    Focused,
 }
 
 impl Mode {
     pub(super) fn configured() -> Self {
         match std::env::var("DOCDEX_GENERATED_RANKING").as_deref() {
             Ok("on") => Self::On,
+            Ok("focused") => Self::Focused,
             Ok("shadow") => Self::Shadow,
             _ => Self::Off,
         }
@@ -213,7 +215,7 @@ mod tests {
         let index = Indexer::with_config(repo.path().to_owned(), config)?;
         index.ensure_indexed_blocking()?;
         let pinned = index.reader.searcher();
-        let (legacy, _) = index.lexical_search(&pinned, "pinnedneedle", 1, false, None)?;
+        let (legacy, _) = index.lexical_search(&pinned, "pinnedneedle", 1, Mode::Off, None)?;
         assert_eq!(legacy.len(), 1);
         let shadow = index.search_with_mode("pinnedneedle", 1, Mode::Shadow)?.0;
         assert_eq!(
@@ -222,13 +224,13 @@ mod tests {
         );
         let verified = legacy.iter().map(|h| h.doc_id.as_str()).collect();
         let comparison = index
-            .lexical_search(&pinned, "pinnedneedle", 1, true, Some(&verified))?
+            .lexical_search(&pinned, "pinnedneedle", 1, Mode::On, Some(&verified))?
             .0;
         assert_eq!(comparison[0].doc_id, legacy[0].doc_id);
         assert!(comparison[0].snippet.is_empty() && comparison[0].summary.is_empty());
         std::fs::write(&path, "different text after reload")?;
         index.ingest_file_blocking(path)?;
-        let (candidate, _) = index.lexical_search(&pinned, "pinnedneedle", 1, true, None)?;
+        let (candidate, _) = index.lexical_search(&pinned, "pinnedneedle", 1, Mode::On, None)?;
         assert_eq!(candidate[0].doc_id, legacy[0].doc_id);
         assert!(index.search("pinnedneedle", 1)?.is_empty());
         Ok(())

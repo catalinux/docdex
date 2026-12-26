@@ -5,6 +5,7 @@ pub use documents::DocumentLinks;
 pub use extension_stats::{
     ExtensionCoverage, ExtractionCoverage, IndexExtensionStats, StatsOptions,
 };
+mod focus;
 mod generated;
 mod generation;
 mod indexing_stats;
@@ -1826,16 +1827,22 @@ impl Indexer {
     ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
         let searcher = self.reader.searcher();
         if mode != generated::Mode::Shadow {
-            return self.lexical_search(&searcher, query, limit, mode == generated::Mode::On, None);
+            return self.lexical_search(&searcher, query, limit, mode, None);
         }
         let started = Instant::now();
-        let result = self.lexical_search(&searcher, query, limit, false, None)?;
+        let result = self.lexical_search(&searcher, query, limit, generated::Mode::Off, None)?;
         let legacy_elapsed_us = started.elapsed().as_micros() as u64;
         // A failed experiment must never suppress the original response.
         let started = Instant::now();
         let verified: std::collections::HashSet<_> =
             result.0.iter().map(|h| h.doc_id.as_str()).collect();
-        let candidate = self.lexical_search(&searcher, query, limit, true, Some(&verified));
+        let candidate = self.lexical_search(
+            &searcher,
+            query,
+            limit,
+            generated::Mode::On,
+            Some(&verified),
+        );
         let generated_elapsed_us = started.elapsed().as_micros() as u64;
         match candidate {
             Ok((candidate, _)) => {
@@ -1858,9 +1865,10 @@ impl Indexer {
         searcher: &tantivy::Searcher,
         query: &str,
         limit: usize,
-        rerank: bool,
+        mode: generated::Mode,
         shadow_verified: Option<&std::collections::HashSet<&str>>,
     ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
+        let rerank = mode != generated::Mode::Off;
         let prepare = crate::search::timing::phase("lexical_prepare");
         let raw = query.trim();
         if raw.is_empty() {
@@ -1950,6 +1958,26 @@ impl Indexer {
         query_meta.omit("window_overflow_observed", usize::from(truncated));
         top_docs.truncate(window);
         let (kind, normalized) = intent::classify(raw);
+        let focus = if mode == generated::Mode::Focused
+            && kind == "description"
+            && !self.config.repo_encryption().is_enabled()
+        {
+            focus::Focus::parse(raw)
+        } else {
+            None
+        };
+        let original_len = top_docs.len();
+        if let Some(plan) = &focus {
+            let pair = parser.parse_query(&plan.pair())?;
+            let mut seen: std::collections::HashSet<_> =
+                top_docs.iter().map(|(_, addr)| *addr).collect();
+            for (_, addr) in searcher.search(&pair, &TopDocs::with_limit(32))? {
+                if seen.insert(addr) {
+                    // Scores from a second query are not on the original BM25 scale.
+                    top_docs.push((0.0, addr));
+                }
+            }
+        }
         let alias = if rerank && kind == "path" && self.indexed_stamp(&normalized).is_none() {
             self.local_alias(&normalized)
         } else {
@@ -1978,7 +2006,7 @@ impl Indexer {
         let mut addresses = HashMap::new();
         let encrypted = self.config.repo_encryption().is_enabled();
         let mut results = Vec::with_capacity(top_docs.len());
-        for (score, addr) in top_docs {
+        for (position, (mut score, addr)) in top_docs.into_iter().enumerate() {
             let retrieved = match searcher.doc(addr) {
                 Ok(doc) => doc,
                 Err(err) => {
@@ -2009,9 +2037,17 @@ impl Indexer {
                 continue;
             }
             let path = rel_path.clone();
+            let kind = self.document_kind_from_doc(&retrieved, &rel_path);
             if rerank {
                 let body_text = self.document_body_text(&retrieved, &rel_path)?;
                 candidate_bytes = candidate_bytes.saturating_add(body_text.len());
+                if let Some(plan) = &focus {
+                    let Some(weight) = plan.score(&rel_path, &body_text, kind) else {
+                        query_meta.omit("insufficient_term_support", 1);
+                        continue;
+                    };
+                    score = weight * 3.0 + score * 0.1;
+                }
                 evidence.insert(
                     doc_id.clone(),
                     generated::Evidence::new(
@@ -2030,7 +2066,6 @@ impl Indexer {
             } else {
                 self.document_summary_text(&retrieved, &rel_path)?
             };
-            let kind = self.document_kind_from_doc(&retrieved, &rel_path);
             let doc_type = document_type_for_path(&rel_path, kind);
             let token_estimate = retrieved
                 .get_first(self.token_field)
@@ -2038,10 +2073,14 @@ impl Indexer {
                 .unwrap_or(0);
             let score_breakdown = Some(build_hit_score_breakdown(score, 0.0, 0.0));
             let provenance = Some(build_hit_provenance(&doc_id, &rel_path, &path, None, None));
-            let retrieval_explanation = Some(build_retrieval_explanation(
-                String::new(),
-                vec!["bm25_query_match".to_string()],
-            ));
+            let mut signals = vec!["bm25_query_match".to_string()];
+            if focus.is_some() {
+                if position >= original_len {
+                    signals[0] = "normalized_pair_match".into();
+                }
+                signals.push("focused_query_match".into());
+            }
+            let retrieval_explanation = Some(build_retrieval_explanation(String::new(), signals));
             if shadow_verified.is_none() {
                 addresses.insert(doc_id.clone(), addr);
             }

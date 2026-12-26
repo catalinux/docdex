@@ -62,7 +62,7 @@ class Client:
         return json.loads(content[0]["text"])
 
 
-GENERATED_RANKING_MODES = ("off", "shadow", "on")
+GENERATED_RANKING_MODES = ("off", "shadow", "on", "focused")
 
 
 def build_info(client, allow_missing=False):

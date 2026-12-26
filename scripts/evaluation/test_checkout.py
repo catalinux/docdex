@@ -93,6 +93,19 @@ class CheckoutTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "revision"):
                 load_samples(Path("."), set())
 
+    def test_native_ranking_keeps_abstentions_separate_from_misses(self):
+        samples = [dict(id="pos", kind="natural", query="fetch service requests", expected="target.rs"),
+                   dict(id="neg", kind="absent", query="service flight schedule", expected=None)]
+        with patch("compare_identifiers.batch_hits", return_value=[[]]) as batch, \
+                patch("compare_identifiers.identifier_trial") as trial:
+            rows = compare(Mock(), samples, 1, native_ranking="focused")
+        self.assertEqual(batch.call_count, 2)
+        trial.assert_not_called()
+        self.assertEqual({row["variant"] for row in rows}, {"focused"})
+        stats = summary(rows)
+        self.assertEqual((stats["n"], stats["top10"], stats["absent"], stats["false_positives"]),
+                         (1, 0, 1, 0))
+
     def test_manual_queries_require_indexed_targets_and_complete_groups(self):
         manual = json.loads((EVIDENCE / "c4-queries.json").read_text(encoding="utf8"))
         indexed = {target for _, _, target in manual if target}
@@ -133,6 +146,25 @@ class CheckoutTests(unittest.TestCase):
         client.tool.side_effect = [{"file": "another.rs", "symbols": [{"name": "LoadWidget"}]}]
         with self.assertRaises(ValueError):
             identifier_trial(client, "LoadWidget", paths, 2)
+
+    @unittest.skipUnless(os.environ.get("DOCDEX_TEST_BINARY"), "requires a local daemon")
+    def test_focused_batch_recovers_forms_and_rejects_an_unrelated_task(self):
+        binary = Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(strict=True)
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root).resolve() / "shop"
+            repo.mkdir()
+            (repo / "labels.rs").write_text("pub fn print(label: Label) {}")
+            (repo / "notes.md").write_text("Shipping shipping shipping")
+            (repo / "messages.ts").write_text('export const welcome = "Hello"')
+            queries = ["Where are shipping labels printed?", "convert label into braille audio",
+                       "Change the English welcome", "labels.rs"]
+            with serve(binary, repo, "focused", mcp_max_results=10) as client:
+                positive, negative, named, direct = batch_hits(client, queries, 10)
+            self.assertEqual(positive[0]["path"], "labels.rs")
+            self.assertIn("focused_query_match", positive[0]["retrieval_explanation"]["signals"])
+            self.assertEqual(negative, [])
+            self.assertEqual(named[0]["path"], "messages.ts")
+            self.assertEqual(direct[0]["path"], "labels.rs")
 
     @unittest.skipUnless(os.environ.get("DOCDEX_TEST_BINARY"), "requires a local daemon")
     def test_opposite_aliases_choose_between_identical_candidates(self):

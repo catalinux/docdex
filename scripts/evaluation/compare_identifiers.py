@@ -55,18 +55,19 @@ def retrieve(client, query, variant):
     return result, 1 + extra, calls
 
 
-def compare(client, samples, repeats):
+def compare(client, samples, repeats, native_ranking=None):
     rng = random.Random(42)
     rows = []
     for run in range(repeats):
         order = list(samples)
         rng.shuffle(order)
         for sample in order:
-            variants = list(VARIANTS)
+            variants = [native_ranking] if native_ranking else list(VARIANTS)
             rng.shuffle(variants)
             for variant in variants:
                 start = time.perf_counter()
-                paths, searches, calls = retrieve(client, sample["query"], variant)
+                # The native arm measures the daemon directly, without Python reranking.
+                paths, searches, calls = retrieve(client, sample["query"], "on" if native_ranking else variant)
                 ms = round((time.perf_counter() - start) * 1000, 3)
                 rows.append(dict(id=sample["id"], kind=sample["kind"], run=run, variant=variant,
                                  rank=rank(paths, sample["expected"]), hits=len(paths),
@@ -89,8 +90,9 @@ def summaries(rows):
     groups = {"manual": {"natural", "partial_trace", "absent"},
               "generated": {"symbol", "description", "path", "trace"},
               "natural": {"natural"}}
+    variants = sorted({row["variant"] for row in rows})
     return {group: {v: summary([r for r in rows if r["variant"] == v and r["kind"] in kinds])
-                    for v in VARIANTS}
+                    for v in variants}
             for group, kinds in groups.items()}
 
 
@@ -100,17 +102,19 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--native-ranking", choices=("on", "focused"),
+                        help="Measure only this daemon ranking without client-side experiments")
     args = parser.parse_args()
     if args.repeats < 1 or args.out.exists():
         parser.error("use positive repeats and a new output file")
     repo = args.repo.resolve(strict=True)
     binary = args.binary.resolve(strict=True)
     with tempfile.TemporaryDirectory() as root:
-        with serve(binary, repo, "on", state_root=Path(root), mcp_max_results=10) as client:
+        with serve(binary, repo, args.native_ranking or "on", state_root=Path(root), mcp_max_results=10) as client:
             if result_limit(client) != 10:
                 raise ValueError("expected ten hits")
             samples = load_samples(repo, set(indexed_paths(client)))
-            rows = compare(client, samples, args.repeats)
+            rows = compare(client, samples, args.repeats, args.native_ranking)
             report = dict(corpus=REVISION, cases=digest(samples), build=client.build,
                           binary_sha256=binary_digest(binary), repeats=args.repeats, cutoff=10)
     report["summary"] = summaries(rows)
