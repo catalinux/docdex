@@ -32,10 +32,12 @@ fn prefix(word: &str) -> usize {
 
 // Scan ASCII runs and camelCase boundaries together. Separators may be
 // multibyte, but each returned slice starts and ends with an ASCII letter.
-fn words(text: &str) -> impl Iterator<Item = &str> {
+// The flag marks a camelCase or snake_case continuation of the previous word.
+fn words(text: &str) -> impl Iterator<Item = (&str, bool)> {
     let bytes = text.as_bytes();
     let mut cursor = 0;
     std::iter::from_fn(move || {
+        let separator = cursor;
         while cursor < bytes.len() && !bytes[cursor].is_ascii_alphabetic() {
             cursor += 1;
         }
@@ -43,6 +45,7 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
             return None;
         }
         let start = cursor;
+        let joined = separator > 0 && matches!(&bytes[separator..start], b"" | b"_");
         cursor += 1;
         while cursor < bytes.len() && bytes[cursor].is_ascii_alphabetic() {
             if bytes[cursor].is_ascii_uppercase() && bytes[cursor - 1].is_ascii_lowercase() {
@@ -50,7 +53,7 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
             }
             cursor += 1;
         }
-        Some(&text[start..cursor])
+        Some((&text[start..cursor], joined))
     })
 }
 
@@ -146,8 +149,10 @@ impl Focus {
         let mut counts = [0u8; 10];
         let mut in_path = [false; 10];
         let mut previous = None;
+        let mut penultimate = None;
         let mut nearby = false;
-        let mut adjacent = false;
+        let mut local_triple = false;
+        let mut compound = false;
         let mut definition = false;
         let mut declares_last = false;
         let last_stem = stem(&self.last_word);
@@ -156,7 +161,7 @@ impl Focus {
         for (is_path, text) in [(true, path), (false, body)] {
             let mut declaration = false;
             let mut consecutive = 0;
-            for word in words(text) {
+            for (word, joined) in words(text) {
                 position += 1;
                 let matched = self.term_index(word);
                 if let Some(i) = matched {
@@ -170,9 +175,15 @@ impl Focus {
                         }
                     }
                     if let Some((j, at)) = previous {
-                        if i != j && position - at <= 32 {
-                            nearby = true;
-                            adjacent |= i.abs_diff(j) == 1;
+                        if i != j {
+                            nearby |= position - at <= 32;
+                            compound |= joined && position == at + 1 && i == j + 1;
+                            // Track the two most recent distinct terms. Repeating
+                            // one term must not count as a third source of evidence.
+                            if let Some((k, first)) = penultimate {
+                                local_triple |= k != i && position - first <= 32;
+                            }
+                            penultimate = previous;
                         }
                     }
                     previous = Some((i, position));
@@ -199,10 +210,15 @@ impl Focus {
         } else {
             None
         };
-        // Two isolated words in a longer request can coincide in unrelated code.
-        // Keep short queries, neighboring query terms and broader coverage.
-        let supported = nearby && (self.terms.len() == 3 || adjacent || distinct >= 3);
-        if !supported && declaration_bonus.is_none() {
+        // A generic declaration or a pair of words is weak evidence for a long
+        // description. Prefer local context, a compound identifier or broad
+        // coverage across the file with at least one nearby pair.
+        let supported = if self.terms.len() == 3 {
+            nearby || declaration_bonus.is_some()
+        } else {
+            local_triple || compound || (nearby && distinct >= 4)
+        };
+        if !supported {
             return None;
         }
         let mut score = 0.0;
@@ -281,8 +297,16 @@ mod tests {
     #[test]
     fn scan_preserves_word_positions_and_case_boundaries() {
         assert_eq!(
-            words("🍂fooBar__X2XMLHttp…aBcdEF\r\nß").collect::<Vec<_>>(),
-            ["foo", "Bar", "X", "XMLHttp", "a", "Bcd", "EF"]
+            words("🍂fooBar__X2XMLHttp…a_BcdEF\r\nß").collect::<Vec<_>>(),
+            [
+                ("foo", false),
+                ("Bar", true),
+                ("X", false),
+                ("XMLHttp", false),
+                ("a", false),
+                ("Bcd", true),
+                ("EF", true)
+            ]
         );
         assert_eq!(words("").next(), None);
         assert_eq!(words("⚙️42_").next(), None);
@@ -370,6 +394,11 @@ mod tests {
         let plan = Focus::parse("send invoice reminder emails").unwrap();
         let score = |body: &str| plan.score("service.rs", body, DocumentKind::Code);
         assert!(score("fn send() { reminder(); }").is_none());
+        assert!(score("fn send(invoice: Invoice) {}").is_none());
+        assert!(score("pub struct Email; fn send() {}").is_none());
+        assert!(score("invoice reminder invoice reminder").is_none());
+        assert!(score("invoice.reminder()").is_none());
+        assert!(score("fn invoice_reminder() {}").is_some());
         assert!(score("fn invoiceReminder() {}").is_some());
         assert!(score("fn send() { reminder(); email(); }").is_some());
         let plan = Focus::parse("resolve network socket addresses").unwrap();
@@ -377,6 +406,20 @@ mod tests {
         assert!(plan
             .score("network.rs", "fn socket_address() {}", DocumentKind::Code)
             .is_some());
+    }
+
+    #[test]
+    fn local_coverage_counts_distinct_terms_within_the_window() {
+        let plan = Focus::parse("export monthly summary reports").unwrap();
+        let score = |body: &str| plan.score("tools.rs", body, DocumentKind::Code);
+        assert!(score(&format!("export monthly {} report", "x ".repeat(30))).is_some());
+        assert!(score(&format!("export monthly {} report", "x ".repeat(31))).is_none());
+        assert!(score("export monthly export export summary").is_some());
+        assert!(score(&format!(
+            "export monthly {} summary report",
+            "x ".repeat(40)
+        ))
+        .is_some());
     }
 
     #[test]

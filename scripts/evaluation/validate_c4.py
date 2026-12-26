@@ -18,11 +18,16 @@ MODES = ("on", "focused")
 TOKIO = "tokio-1.50.0"
 CRATE_SHA256 = "27ad5e34374e03cfffefc301becb44e9dc3c17584f414349ebe29ed26661822d"
 QUESTIONS = "9866056c40849e4f5638f8c73b19d00d7b8fd43e785aee3c647c4d03a6cceee8"
+FOLLOWUP = "886b39e8f0f0d38bfdc5bc95261774c8bc3d698b221b1469571867c9c7d745da"
 
 
-def tokio_samples(indexed):
-    cases = json.loads((EVIDENCE / "c4-tokio.json").read_text(encoding="utf8"))
-    if digest(cases) != QUESTIONS:
+def tokio_samples(indexed, *, followup=False):
+    if followup:
+        evidence = json.loads((EVIDENCE / "c4-followup.json").read_text(encoding="utf8"))
+        cases = [row[:3] for row in evidence["cases"]]
+    else:
+        cases = json.loads((EVIDENCE / "c4-tokio.json").read_text(encoding="utf8"))
+    if digest(cases) != (FOLLOWUP if followup else QUESTIONS):
         raise ValueError("Tokio reference queries or targets changed")
     if any(path and path not in indexed for _, _, path in cases):
         raise ValueError("unindexed Tokio target")
@@ -68,8 +73,22 @@ def paired(samples, rows, repeats):
     return dict(groups=groups, changes=changes)
 
 
-def evaluate(binary, repo, corpus, out, repeats):
+def check_tokio(host_rank, samples, rows):
+    """Check the previously lost rank and the frozen follow-up after pairing."""
+    if not 1 <= host_rank <= 6:
+        raise ValueError(f"Tokio host lookup rank regressed: {host_rank}")
+    for sample in samples:
+        result = rows[sample["id"]]
+        if sample["kind"] == "absent":
+            if result["hits"]:
+                raise ValueError(f'unexpected hits for {sample["id"]}')
+        elif not 1 <= result["rank"] <= 10:
+            raise ValueError(f'target rank regressed for {sample["id"]}')
+
+
+def evaluate(binary, repo, corpus, out, repeats, *, check_followup=False):
     rows = []
+    extra_rows = []
     samples = build = paths = None
     name = "docdex" if corpus == REVISION else TOKIO
     binary_hash = binary_digest(binary)
@@ -91,6 +110,9 @@ def evaluate(binary, repo, corpus, out, repeats):
                 samples, build, paths = current, client.build, indexed
                 run = compare(client, samples, repeats, native_ranking=mode)
                 rows.extend(run)
+                if check_followup:
+                    extra = tokio_samples(indexed, followup=True)
+                    extra_rows.extend(compare(client, extra, repeats, native_ranking=mode))
         if binary_digest(binary) != binary_hash:
             raise ValueError("binary changed during evaluation")
         pages[mode] = digest(sorted((r["id"], r["run"], r["page_digest"]) for r in run))
@@ -98,7 +120,16 @@ def evaluate(binary, repo, corpus, out, repeats):
                       repeats=repeats, cutoff=10, indexed_paths=len(paths), paths_digest=digest(sorted(paths)))
         with (out / f"{name}-{mode}.json").open("x", encoding="utf8") as file:
             json.dump(dict(report, rows=run), file)
-    return dict(report, page_digest=pages, **paired(samples, rows, repeats))
+    result = dict(report, page_digest=pages, **paired(samples, rows, repeats))
+    if check_followup:
+        result["followup"] = dict(questions=FOLLOWUP, **paired(extra, extra_rows, repeats))
+        with (out / "followup.json").open("x", encoding="utf8") as file:
+            json.dump(extra_rows, file)
+        host = next(s for s in samples if s["expected"] == "src/net/lookup_host.rs")
+        focused = {r["id"]: r for r in rows + extra_rows if r["variant"] == "focused"}
+        result["focused_host_rank"] = focused[host["id"]]["rank"]
+        check_tokio(result["focused_host_rank"], extra, focused)
+    return result
 
 
 def main():
@@ -107,6 +138,8 @@ def main():
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--tokio-crate", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--check-followup", action="store_true",
+                        help="Require Tokio host lookup in the top six and replay the extra 16 cases")
     args = parser.parse_args()
     binary, repo = args.binary.resolve(strict=True), args.repo.resolve(strict=True)
     subprocess.run(["git", "diff", "--quiet", "HEAD"], cwd=repo, check=True)
@@ -120,7 +153,8 @@ def main():
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
             archive.extractall(root, filter="data")
         docdex = evaluate(binary, repo, REVISION, args.out, 3)
-        tokio = evaluate(binary, Path(root) / TOKIO, CRATE_SHA256, args.out, 3)
+        tokio = evaluate(binary, Path(root) / TOKIO, CRATE_SHA256, args.out, 3,
+                         check_followup=args.check_followup)
     if docdex["binary_sha256"] != tokio["binary_sha256"] or docdex["build"] != tokio["build"]:
         raise ValueError("expected the same build for both projects")
     with (args.out / "c4-release.json").open("x", encoding="utf8") as file:

@@ -318,6 +318,38 @@ Am repetat cele 172 de cazuri pe Windows cu modificarile din [focus.rs](../../sr
 
 Cererile pentru `Instant` si `Runtime` ajung pe primul loc. Intrebarea despre calendar ramane fara rezultate, insa cele despre facturi, salarii si catalog primesc inca 4, 10 si 10 rezultate. Aceste cereri au fost formulate pentru evaluare. Nu avem inca cereri colectate de la utilizatori.
 
-**Decizie.** Pastram `focused` experimental si valoarea implicita `off`. Verificam daca termenii care identifica subiectul cererii au suport in rezultate, apoi masuram pe alte intrebari. Urmarim separat costul pe Tokio, rangul pentru rezolvarea adreselor si cazurile `JoinError` si `TcpListener` ratate de ambele moduri.
+### C4 acoperirea termenilor
+
+**Rezultat.** In modul experimental `focused`, cererile Tokio despre facturi, salarii si catalog nu mai primesc rezultate. Fisierul `src/net/lookup_host.rs` urca de pe locul 9 pe 3, peste locul 6 din prima comparatie release. Niciunul dintre cele 12 controale negative de pe cele doua proiecte nu mai primeste rezultate. Nicio tinta gasita anterior nu iese din Top 10 si nicio tinta de pe primul loc nu il pierde.
+
+[Raport release](evidence/c4-coverage.json) · [Rularea precedenta](evidence/c4-focused.json) · [Setul suplimentar](evidence/c4-followup.json) · [Protocol](../../scripts/evaluation/README.md#release-comparison-on-docdex-and-tokio)
+
+| Cerere Tokio | Focused anterior | Focused curent |
+|---|---:|---:|
+| Fisiere de facturi | 4 rezultate | 0 rezultate |
+| Notificari salariale | 10 rezultate | 0 rezultate |
+| Incarcarea catalogului | 10 rezultate | 0 rezultate |
+| Rezolvarea adreselor | locul 9 | locul 3 |
+| Limita de cititori pentru un lock | locul 5 | locul 3 |
+
+**Cauza si remediere.** Nume generale precum `File`, doi termeni comuni sau un al treilea termen aflat la sute de pozitii puteau sustine o potrivire. Pentru o descriere cu cel putin patru termeni distincti, [regula noua](../../src/index/focus.rs) cere una dintre urmatoarele dovezi.
+
+- Trei termeni distincti la maximum 32 de pozitii intre primul si ultimul.
+- Doi termeni consecutivi ai cererii, in aceeasi ordine, uniti in cod sau in cale prin camelCase sau un singur underscore.
+- Cel putin patru termeni distincti in fisier si cale, dintre care doi la maximum 32 de pozitii.
+
+Pentru trei termeni distincti ramane regula anterioara, inclusiv potrivirea unei singure declaratii. Pentru rezolvarea adreselor, `host`, `socket` si `address` apar la cel mult cinci pozitii in fisierul tinta. Mai multe fisiere care mentioneaza doar socketuri si adrese nu mai trec filtrul.
+
+**Verificare.** Am compilat in release pe Windows peste `b231a7e`, cu modificarile locale incluse inainte de commit. Raportul identifica executabilul prin SHA-256. Am rulat 188 de cazuri in doua moduri, de trei ori, cu 1.128 de raspunsuri. Cele 516 liste `on` din setul initial de 172 de cazuri coincid cu referinta, inclusiv ordinea si scorurile. Optiunea `--check-followup` verifica locurile 1–6 pentru rezolvarea adreselor, toate cele 12 tinte suplimentare in Top 10 si cele patru controale suplimentare fara rezultate.
+
+| Set | Top 1 anterior / nou | Top 10 anterior / nou | p50 anterior / nou (ms) | p95 anterior / nou (ms) |
+|---|---:|---:|---:|---:|
+| Docdex · 144 cereri, 140 cu tinta | 122 / 122 | 136 / 136 | 21,5 / 21,4 | 48,2 / 54,6 |
+| Tokio · 28 cereri, 24 cu tinta | 16 / 16 | 22 / 22 | 32,6 / 37,0 | 58,7 / 52,0 |
+| Tokio · 16 suplimentare, 12 cu tinta | 11 / 11 | 12 / 12 | — | — |
+
+Timpii compara rulari separate ale modului `focused`. Pentru setul suplimentar nu avem o referinta de latenta izolata. Pe Docdex, cererea despre CSV coboara de pe locul 4 pe 5. Pe acelasi index, `src/index/table.rs` pastreaza scorul 27,48. Dupa extinderea listei de candidati, `src/index/mod.rs` si `src/symbols.rs` intra inaintea tintei, iar `scripts/evaluation/test_eval.py` iese din lista.
+
+**Decizie.** Pastram valoarea implicita `off`. Verificam separat efectul completarii listei de candidati, latenta si cazurile `JoinError` si `TcpListener`. Aceste exemple sunt teste de regresie. Pentru activarea generala avem nevoie de intrebari noi, inclusiv cereri reale de la utilizatori.
 
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)

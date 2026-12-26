@@ -10,7 +10,7 @@ from checkout import (KINDS, batch_hits, cases, identifier_trial, measure, rank,
                       study_identifiers, summarize, validate_pairs, words)
 from compare_identifiers import EVIDENCE, REVISION, VARIANTS, check_pages, compare, load_samples, retrieve, summary
 from daemon import build_info, serve
-from validate_c4 import paired, tokio_samples
+from validate_c4 import check_tokio, paired, tokio_samples
 
 
 class CheckoutTests(unittest.TestCase):
@@ -24,6 +24,24 @@ class CheckoutTests(unittest.TestCase):
         with patch("validate_c4.json.loads", return_value=manual[::-1]):
             with self.assertRaisesRegex(ValueError, "changed"):
                 tokio_samples(indexed)
+
+    def test_tokio_followup_requires_a_hit_for_each_target_and_no_spurious_results(self):
+        evidence = json.loads((EVIDENCE / "c4-followup.json").read_text(encoding="utf8"))
+        extra = tokio_samples({row[2] for row in evidence["cases"] if row[2]}, followup=True)
+        self.assertEqual(len(extra), 16)
+        rows = {s["id"]: dict(rank=10, hits=10) if s["expected"] else dict(rank=0, hits=0)
+                for s in extra}
+        check_tokio(6, extra, rows)
+        for miss in (0, 7):
+            with self.assertRaisesRegex(ValueError, "rank regressed"):
+                check_tokio(miss, extra, rows)
+        target = next(s["id"] for s in extra if s["expected"])
+        with self.assertRaisesRegex(ValueError, "rank regressed"):
+            check_tokio(1, extra, {**rows, target: dict(rank=0, hits=10)})
+        negative = next(s["id"] for s in extra if not s["expected"])
+        rows[negative]["hits"] = 1
+        with self.assertRaisesRegex(ValueError, "unexpected hits"):
+            check_tokio(1, extra, rows)
 
     def test_paired_counts_churn_and_false_positives_once_per_case(self):
         samples = [dict(id=i, kind="natural" if i < 2 else "absent") for i in range(3)]
