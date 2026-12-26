@@ -8,7 +8,7 @@ from urllib.error import HTTPError
 
 from checkout import (KINDS, batch_hits, cases, identifier_trial, measure, rank, result_limit,
                       study_identifiers, summarize, validate_pairs, words)
-from compare_identifiers import EVIDENCE, REVISION, VARIANTS, compare, load_samples, retrieve, summary
+from compare_identifiers import EVIDENCE, REVISION, VARIANTS, check_pages, compare, load_samples, retrieve, summary
 from daemon import build_info, serve
 
 
@@ -105,6 +105,27 @@ class CheckoutTests(unittest.TestCase):
         stats = summary(rows)
         self.assertEqual((stats["n"], stats["top10"], stats["absent"], stats["false_positives"]),
                          (1, 0, 1, 0))
+
+    def test_native_page_check_detects_changes_below_the_target_and_ties(self):
+        samples = [dict(id="case", kind="natural", query="private query", expected="target.rs")]
+        first = dict(doc_id="target.rs", path="target.rs", score=3)
+        a = dict(doc_id="table.csv/1", path="table.csv", score=2)
+        b = dict(a, doc_id="table.csv/2")
+
+        def report(*others):
+            with patch("compare_identifiers.batch_hits", return_value=[[first, *others]]):
+                rows = compare(Mock(), samples, 2, native_ranking="focused")
+            return dict(corpus="rev", cases="set", repeats=2, cutoff=10, rows=rows)
+
+        base = report(a, b)
+        self.assertNotIn("table.csv", json.dumps(base))
+        self.assertNotIn("private query", json.dumps(base))
+        check_pages(base, dict(base, rows=list(reversed(base["rows"]))))
+        for changed in (report(b, a), report(a, dict(b, score=1)), report(a, dict(b, path="new.csv")),
+                        dict(base, cutoff=8), dict(base, rows=base["rows"][:1]),
+                        dict(base, rows=base["rows"] * 2), dict(base, rows=[])):
+            with self.assertRaises(ValueError):
+                check_pages(base, changed)
 
     def test_manual_queries_require_indexed_targets_and_complete_groups(self):
         manual = json.loads((EVIDENCE / "c4-queries.json").read_text(encoding="utf8"))

@@ -239,6 +239,25 @@ Un candidat trebuie sa contina doi termeni diferiti la cel mult 32 de pozitii di
 
 **Latenta.** Dupa incheierea compilarilor si a testelor, am repetat masurarea separat, mai intai cu `on`, apoi cu `focused`. Pe cele 16 cereri naturale p50 a crescut de la 81 la 312 ms si p95 de la 141 la 640 ms. Timpii includ apelul MCP si exclud indexarea. Rangurile si numarul de rezultate au coincis cu prima serie in toate cele 864 de masuratori. Aceste valori descriu buildul de dezvoltare pe Windows.
 
-**Decizie.** Am ajustat algoritmul pe aceste exemple. Ele sunt acum teste de regresie. Inaintea activarii generale, masuram pe un proiect independent cu intrebari noi, verificam cazurile cu un singur termen relevant si reducem costul scanarii candidatilor. T16 ramane evaluarea separata a succesului si costului pentru agent.
+### C4 performanta
+
+Am comparat modul `focused` din `6d67dc7` cu aceeasi clasare dupa optimizarea scanarii. Am folosit acelasi index local Docdex `4d00743`, pe Windows, cu doua executabile dev. Am masurat intai referinta si apoi varianta optimizata, fara compilari simultane. Ambele au folosit aceeasi ordine pseudoaleatoare si cate trei repetari. Mediana referintei in aceasta sesiune a fost 261 ms pe cereri naturale. Cei 312 ms de mai sus provin din alta rulare.
+
+| Cereri | p50 inainte / dupa (ms) | p95 inainte / dupa (ms) |
+|---|---|---|
+| 16 naturale | 261 / 179 | 480 / 239 |
+| 30 descrieri generate | 229 / 156 | 418 / 311 |
+| 4 controale negative | 226 / 81 | 492 / 145 |
+| Toate cele 144 | 62 / 62 | 399 / 231 |
+
+**Precizie.** [Verificarea listelor](../../scripts/evaluation/README.md#checking-native-ranking-parity-across-builds) a confirmat aceleasi ID-uri, cai si scoruri in aceeasi ordine pentru toate cele 432 de raspunsuri. Top 1 si Top 10 raman 11/16 si 16/16 pe cereri naturale, respectiv 109/120 si 116/120 pe cazurile generate. Toate cele patru controale negative au ramas fara rezultate. Cele doua scaderi de rang fata de `on` se pastreaza.
+
+Pe proiectul sintetic separat, toate scorurile agregate au ramas identice dupa optimizare. La o repetare, A3 a rezolvat 7/12 cazuri si A4 a rezolvat 11/12, atat la rece cat si la cald.
+
+**Cost.** Scanarea delimiteaza cuvintele si tranzitiile camelCase intr-o singura trecere. Primele doua litere elimina comparatiile imposibile inainte de normalizare. Verificarea declaratiilor evita descompunerea pe linii cand lipseste textul cautat. Fereastra de candidati, pragurile, ponderile si verificarea sursei raman aceleasi.
+
+[Masuratorile pe clase](evidence/c4-performance.json) folosesc duratele apelurilor MCP `docdex_batch_search` cu o singura cerere. Am profilat separat `docdex_search` cu `DOCDEX_SEARCH_TIMINGS=1` pe cele 16 formulari naturale. Media etapei `lexical_candidates` a scazut de la 164 la 67 ms. Castigul este concentrat pe descrieri. Pe trace-uri incomplete p95 a crescut de la 81 la 90 ms intr-un esantion de doar 12 apeluri.
+
+**Decizie.** Pastram modul experimental. Am ajustat algoritmul pe aceste exemple, asa ca le folosim ca teste de regresie. Urmeaza verificarea pe un proiect independent cu intrebari noi, inclusiv cazuri cu un singur termen relevant, si masurarea unui build release. T16 evalueaza separat succesul si costul pentru agent.
 
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)

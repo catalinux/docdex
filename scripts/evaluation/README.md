@@ -221,3 +221,14 @@ python -B scripts/evaluation/run.py "$FORK" --query-mode natural --generated-ran
 ```
 
 Check the case digest, binary hash, cutoff and repeat count before pairing rows by `(id, run)`. Count lost Top 10 targets separately from newly recovered ones. For negative controls compare `hits` with zero. The shop fixture uses synthetic tasks and a simulated edit oracle. Set `DOCDEX_TEST_BINARY` to the same executable for the MCP regression tests, including a separate shipping example.
+
+### Checking native ranking parity across builds
+
+Use the current harness for both binaries. Run on the same host and checkout without concurrent compilation. Both binaries must support the same ranking mode. Use fresh output filenames.
+
+```sh
+python -B scripts/evaluation/compare_identifiers.py --repo "$CORPUS" --binary "$BEFORE" --native-ranking focused --out target/c4/before-perf.json
+python -B scripts/evaluation/compare_identifiers.py --repo "$CORPUS" --binary "$AFTER" --native-ranking focused --check-pages target/c4/before-perf.json --out target/c4/after-perf.json
+```
+
+`--check-pages` checks the case digest, pinned revision, limit, repetition count, mode and per-case ranks. Native runs also hash each ordered list of (document ID, relative path, score) after the timer stops. The check rejects missing pages, duplicates and changes anywhere in the returned list, including tied results and rows within one file. It requires a reference with `page_digest` values. It does not enforce a timing threshold or compare snippets. Review p50 and p95 alongside the paired results.

@@ -66,13 +66,48 @@ def compare(client, samples, repeats, native_ranking=None):
             rng.shuffle(variants)
             for variant in variants:
                 start = time.perf_counter()
-                # The native arm measures the daemon directly, without Python reranking.
-                paths, searches, calls = retrieve(client, sample["query"], "on" if native_ranking else variant)
+                if native_ranking:
+                    hits = batch_hits(client, [sample["query"]], 10)[0]
+                    paths = [hit["path"] for hit in hits]
+                    searches, calls = 1, 0
+                else:
+                    paths, searches, calls = retrieve(client, sample["query"], variant)
                 ms = round((time.perf_counter() - start) * 1000, 3)
                 rows.append(dict(id=sample["id"], kind=sample["kind"], run=run, variant=variant,
                                  rank=rank(paths, sample["expected"]), hits=len(paths),
                                  searches=searches, symbol_calls=calls, ms=ms))
+                if native_ranking:
+                    # Check the whole page, including ties and rows within the same file.
+                    # Hash outside the timed request and never export the actual hits.
+                    rows[-1]["page_digest"] = digest([
+                        (h["doc_id"], h["path"], h["score"]) for h in hits
+                    ])
     return rows
+
+
+def check_pages(reference, candidate):
+    """Reject any result drift between builds of the same native ranking."""
+    for key in ("corpus", "cases", "cutoff", "repeats"):
+        if reference[key] != candidate[key]:
+            raise ValueError(f"incompatible native reports: {key}")
+
+    def pages(report):
+        result = {}
+        for row in report["rows"]:
+            key = row["id"], row["run"], row["variant"]
+            if key in result or not row.get("page_digest"):
+                raise ValueError("duplicate or unrecorded result page")
+            result[key] = row["kind"], row["rank"], row["hits"], row["page_digest"]
+        if not result:
+            raise ValueError("empty native report")
+        return result
+
+    before, after = pages(reference), pages(candidate)
+    if before.keys() != after.keys():
+        raise ValueError("native cases, repetitions or ranking changed")
+    for key, page in before.items():
+        if page != after[key]:
+            raise ValueError(f"native result page changed for {key}")
 
 
 def summary(rows):
@@ -104,7 +139,12 @@ def main():
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--native-ranking", choices=("on", "focused"),
                         help="Measure only this daemon ranking without client-side experiments")
+    parser.add_argument("--check-pages", type=Path,
+                        help="Require the same ranked document IDs, paths and scores as a native report")
     args = parser.parse_args()
+    if args.check_pages and not args.native_ranking:
+        parser.error("--check-pages requires --native-ranking")
+    reference = json.loads(args.check_pages.read_text(encoding="utf8")) if args.check_pages else None
     if args.repeats < 1 or args.out.exists():
         parser.error("use positive repeats and a new output file")
     repo = args.repo.resolve(strict=True)
@@ -118,6 +158,8 @@ def main():
             report = dict(corpus=REVISION, cases=digest(samples), build=client.build,
                           binary_sha256=binary_digest(binary), repeats=args.repeats, cutoff=10)
     report["summary"] = summaries(rows)
+    if reference is not None:
+        check_pages(reference, dict(report, rows=rows))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("x", encoding="utf8") as stream:
         json.dump(dict(report, rows=rows), stream)

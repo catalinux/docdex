@@ -4,6 +4,7 @@ use super::DocumentKind;
 pub(super) struct Focus {
     terms: Vec<String>,
     last_word: String,
+    prefixes: [bool; 26 * 26],
 }
 
 fn stem(word: &str) -> &str {
@@ -15,6 +16,38 @@ fn stem(word: &str) -> &str {
         }
     }
     word
+}
+
+// Both the query terms and scanned words start with ASCII letters. Removing
+// a suffix never changes their first two letters.
+fn prefix(word: &str) -> usize {
+    let bytes = word.as_bytes();
+    usize::from(bytes[0].to_ascii_lowercase() - b'a') * 26
+        + usize::from(bytes[1].to_ascii_lowercase() - b'a')
+}
+
+// Scan ASCII runs and camelCase boundaries together. Separators may be
+// multibyte, but each returned slice starts and ends with an ASCII letter.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    let bytes = text.as_bytes();
+    let mut cursor = 0;
+    std::iter::from_fn(move || {
+        while cursor < bytes.len() && !bytes[cursor].is_ascii_alphabetic() {
+            cursor += 1;
+        }
+        if cursor == bytes.len() {
+            return None;
+        }
+        let start = cursor;
+        cursor += 1;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_alphabetic() {
+            if bytes[cursor].is_ascii_uppercase() && bytes[cursor - 1].is_ascii_lowercase() {
+                break;
+            }
+            cursor += 1;
+        }
+        Some(&text[start..cursor])
+    })
 }
 
 impl Focus {
@@ -72,7 +105,15 @@ impl Focus {
                 terms.push(term);
             }
         }
-        (3..=10).contains(&terms.len()).then_some(Self {
+        if !(3..=10).contains(&terms.len()) {
+            return None;
+        }
+        let mut prefixes = [false; 26 * 26];
+        for term in &terms {
+            prefixes[prefix(term)] = true;
+        }
+        Some(Self {
+            prefixes,
             last_word: text.split_whitespace().next_back()?.to_ascii_lowercase(),
             terms,
         })
@@ -81,6 +122,20 @@ impl Focus {
     // Only lowercase ASCII words can reach the parser. Never broaden explicit query syntax.
     pub(super) fn pair(&self) -> String {
         self.terms[self.terms.len() - 2..].join(" AND ")
+    }
+
+    fn term_index(&self, word: &str) -> Option<usize> {
+        if word.len() < 3 || word.len() > 163 || !self.prefixes[prefix(word)] {
+            return None;
+        }
+        let folded;
+        let normalized = if word.bytes().any(|b| b.is_ascii_uppercase()) {
+            folded = word.to_ascii_lowercase();
+            stem(&folded)
+        } else {
+            stem(word)
+        };
+        self.terms.iter().position(|term| term == normalized)
     }
 
     pub(super) fn score(&self, path: &str, body: &str, kind: DocumentKind) -> Option<f32> {
@@ -94,55 +149,31 @@ impl Focus {
         for (is_path, text) in [(true, path), (false, body)] {
             let mut declaration = false;
             let mut consecutive = 0;
-            for token in text.split(|c: char| !c.is_ascii_alphabetic()) {
-                if token.is_empty() {
-                    continue;
-                }
-                let mut start = 0;
-                let bytes = token.as_bytes();
-                for end in 1..=bytes.len() {
-                    if end < bytes.len()
-                        && !(bytes[end - 1].is_ascii_lowercase() && bytes[end].is_ascii_uppercase())
-                    {
-                        continue;
+            for word in words(text) {
+                position += 1;
+                let matched = self.term_index(word);
+                if let Some(i) = matched {
+                    if is_path {
+                        in_path[i] = true;
+                    } else {
+                        counts[i] = counts[i].saturating_add(1);
+                        definition |= declaration;
                     }
-                    let word = &token[start..end];
-                    start = end;
-                    position += 1;
-                    let mut matched = None;
-                    if word.len() >= 3 && word.len() <= 163 {
-                        let folded;
-                        let normalized = if word.bytes().any(|b| b.is_ascii_uppercase()) {
-                            folded = word.to_ascii_lowercase();
-                            stem(&folded)
-                        } else {
-                            stem(word)
-                        };
-                        if let Some(i) = self.terms.iter().position(|term| term == normalized) {
-                            matched = Some(i);
-                            if is_path {
-                                in_path[i] = true;
-                            } else {
-                                counts[i] = counts[i].saturating_add(1);
-                                definition |= declaration;
-                            }
-                            if let Some((j, at)) = previous {
-                                nearby |= i != j && position - at <= 32;
-                            }
-                            previous = Some((i, position));
-                        }
+                    if let Some((j, at)) = previous {
+                        nearby |= i != j && position - at <= 32;
                     }
-                    consecutive = match matched {
-                        Some(0) => 1,
-                        Some(i) if i == consecutive => consecutive + 1,
-                        _ => 0,
-                    };
-                    phrase |= consecutive == self.terms.len();
-                    declaration = matches!(
-                        word,
-                        "fn" | "function" | "def" | "class" | "struct" | "enum" | "const"
-                    );
+                    previous = Some((i, position));
                 }
+                consecutive = match matched {
+                    Some(0) => 1,
+                    Some(i) if i == consecutive => consecutive + 1,
+                    _ => 0,
+                };
+                phrase |= consecutive == self.terms.len();
+                declaration = matches!(
+                    word,
+                    "fn" | "function" | "def" | "class" | "struct" | "enum" | "const"
+                );
             }
         }
         // A request may describe an edit and name just one declaration at the end.
@@ -188,7 +219,16 @@ impl Focus {
     }
 
     fn names_declaration(&self, body: &str, corroborated: bool) -> bool {
-        if !self.terms.iter().any(|term| term == stem(&self.last_word)) {
+        let last_stem = stem(&self.last_word);
+        if !self.terms.iter().any(|term| term == last_stem) {
+            return false;
+        }
+        let required = if corroborated {
+            last_stem
+        } else {
+            &self.last_word
+        };
+        if !body.contains(required) {
             return false;
         }
         body.lines().any(|line| {
@@ -206,7 +246,7 @@ impl Focus {
                     .split(['(', ':', '=', '<', '{', ';'])
                     .next()
                     .unwrap_or_default();
-                name == self.last_word || (corroborated && name == stem(&self.last_word))
+                name == self.last_word || (corroborated && name == last_stem)
             })
         })
     }
@@ -216,6 +256,51 @@ impl Focus {
 mod tests {
     use super::*;
     use crate::index::{generated::Mode, IndexConfig, Indexer};
+
+    #[test]
+    fn scan_preserves_word_positions_and_case_boundaries() {
+        assert_eq!(
+            words("🍂fooBar__X2XMLHttp…aBcdEF\r\nß").collect::<Vec<_>>(),
+            ["foo", "Bar", "X", "XMLHttp", "a", "Bcd", "EF"]
+        );
+        assert_eq!(words("").next(), None);
+        assert_eq!(words("⚙️42_").next(), None);
+        let plan = Focus::parse("measure request totals").unwrap();
+        let score = |body: &str| plan.score("example.rs", body, DocumentKind::Code);
+        let expected = score("measure request totals").unwrap();
+        for body in [
+            "MeasureRequestTotals",
+            "MEASURE_REQUEST_TOTALS",
+            "measure—request-total",
+        ] {
+            assert_eq!(score(body), Some(expected), "{body}");
+        }
+        assert!(score(&format!("measure {} totals", "x ".repeat(31))).is_some());
+        assert!(score(&format!("measure {} totals", "x ".repeat(32))).is_none());
+    }
+
+    #[test]
+    fn prefix_filter_matches_full_stemming_and_checks_collisions() {
+        let plan = Focus::parse("record recover render request reset").unwrap();
+        for word in [
+            "ReCoRd",
+            "RECORDING",
+            "records",
+            "Recovered",
+            "RENDERED",
+            "requests",
+            "RESET",
+            "rest",
+            "unrelated",
+            "redo",
+            "re",
+            "r",
+        ] {
+            let lower = word.to_ascii_lowercase();
+            let expected = plan.terms.iter().position(|term| term == stem(&lower));
+            assert_eq!(plan.term_index(word), expected, "{word}");
+        }
+    }
 
     #[test]
     fn structured_queries_are_untouched() {

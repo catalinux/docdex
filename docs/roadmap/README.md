@@ -4,7 +4,7 @@
 
 ## Ce avem si ce urmeaza
 
-**Acum lucram la [C4 · calitatea cautarii](05-retrieval-engine.md#c4).** [Modul experimental `focused`](05-retrieval-engine.md#c4-candidati-si-relevanta) a crescut Top 1 de la 5 la 11 din 16 cereri naturale. Toate tintele sunt in Top 10, iar cele patru controale negative au ramas fara rezultate. Latenta mediana a crescut de la 81 la 312 ms pe acest set. Pastram setarea implicita. T17 poate incepe in paralel cu o proba de restaurare. T11 ramane deschis pe WSL si Linux. Dupa T11 si reverificarea T15, T16 decide daca extindem contextul automat. [Ordinea investitiilor](16-consolidation-plan.md#prioritati) pastreaza dependintele tehnice.
+**Acum lucram la [C4 · calitatea cautarii](05-retrieval-engine.md#c4).** [Modul experimental `focused`](05-retrieval-engine.md#c4-candidati-si-relevanta) a crescut Top 1 de la 5 la 11 din 16 cereri naturale. Toate tintele sunt in Top 10, iar cele patru controale negative au ramas fara rezultate. [Optimizarea](05-retrieval-engine.md#c4-performanta) a redus mediana pe cereri naturale de la 261 la 179 ms in comparatia directa, cu aceleasi rezultate si scoruri. Pastram setarea implicita. T17 poate incepe in paralel cu o proba de restaurare. T11 ramane deschis pe WSL si Linux. Dupa T11 si reverificarea T15, T16 decide daca extindem contextul automat. [Ordinea investitiilor](16-consolidation-plan.md#prioritati) pastreaza dependintele tehnice.
 
 **15 taskuri finalizate, 15 partiale, 12 neincepute si 10 propuse pentru amanare.** Din cele 42 de baza raman 27 deschise. Propunerea de amanare acopera cinci extensii conditionale si cinci experimente. Aceste numere descriu livrabile cu dimensiuni diferite.
 
