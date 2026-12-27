@@ -359,6 +359,7 @@ pub struct Indexer {
     generation: Arc<Mutex<IndexGeneration>>,
     freshness: Arc<generation::FreshnessCache>,
     query_snippets: Arc<QuerySnippetCache>,
+    focus_scores: Arc<focus::ScoreCache>,
     #[cfg(test)]
     evidence_hashes: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
@@ -1210,6 +1211,7 @@ impl Indexer {
             generation: Arc::new(Mutex::new(generation)),
             freshness: Arc::default(),
             query_snippets: Arc::default(),
+            focus_scores: Arc::default(),
             #[cfg(test)]
             evidence_hashes: Arc::default(),
             #[cfg(test)]
@@ -2084,6 +2086,12 @@ impl Indexer {
         } else {
             None
         };
+        let focus_scores = focus.as_ref().map(|plan| {
+            let scores = self
+                .focus_scores
+                .for_query(searcher.generation().generation_id(), raw);
+            (plan, scores)
+        });
         let original_len = top_docs.len();
         if let Some(plan) = &focus {
             let mut seen: std::collections::HashSet<_> =
@@ -2309,8 +2317,10 @@ impl Indexer {
                             return Ok(Candidate::Skip(bytes));
                         }
                     }
-                    if let Some(plan) = &focus {
-                        if let Some(weight) = plan.score(&rel_path, &body_text, kind) {
+                    if let Some((plan, scores)) = &focus_scores {
+                        let weight =
+                            scores.get_or_compute(addr, || plan.score(&rel_path, &body_text, kind));
+                        if let Some(weight) = weight {
                             score = weight * 3.0 + score * 0.1;
                         } else if declaration_line.is_none() && keyword_signal.is_none() {
                             return Ok(Candidate::Unsupported(bytes));

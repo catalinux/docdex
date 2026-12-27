@@ -1,5 +1,66 @@
 //! Experimental reranking for plain English descriptions, on the pinned lexical snapshot.
 use super::DocumentKind;
+use parking_lot::Mutex;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use tantivy::DocAddress;
+
+const MAX_QUERIES: usize = 256;
+const MAX_SCORES: usize = 160;
+
+// Focus::parse bounds its input to 160 bytes plus an optional question mark.
+// Only retain the body/path score, including negative evidence. Eligibility,
+// BM25, nominations and verification belong to the current request.
+#[derive(Default)]
+pub(super) struct ScoreCache(Mutex<VecDeque<Arc<QueryScores>>>);
+
+pub(super) struct QueryScores {
+    generation: u64,
+    query: Box<str>,
+    scores: Mutex<HashMap<DocAddress, Option<f32>>>,
+}
+
+impl ScoreCache {
+    pub(super) fn for_query(&self, generation: u64, query: &str) -> Arc<QueryScores> {
+        let mut queries = self.0.lock();
+        if let Some(entry) = queries
+            .iter()
+            .rev()
+            .find(|e| e.generation == generation && e.query.as_ref() == query)
+        {
+            return Arc::clone(entry);
+        }
+        let entry = Arc::new(QueryScores {
+            generation,
+            query: query.into(),
+            scores: Mutex::default(),
+        });
+        if queries.len() == MAX_QUERIES {
+            queries.pop_front();
+        }
+        queries.push_back(Arc::clone(&entry));
+        entry
+    }
+}
+
+impl QueryScores {
+    pub(super) fn get_or_compute(
+        &self,
+        address: DocAddress,
+        compute: impl FnOnce() -> Option<f32>,
+    ) -> Option<f32> {
+        if let Some(score) = self.scores.lock().get(&address) {
+            return *score;
+        }
+        // Never serialize the parallel body scans behind the cache lock.
+        let score = compute();
+        let mut scores = self.scores.lock();
+        if scores.len() < MAX_SCORES {
+            scores.insert(address, score);
+        }
+        score
+    }
+}
 
 // A keyword query can name a source file by its component words or mix
 // explicit identifiers with prose. Keep operators and structured input on
@@ -87,12 +148,15 @@ impl<'a> Keywords<'a> {
 
     // Only nominate file stems and multiple distinct path components. The
     // stored document still has to corroborate the hint on this searcher.
-    fn mask(&self, text: &str) -> u64 {
-        // The 160-byte limit and minimum term length bound this to 40 bits.
+    fn matches<'b>(&'b self, text: &'b str) -> impl Iterator<Item = usize> + 'b {
         text.split(|c: char| !c.is_ascii_alphanumeric())
             .filter(|s| s.len() >= 3)
-            .filter_map(|s| self.terms.iter().position(|t| t.eq_ignore_ascii_case(s)))
-            .fold(0, |mask, i| mask | (1 << i))
+            .filter_map(move |s| self.terms.iter().position(|t| t.eq_ignore_ascii_case(s)))
+    }
+
+    fn mask(&self, text: &str) -> u64 {
+        // The 160-byte limit and minimum term length bound this to 40 bits.
+        self.matches(text).fold(0, |mask, i| mask | (1 << i))
     }
 
     fn path_mask(&self, path: &str) -> (u64, bool) {
@@ -138,10 +202,14 @@ impl<'a> Keywords<'a> {
                     name.contains('_') && (self.mask(name) & !path_mask).count_ones() >= 2
                 });
         }
-        let body_mask = self.mask(body);
-        body_mask != 0
-            && (path_mask | body_mask).count_ones() as usize
-                >= self.terms.len().div_ceil(2).clamp(2, 4)
+        // The support threshold is monotone. Stop once a body term confirms
+        // the path and the combined set contains enough distinct terms.
+        let required = self.terms.len().div_ceil(2).clamp(2, 4);
+        let mut combined = path_mask;
+        self.matches(body).any(|i| {
+            combined |= 1 << i;
+            combined.count_ones() as usize >= required
+        })
     }
 }
 
@@ -675,6 +743,121 @@ impl Focus {
 mod tests {
     use super::*;
     use crate::index::{generated::Mode, IndexConfig, Indexer};
+
+    #[test]
+    fn scores_reuse_positive_and_negative_evidence_only_within_one_snapshot() {
+        let cache = ScoreCache::default();
+        let scores = cache.for_query(1, "find TCP listener");
+        let hit = DocAddress::new(0, 0);
+        let miss = DocAddress::new(1, 0);
+        assert_eq!(scores.get_or_compute(hit, || Some(4.5)), Some(4.5));
+        assert_eq!(scores.get_or_compute(miss, || None), None);
+        let same = cache.for_query(1, "find TCP listener");
+        assert_eq!(same.get_or_compute(hit, || panic!("rescanned")), Some(4.5));
+        assert_eq!(same.get_or_compute(miss, || panic!("rescanned")), None);
+        for other in [
+            cache.for_query(1, "find tcp listener"),
+            cache.for_query(2, "find TCP listener"),
+            ScoreCache::default().for_query(1, "find TCP listener"),
+        ] {
+            assert_eq!(other.get_or_compute(hit, || None), None);
+            assert_eq!(other.get_or_compute(miss, || Some(2.0)), Some(2.0));
+        }
+    }
+
+    #[test]
+    fn score_limits_preserve_uncached_results_and_in_flight_readers() {
+        let cache = ScoreCache::default();
+        let first = cache.for_query(1, "first query here");
+        for i in 0..MAX_SCORES as u32 {
+            first.get_or_compute(DocAddress::new(0, i), || None);
+        }
+        let extra = DocAddress::new(0, MAX_SCORES as u32);
+        assert_eq!(first.get_or_compute(extra, || Some(1.0)), Some(1.0));
+        assert_eq!(first.scores.lock().len(), MAX_SCORES);
+        for i in 0..MAX_QUERIES {
+            cache.for_query(1, &format!("other query {i}"));
+        }
+        assert_eq!(cache.0.lock().len(), MAX_QUERIES);
+        let again = cache.for_query(1, "first query here");
+        assert!(!Arc::ptr_eq(&again, &first));
+        assert_eq!(
+            first.get_or_compute(DocAddress::new(0, 0), || panic!()),
+            None
+        );
+    }
+
+    #[test]
+    fn warm_scores_still_check_live_files_and_follow_reindex() -> anyhow::Result<()> {
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let file = repo.path().join("guide.md");
+        std::fs::write(&file, "archive invoices warehouse")?;
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_owned()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(repo.path().to_owned(), config)?;
+        index.reindex_all_blocking()?;
+        let query = "archive invoices warehouse";
+        let search = |limit| index.search_with_mode(query, limit, Mode::Focused);
+        let cold = search(1)?.0;
+        assert_eq!(cold.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&cold)?,
+            serde_json::to_value(search(10)?.0)?
+        );
+        assert!(!index
+            .focus_scores
+            .0
+            .lock()
+            .front()
+            .unwrap()
+            .scores
+            .lock()
+            .is_empty());
+        std::fs::write(&file, "archive unrelated content")?;
+        assert!(search(10)?.0.is_empty());
+        index.ingest_file_blocking(file.clone())?;
+        assert!(search(10)?.0.is_empty());
+        std::fs::write(&file, "warehouse invoices archive")?;
+        index.ingest_file_blocking(file.clone())?;
+        assert_eq!(search(10)?.0.len(), 1);
+        std::fs::remove_file(file)?;
+        assert!(search(10)?.0.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn early_keyword_support_matches_complete_body_masks() {
+        for raw in [
+            "red blue",
+            "red blue green yellow purple",
+            "red blue green yellow purple orange cyan",
+        ] {
+            let query = Keywords::parse(raw).unwrap();
+            for path in ["red.md", "red/blue.md", "red/blue/green.md"] {
+                let path_mask = query.path_mask(path).0;
+                let required = query.terms.len().div_ceil(2).clamp(2, 4);
+                for body in [
+                    "",
+                    "other",
+                    "BLUE",
+                    "red red red",
+                    "green.yellow",
+                    "🍂blUE_Purple-Cyan",
+                ] {
+                    let mask = query.mask(body);
+                    let expected =
+                        mask != 0 && (path_mask | mask).count_ones() as usize >= required;
+                    assert_eq!(query.supports(path, body, DocumentKind::Doc), expected);
+                }
+            }
+        }
+    }
 
     #[test]
     fn keyword_paths_require_independent_evidence() {
