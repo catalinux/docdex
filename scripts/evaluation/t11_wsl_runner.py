@@ -5,6 +5,13 @@ Linux and Windows reports into a new output directory, exports the requested
 revision into an isolated source directory, runs the reconciliation test there,
 and validates all three reports through ``validate_t11.py``. Existing evidence
 is never modified.
+
+Example (Python 3.12+, whose ``tarfile`` supports ``filter='data'``)::
+
+    python3 -B scripts/evaluation/t11_wsl_runner.py --repo . \
+      --revision bc7352ec596b6a8cdd2fd4be4cb069739a11260e \
+      --evidence docs/roadmap/evidence/t11-bc7352e \
+      --output target/t11-wsl-bc7352e
 """
 
 from __future__ import annotations
@@ -16,13 +23,12 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tarfile
 from typing import Callable
 
-from validate_t11 import validate_revision_manifest
+from validate_t11 import validate, validate_revision_manifest
 
 
 FULL_REVISION = re.compile(r"[0-9a-f]{40}")
@@ -52,6 +58,18 @@ def resolve_revision(repo: Path, revision: str) -> str:
     if resolved != revision:
         raise ValueError("revision is not the exact commit supplied")
     return resolved
+
+
+def repository_root(repo: Path) -> Path:
+    """Resolve a checkout root so archive paths never depend on cwd."""
+    completed = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return Path(completed.stdout.strip()).resolve()
 
 
 def copy_tree_from_archive(repo: Path, revision: str, destination: Path) -> None:
@@ -118,6 +136,20 @@ def validate_output(repo: Path, output: Path, manifest: Path) -> None:
     subprocess.run([sys.executable, "-B", str(validator), *reports], cwd=repo, check=True)
 
 
+def validate_native_reports(verified: dict[str, bytes]) -> None:
+    """Validate pinned native bytes before an untrusted Cargo process starts."""
+    seen = set()
+    for platform in PLATFORMS:
+        try:
+            report = json.loads(verified[platform].decode("utf8"))
+            generations = validate(report, platform)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+            raise ValueError(f"invalid pinned {platform} report: {error}") from error
+        if seen & generations:
+            raise ValueError(f"{platform}: generation shared across native reports")
+        seen.update(generations)
+
+
 def reproduce(
     repo: Path,
     revision: str,
@@ -130,22 +162,27 @@ def reproduce(
 ) -> Path:
     if not wsl_check():
         raise RuntimeError("a genuine WSL kernel is required")
+    repo = repository_root(repo)
     revision = resolve_revision(repo, revision)
     if output.exists():
         raise FileExistsError(f"refusing to reuse output directory: {output}")
     pinned = {platform: evidence / f"{platform}.json" for platform in PLATFORMS}
     manifest = evidence / "manifest.json"
-    manifest_revision, _ = validate_revision_manifest(manifest, pinned)
+    manifest_revision, verified = validate_revision_manifest(manifest, pinned)
     if manifest_revision != revision:
         raise ValueError("pinned report revision does not match requested revision")
+    validate_native_reports(verified)
 
     output.mkdir(parents=False)
-    for platform, source in pinned.items():
-        shutil.copy2(source, output / source.name)
+    for platform in PLATFORMS:
+        (output / f"{platform}.json").write_bytes(verified[platform])
     source = output / "source"
     report = output / "wsl.json"
     copy_tree_from_archive(repo, revision, source)
     runner(source, report, output / "target", output / "wsl-test.log")
+    for platform in PLATFORMS:
+        if (output / f"{platform}.json").read_bytes() != verified[platform]:
+            raise RuntimeError(f"native {platform} report changed during WSL reconciliation")
     output_manifest = write_manifest(output, revision)
     validator(repo, output, output_manifest)
     return output
