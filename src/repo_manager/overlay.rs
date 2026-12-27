@@ -34,39 +34,82 @@ impl WorktreeOverlayKey {
     }
 }
 
+/// Immutable digests for a revision and an explicit set of authorized roots.
+/// The caller supplies the authorized roots. A shared HEAD alone grants no access.
+#[derive(Debug)]
+pub struct OverlayBase {
+    revision: String,
+    roots: std::collections::BTreeSet<(String, String)>,
+    digests: BTreeMap<String, String>,
+}
+
+fn identity(root: &Path) -> Result<(String, String)> {
+    let root = root.canonicalize()?;
+    if !root.is_dir() || root.to_str().is_none() {
+        bail!("invalid overlay root");
+    }
+    Ok((
+        crate::repo_manager::repo_fingerprint_sha256(&root)?,
+        // A backslash can be a literal filename character on Unix. Preserve
+        // the canonical spelling even if repository normalization folds it.
+        hex::encode(Sha256::digest(root.as_os_str().as_encoded_bytes())),
+    ))
+}
+
+impl OverlayBase {
+    pub fn new(
+        revision: &str,
+        authorized_roots: &[&Path],
+        digests: BTreeMap<String, String>,
+    ) -> Result<Arc<Self>> {
+        if revision.trim().is_empty() || authorized_roots.is_empty() {
+            bail!("missing revision or authorized worktree");
+        }
+        for path in digests.keys() {
+            safe_relative(Path::new(path))?;
+        }
+        Ok(Arc::new(Self {
+            revision: revision.to_owned(),
+            roots: authorized_roots
+                .iter()
+                .map(|root| identity(root))
+                .collect::<Result<_>>()?,
+            digests,
+        }))
+    }
+
+    fn check(&self, revision: &str, repository: &str, worktree: &str) -> Result<()> {
+        if revision != self.revision
+            || !self
+                .roots
+                .contains(&(repository.to_owned(), worktree.to_owned()))
+        {
+            bail!("overlay base does not cover this worktree and revision");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WorktreeOverlay {
     key: WorktreeOverlayKey,
-    base: Arc<BTreeMap<String, String>>,
+    base: Arc<OverlayBase>,
     changes: BTreeMap<String, OverlayEntry>,
 }
 
 impl WorktreeOverlay {
-    pub fn new(
-        repository: impl Into<String>,
-        worktree: impl Into<String>,
-        revision: impl Into<String>,
-        base: Arc<BTreeMap<String, String>>,
-    ) -> Self {
-        Self {
+    pub fn for_repo(repo_root: &Path, revision: &str, base: Arc<OverlayBase>) -> Result<Self> {
+        let (repository, worktree) = identity(repo_root)?;
+        base.check(revision, &repository, &worktree)?;
+        Ok(Self {
             key: WorktreeOverlayKey {
-                repository: repository.into(),
-                worktree: worktree.into(),
-                revision: revision.into(),
+                repository,
+                worktree,
+                revision: revision.to_owned(),
             },
             base,
             changes: BTreeMap::new(),
-        }
-    }
-
-    pub fn for_repo(
-        repo_root: &Path,
-        revision: impl Into<String>,
-        base: Arc<BTreeMap<String, String>>,
-    ) -> Result<Self> {
-        let repository = crate::repo_manager::repo_fingerprint_sha256(repo_root)?;
-        let worktree = crate::repo_manager::fingerprint::legacy_repo_id_for_root(repo_root);
-        Ok(Self::new(repository, worktree, revision, base))
+        })
     }
 
     pub fn key(&self) -> &WorktreeOverlayKey {
@@ -77,7 +120,7 @@ impl WorktreeOverlay {
         self.key.stable_id()
     }
 
-    pub fn base(&self) -> &Arc<BTreeMap<String, String>> {
+    pub fn base(&self) -> &Arc<OverlayBase> {
         &self.base
     }
 
@@ -105,7 +148,7 @@ impl WorktreeOverlay {
         match self.changes.get(&path) {
             Some(OverlayEntry::Digest(digest)) => Ok(Some(digest.as_str())),
             Some(OverlayEntry::Tombstone) => Ok(None),
-            None => Ok(self.base.get(&path).map(String::as_str)),
+            None => Ok(self.base.digests.get(&path).map(String::as_str)),
         }
     }
 
@@ -115,10 +158,12 @@ impl WorktreeOverlay {
 
     /// Switch to a new HEAD and immutable base. Local changes are discarded
     /// so state from one revision cannot leak into another.
-    pub fn switch(&mut self, revision: impl Into<String>, base: Arc<BTreeMap<String, String>>) {
-        self.key.revision = revision.into();
+    pub fn switch(&mut self, revision: &str, base: Arc<OverlayBase>) -> Result<()> {
+        base.check(revision, &self.key.repository, &self.key.worktree)?;
+        self.key.revision = revision.to_owned();
         self.base = base;
         self.changes.clear();
+        Ok(())
     }
 
     pub fn cleanup(&mut self) {
@@ -130,7 +175,7 @@ fn safe_relative(path: &Path) -> Result<String> {
     let raw = path
         .to_str()
         .ok_or_else(|| anyhow::anyhow!("overlay path must be UTF-8"))?;
-    if path.as_os_str().is_empty() || path.is_absolute() || raw.contains('\\') {
+    if path.as_os_str().is_empty() || path.is_absolute() || raw.contains(['\\', '\0']) {
         bail!("overlay path must be relative")
     }
     if raw
@@ -189,12 +234,26 @@ mod tests {
             &["worktree", "add", "--detach", b.to_str().unwrap()],
         )?;
 
-        let base = Arc::new(BTreeMap::from([
-            ("one.rs".to_owned(), "base-digest".to_owned()),
-            ("deleted.rs".to_owned(), "deleted-digest".to_owned()),
-        ]));
-        let mut left = WorktreeOverlay::for_repo(&a, "same-head", Arc::clone(&base))?;
-        let mut right = WorktreeOverlay::for_repo(&b, "same-head", base)?;
+        let head = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(temp.path())
+            .output()?;
+        assert!(head.status.success());
+        let hash = String::from_utf8(head.stdout)?;
+        let revision = hash.trim();
+        let base = OverlayBase::new(
+            revision,
+            &[&a, &b],
+            BTreeMap::from([
+                ("one.rs".to_owned(), "base-digest".to_owned()),
+                ("deleted.rs".to_owned(), "deleted-digest".to_owned()),
+            ]),
+        )?;
+        assert!(WorktreeOverlay::for_repo(temp.path(), revision, Arc::clone(&base)).is_err());
+        assert!(WorktreeOverlay::for_repo(&a, "wrong-revision", Arc::clone(&base)).is_err());
+        let mut left = WorktreeOverlay::for_repo(&a, revision, Arc::clone(&base))?;
+        let mut right = WorktreeOverlay::for_repo(&b, revision, base)?;
+        assert!(Arc::ptr_eq(left.base(), right.base()));
         assert_ne!(left.key().worktree, right.key().worktree);
         left.set_digest(Path::new("one.rs"), "left-digest")?;
         right.tombstone(Path::new("one.rs"))?;
@@ -210,13 +269,28 @@ mod tests {
 
     #[test]
     fn switch_and_cleanup_drop_local_state_without_touching_base() -> Result<()> {
-        let base = Arc::new(BTreeMap::from([("one.rs".to_owned(), "base".to_owned())]));
-        let next = Arc::new(BTreeMap::from([("two.rs".to_owned(), "next".to_owned())]));
-        let mut overlay = WorktreeOverlay::new("repo", "worktree", "head-a", base);
+        let worktree = TempDir::new()?;
+        let root = worktree.path();
+        let base = OverlayBase::new(
+            "head-a",
+            &[root],
+            BTreeMap::from([("one.rs".to_owned(), "base".to_owned())]),
+        )?;
+        let next = OverlayBase::new(
+            "head-b",
+            &[root],
+            BTreeMap::from([("two.rs".to_owned(), "next".to_owned())]),
+        )?;
+        let mut overlay = WorktreeOverlay::for_repo(root, "head-a", base)?;
         let old_id = overlay.stable_id();
         overlay.tombstone(Path::new("one.rs"))?;
         assert!(!overlay.contains(Path::new("one.rs"))?);
-        overlay.switch("head-b", Arc::clone(&next));
+        let other = TempDir::new()?;
+        let foreign = OverlayBase::new("head-b", &[other.path()], BTreeMap::new())?;
+        assert!(overlay.switch("head-b", foreign).is_err());
+        assert_eq!(overlay.stable_id(), old_id);
+        assert!(!overlay.contains(Path::new("one.rs"))?);
+        overlay.switch("head-b", next)?;
         assert_ne!(old_id, overlay.stable_id());
         assert_eq!(overlay.read_digest(Path::new("one.rs"))?, None);
         assert_eq!(overlay.read_digest(Path::new("two.rs"))?, Some("next"));
@@ -226,10 +300,27 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn literal_backslash_does_not_grant_access_to_a_different_root() -> Result<()> {
+        let parent = TempDir::new()?;
+        let allowed = parent.path().join("a/b");
+        let unrelated = parent.path().join(r"a\b");
+        fs::create_dir_all(&allowed)?;
+        fs::create_dir(&unrelated)?;
+        let base = OverlayBase::new("head", &[&allowed], BTreeMap::new())?;
+        assert!(WorktreeOverlay::for_repo(&unrelated, "head", base).is_err());
+        Ok(())
+    }
+
     #[test]
     fn unsafe_overlay_paths_are_rejected() -> Result<()> {
-        let base = Arc::new(BTreeMap::new());
-        let mut overlay = WorktreeOverlay::new("repo", "worktree", "head", base);
+        let worktree = TempDir::new()?;
+        let base = OverlayBase::new("head", &[worktree.path()], BTreeMap::new())?;
+        let mut overlay = WorktreeOverlay::for_repo(worktree.path(), "head", base)?;
+        for alias in ["", "./a", "a/./b", "a//b", "a/", r"..\x"] {
+            assert!(overlay.tombstone(Path::new(alias)).is_err());
+        }
         assert!(overlay.set_digest(Path::new("../escape"), "x").is_err());
         assert!(overlay.set_digest(Path::new("/absolute"), "x").is_err());
         assert!(overlay.tombstone(Path::new("a/../b")).is_err());
