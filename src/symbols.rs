@@ -1948,6 +1948,50 @@ mod tests {
             .into_iter()
             .collect();
         assert!(match_symbol_lineages("repo", &before, &after, &context, &unrelated).is_empty());
+        assert!(match_symbol_lineages("other", &before, &after, &context, &context).is_empty());
+        let empty = context
+            .keys()
+            .map(|key| (key.clone(), " ".into()))
+            .collect();
+        assert!(match_symbol_lineages("repo", &before, &after, &empty, &empty).is_empty());
+        let mut invalid = before[0].clone();
+        for signature in ["fn prefix_old_name()", "fn old_name(old_name: u32)"] {
+            invalid.signature = Some(signature.into());
+            assert!(lineage_shape(&invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn lineage_tracks_parsed_rust_across_a_move_rename_and_line_shift() -> Result<()> {
+        let snapshots = [
+            ("a.rs", "fn read(x: i32) -> i32 { x + 1 }"),
+            ("sub/b.rs", "\nfn load(x: i32) -> i32 { x + 1 }"),
+            ("sub/b.rs", "\n\nfn load(x: i32) -> i32 { x + 1 }"),
+        ];
+        let mut previous: Option<(Vec<SymbolItem>, std::collections::BTreeMap<_, _>)> = None;
+        let mut lineage = None;
+        for (path, code) in snapshots {
+            let symbols = extract_rust_symbols("repo", path, code)?;
+            assert_eq!(symbols.len(), 1);
+            let context = std::collections::BTreeMap::from([(
+                symbols[0].symbol_id.clone(),
+                "module:io|body:x+1".to_string(),
+            )]);
+            if let Some((before, prior_context)) = previous.as_ref() {
+                let matches =
+                    match_symbol_lineages("repo", before, &symbols, prior_context, &context);
+                assert_eq!(matches.len(), 1);
+                let pair = &matches[0];
+                assert_ne!(pair.before_symbol_id, pair.after_symbol_id);
+                assert_eq!(pair.after_symbol_id, symbols[0].symbol_id);
+                assert_eq!(
+                    lineage.get_or_insert(pair.lineage_id.clone()),
+                    &pair.lineage_id
+                );
+            }
+            previous = Some((symbols, context));
+        }
+        Ok(())
     }
 
     #[test]
@@ -2306,48 +2350,35 @@ pub struct SymbolLineageMatch {
     pub lineage_id: String,
 }
 
-fn normalize_identifier(signature: &str, name: &str) -> Option<String> {
-    let mut output = String::with_capacity(signature.len());
-    let mut occurrences = 0;
-    let mut token = String::new();
-    let flush = |token: &mut String, output: &mut String, occurrences: &mut usize| {
-        if token == name {
-            output.push('_');
-            *occurrences += 1;
-        } else {
-            output.push_str(token);
-        }
-        token.clear();
-    };
-    for ch in signature.chars() {
-        if ch == '_' || ch.is_ascii_alphanumeric() {
-            token.push(ch);
-        } else {
-            flush(&mut token, &mut output, &mut occurrences);
-            output.push(ch);
-        }
-    }
-    flush(&mut token, &mut output, &mut occurrences);
-    (occurrences == 1).then_some(output)
-}
-
-fn lineage_shape(kind: &str, name: &str, signature: Option<&str>) -> Option<String> {
-    let signature = signature?.trim();
-    if signature.is_empty() {
+fn lineage_shape(symbol: &SymbolItem) -> Option<String> {
+    let name = &symbol.name;
+    let signature = symbol.signature.as_deref()?.trim();
+    if name.is_empty() || symbol.kind.trim().is_empty() || signature.contains('\0') {
         return None;
     }
-    let shape = normalize_identifier(signature, name)?
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    (!shape.is_empty()).then(|| format!("{kind}\0{shape}"))
+    // Require one whole identifier. Ambiguous references (such as a type
+    // repeated in a return annotation) need more evidence than a signature.
+    let mut hits = signature.match_indices(name.as_str()).filter(|(index, _)| {
+        let ident = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+        !signature[..*index].chars().next_back().is_some_and(ident)
+            && !signature[*index + name.len()..]
+                .chars()
+                .next()
+                .is_some_and(ident)
+    });
+    let (start, _) = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    let mut shape = signature.to_owned();
+    shape.replace_range(start..start + name.len(), "\0");
+    let shape = shape.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(format!("{}\0{shape}", symbol.kind))
 }
 
-/// Match a before/after pair without guessing through collisions.
-///
-/// The caller must pass snapshots from one repository. A match is returned
-/// only when exactly one candidate exists on each side for a normalized
-/// declaration shape. Duplicate overloads and missing signatures are omitted.
+/// Compare complete snapshots from the same repository. The caller supplies
+/// stable context (for example enclosing scope and body digest) by physical ID.
+/// Missing context or multiple declarations with the same shape abstain.
 pub fn match_symbol_lineages(
     repo_id: &str,
     before: &[SymbolItem],
@@ -2356,48 +2387,47 @@ pub fn match_symbol_lineages(
     after_context: &std::collections::BTreeMap<String, String>,
 ) -> Vec<SymbolLineageMatch> {
     use std::collections::BTreeMap;
-    let mut left: BTreeMap<String, Vec<&SymbolItem>> = BTreeMap::new();
-    let mut right: BTreeMap<String, Vec<&SymbolItem>> = BTreeMap::new();
-    let prefix = format!("{repo_id}:");
-    for symbol in before {
-        if !symbol.symbol_id.starts_with(&prefix) {
-            continue;
-        }
-        if let Some(shape) = lineage_shape(&symbol.kind, &symbol.name, symbol.signature.as_deref())
-        {
-            left.entry(shape).or_default().push(symbol);
-        }
-    }
-    for symbol in after {
-        if !symbol.symbol_id.starts_with(&prefix) {
-            continue;
-        }
-        if let Some(shape) = lineage_shape(&symbol.kind, &symbol.name, symbol.signature.as_deref())
-        {
-            right.entry(shape).or_default().push(symbol);
-        }
-    }
-    left.into_iter()
-        .filter_map(|(shape, symbols)| {
-            let candidates = right.get(&shape)?;
-            if symbols.len() != 1 || candidates.len() != 1 {
-                return None;
+
+    fn candidates(snapshot: &[SymbolItem]) -> BTreeMap<String, Option<&SymbolItem>> {
+        let mut unique = BTreeMap::new();
+        for symbol in snapshot {
+            if let Some(shape) = lineage_shape(symbol) {
+                unique
+                    .entry(shape)
+                    .and_modify(|candidate| *candidate = None)
+                    .or_insert(Some(symbol));
             }
-            let before_context = before_context.get(&symbols[0].symbol_id)?;
-            let after_context = after_context.get(&candidates[0].symbol_id)?;
-            if before_context != after_context {
+        }
+        unique
+    }
+
+    let prefix = format!("{repo_id}:");
+    if repo_id.trim().is_empty()
+        || before
+            .iter()
+            .chain(after)
+            .any(|s| !s.symbol_id.starts_with(&prefix))
+    {
+        return Vec::new();
+    }
+    let right = candidates(after);
+    candidates(before)
+        .into_iter()
+        .filter_map(|(shape, old)| {
+            let old = old?;
+            let new = right.get(&shape)?.as_ref()?;
+            let context = before_context.get(&old.symbol_id)?;
+            if context.trim().is_empty() || after_context.get(&new.symbol_id)? != context {
                 return None;
             }
             let mut digest = Sha256::new();
-            digest.update(repo_id.as_bytes());
-            digest.update([0]);
-            digest.update(shape.as_bytes());
-            digest.update([0]);
-            digest.update((before_context.len() as u64).to_le_bytes());
-            digest.update(before_context.as_bytes());
+            for part in [repo_id, &shape, context] {
+                digest.update((part.len() as u64).to_le_bytes());
+                digest.update(part.as_bytes());
+            }
             Some(SymbolLineageMatch {
-                before_symbol_id: symbols[0].symbol_id.clone(),
-                after_symbol_id: candidates[0].symbol_id.clone(),
+                before_symbol_id: old.symbol_id.clone(),
+                after_symbol_id: new.symbol_id.clone(),
                 lineage_id: format!("lineage-{}", hex::encode(digest.finalize())),
             })
         })
