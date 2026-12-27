@@ -4,9 +4,13 @@ The standard replay keeps the historical sample shape and treats expected-null
 as an existing negative-control marker. Its workload digest stays compatible
 with the pinned C4 baseline.
 
-For a new private JSONL replay, require an explicit confirmation marker:
+For a new private JSONL replay, review each negative against the pinned corpus.
+The strict mode requires at least one negative control. Mark every confirmed
+negative with both `"expected": null` and `"confirmed_negative": true`. Omit
+`expected` for unjudged searches, including queries that returned no hits.
 
-    python -B scripts/evaluation/c4_concurrency.py --binary target/release/docdexd.exe --repo . --queries negatives.jsonl --out target/c4/strict.json --require-confirmed-negatives
+    python -B scripts/evaluation/c4_concurrency.py --binary target/release/docdexd.exe --repo "$CORPUS" --queries "$PRIVATE_JSONL" --out target/c4/strict.json --require-confirmed-negatives
 
-Every expected-null row must then include confirmed_negative: true. Query text
-and paths remain local to the input and are omitted from generated reports.
+The report records `require_confirmed_negatives: true`. Check the counts in
+`modes.focused.history.quality.absent` and compare the new and cleared false
+positives with the baseline. The report omits private queries and target paths.

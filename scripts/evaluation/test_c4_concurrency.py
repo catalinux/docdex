@@ -105,11 +105,6 @@ class ConcurrentSearchTests(unittest.TestCase):
     def test_confirmed_negative_opt_in_preserves_historical_shape_and_is_strict(self):
         samples = load_requests(['{"query":"missing endpoint","expected":null}'])
         self.assertEqual(samples, [dict(query="missing endpoint", expected=None, kind="absent")])
-        samples = load_requests([
-            '{"query":"missing endpoint","expected":null}',
-            '{"query":"not a control","expected":null,"confirmed_negative":true}',
-            '{"query":"lookup","expected":"api.rs"}',
-        ])
         for line in (
                 '{"query":"u","confirmed_negative":true}',
                 '{"query":"p","expected":"x.rs","confirmed_negative":true}',
@@ -117,13 +112,20 @@ class ConcurrentSearchTests(unittest.TestCase):
         ):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 load_requests([line])
-        with self.assertRaisesRegex(ValueError, "confirmed_negative=true"):
-            load_requests(['{"query":"missing endpoint","expected":null}'],
-                          require_confirmed_negatives=True)
+        for marker in ({}, {"confirmed_negative": False}, {"confirmed_negative": 1}):
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "confirmed_negative=true"):
+                load_requests(['{"query":"confirmed","expected":null,"confirmed_negative":true}',
+                               json.dumps({"query": "missing endpoint", "expected": None, **marker})],
+                              require_confirmed_negatives=True)
         strict = load_requests([
             '{"query":"missing endpoint","expected":null,"confirmed_negative":true}',
         ], require_confirmed_negatives=True)
-        self.assertEqual(strict, [dict(query="missing endpoint", expected=None, kind="absent")])
+        self.assertEqual(strict, samples)
+
+    def test_strict_history_needs_a_negative_even_when_other_queries_are_present(self):
+        with self.assertRaisesRegex(ValueError, "at least one confirmed negative"):
+            load_requests(['{"query":"unjudged"}', '{"query":"lookup","expected":"api.rs"}'],
+                          require_confirmed_negatives=True)
 
     def test_cli_opt_in_passes_strict_history_without_changing_digest_shape(self):
         with tempfile.TemporaryDirectory() as root:
@@ -141,7 +143,8 @@ class ConcurrentSearchTests(unittest.TestCase):
                 main()
             history = run.call_args.args[2]
             self.assertEqual(history, [dict(query="missing endpoint", expected=None, kind="absent")])
-            self.assertEqual(json.loads(out.read_text(encoding="utf8")), {"ok": True})
+            self.assertEqual(json.loads(out.read_text(encoding="utf8")),
+                             {"ok": True, "require_confirmed_negatives": True})
 
     def test_same_rank_with_a_different_excerpt_is_unstable(self):
         sample = dict(query="private query", expected="job.rs")

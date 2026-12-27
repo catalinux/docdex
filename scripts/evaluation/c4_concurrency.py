@@ -52,6 +52,8 @@ def load_requests(lines, *, require_confirmed_negatives=False):
         samples.append(dict(query=query, expected=row.get("expected"), kind=kind))
     if not samples:
         raise ValueError("empty replay")
+    if require_confirmed_negatives and not any(s["kind"] == "absent" for s in samples):
+        raise ValueError("strict replay requires at least one confirmed negative control")
     return samples
 
 
@@ -258,7 +260,7 @@ def main():
     parser.add_argument("--diagnose-misses", action="store_true",
                         help="Probe focused history misses after timing, with direct and batch limits 10/40")
     parser.add_argument("--require-confirmed-negatives", action="store_true",
-                        help="Require every expected-null history row to set confirmed_negative=true")
+                        help="Require at least one negative and explicit confirmation of every expected-null history row")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("use a new report path")
@@ -266,6 +268,8 @@ def main():
         history = load_requests(lines, require_confirmed_negatives=args.require_confirmed_negatives)
     report = evaluate(args.binary.resolve(strict=True), args.repo.resolve(strict=True), history, args.repeats,
                       diagnose=args.diagnose_misses)
+    if args.require_confirmed_negatives:
+        report["require_confirmed_negatives"] = True
     with args.out.open("x", encoding="utf8") as file:
         json.dump(report, file, indent=2)
         file.write("\n")
