@@ -1533,141 +1533,53 @@ async fn filter_local_content(
             }
         }
     }
-    let Some(client) = client else {
-        let mut filtered = Vec::new();
-        for hit in hits {
-            let Some((matched, ratio)) = hit_match_stats(&query_tokens, query_len, &hit) else {
-                continue;
-            };
-            let overlap_ok = matched >= min_required && min_ratio.map_or(true, |min| ratio >= min);
-            let has_code = hit_has_code_markers(&hit);
-            let specific_match = hit_matches_specific_token(&query_tokens, &hit);
-            if code_intent {
-                if !overlap_ok || !has_code || !specific_match {
-                    continue;
-                }
-            } else if !overlap_ok {
-                continue;
-            }
-            let mut adjusted = hit;
-            if code_intent {
-                apply_code_intent_penalty(&mut adjusted, has_code);
-            }
-            filtered.push(adjusted);
-        }
-        filtered.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        return filtered;
+    // The overlap threshold already requires a specific term. Compute it
+    // once per hit and use the same test on every fallback path.
+    let keep = |hit: &Hit| {
+        hit_match_stats(query, &query_tokens, hit).is_some_and(|(matched, ratio)| {
+            matched >= min_required
+                && min_ratio.is_none_or(|min| ratio >= min)
+                && (!code_intent || hit_has_code_markers(hit))
+        })
     };
-    let all_hits = hits;
-    let mut filtered = Vec::new();
-    let mut llm_responses = 0usize;
-    let mut llm_failures = 0usize;
-    for hit in &all_hits {
-        match client.evaluate(query, hit).await {
-            Some(response) => {
-                llm_responses += 1;
-                if !response.relevant {
-                    continue;
+    let rank = |mut selected: Vec<Hit>| {
+        if code_intent {
+            for hit in &mut selected {
+                if is_markdown_path(&hit.rel_path) {
+                    hit.score *= 0.85;
                 }
-                let Some((matched, ratio)) = hit_match_stats(&query_tokens, query_len, hit) else {
-                    continue;
-                };
-                let overlap_ok =
-                    matched >= min_required && min_ratio.map_or(true, |min| ratio >= min);
-                let has_code = hit_has_code_markers(hit);
-                let specific_match = hit_matches_specific_token(&query_tokens, hit);
-                if code_intent {
-                    if !overlap_ok || !has_code || !specific_match {
-                        continue;
-                    }
-                } else if !overlap_ok {
-                    continue;
-                }
-                let mut adjusted = hit.clone();
-                if code_intent {
-                    apply_code_intent_penalty(&mut adjusted, has_code);
-                }
-                filtered.push(adjusted);
-            }
-            None => {
-                llm_failures += 1;
             }
         }
-    }
-    if llm_responses == 0 && llm_failures > 0 {
-        let mut fallback = Vec::new();
-        for hit in all_hits {
-            let Some((matched, ratio)) = hit_match_stats(&query_tokens, query_len, &hit) else {
-                continue;
-            };
-            let overlap_ok = matched >= min_required && min_ratio.map_or(true, |min| ratio >= min);
-            let has_code = hit_has_code_markers(&hit);
-            let specific_match = hit_matches_specific_token(&query_tokens, &hit);
-            if code_intent {
-                if !overlap_ok || !has_code || !specific_match {
-                    continue;
-                }
-            } else if !overlap_ok {
-                continue;
-            }
-            let mut adjusted = hit;
-            if code_intent {
-                apply_code_intent_penalty(&mut adjusted, has_code);
-            }
-            fallback.push(adjusted);
-        }
-        fallback.sort_by(|a, b| {
+        selected.sort_by(|a, b| {
             b.score
                 .partial_cmp(&a.score)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        return fallback;
-    }
-    filtered.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    if !filtered.is_empty() {
-        return filtered;
-    }
-    let mut fallback = Vec::new();
-    for hit in &all_hits {
-        let Some((matched, ratio)) = hit_match_stats(&query_tokens, query_len, hit) else {
-            continue;
-        };
-        let overlap_ok = matched >= min_required && min_ratio.map_or(true, |min| ratio >= min);
-        let has_code = hit_has_code_markers(hit);
-        let specific_match = hit_matches_specific_token(&query_tokens, hit);
-        if code_intent {
-            if !overlap_ok || !has_code || !specific_match {
-                continue;
+        selected
+    };
+    let Some(client) = client else {
+        return rank(hits.into_iter().filter(keep).collect());
+    };
+    let mut filtered = Vec::new();
+    let mut received_response = false;
+    for hit in &hits {
+        if let Some(response) = client.evaluate(query, hit).await {
+            received_response = true;
+            if response.relevant && keep(hit) {
+                filtered.push(hit.clone());
             }
-        } else if !overlap_ok {
-            continue;
         }
-        let mut adjusted = hit.clone();
-        if code_intent {
-            apply_code_intent_penalty(&mut adjusted, has_code);
-        }
-        fallback.push(adjusted);
     }
-    fallback.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    if !fallback.is_empty() {
-        return fallback;
+    if !filtered.is_empty() {
+        return rank(filtered);
     }
-    if code_intent {
-        return Vec::new();
+    // Preserve the existing fail-open behavior for non-code queries only
+    // when the evaluator responded and no lexical fallback remains.
+    let fallback: Vec<_> = hits.iter().filter(|hit| keep(hit)).cloned().collect();
+    if received_response && !code_intent && fallback.is_empty() {
+        return hits;
     }
-    all_hits
+    rank(fallback)
 }
 
 pub(crate) fn evaluate_gate_status(
@@ -4358,7 +4270,7 @@ pub(crate) fn local_match_ratio(query: &str, hits: &[Hit]) -> Option<f32> {
     let mut best_ratio = 0.0f32;
     let mut best_matches = 0usize;
     for hit in hits.iter().take(MAX_MATCH_HITS) {
-        if let Some((matched, ratio)) = hit_match_stats(&query_tokens, query_len, hit) {
+        if let Some((matched, ratio)) = hit_match_stats(query, &query_tokens, hit) {
             if ratio > best_ratio {
                 best_ratio = ratio;
                 best_matches = matched;
@@ -4372,7 +4284,8 @@ pub(crate) fn local_match_ratio(query: &str, hits: &[Hit]) -> Option<f32> {
     Some(best_ratio)
 }
 
-fn hit_match_stats(query_tokens: &[String], query_len: usize, hit: &Hit) -> Option<(usize, f32)> {
+fn hit_match_stats(query: &str, query_tokens: &[String], hit: &Hit) -> Option<(usize, f32)> {
+    let query_len = query_tokens.len();
     if query_tokens.is_empty() {
         return None;
     }
@@ -4389,8 +4302,46 @@ fn hit_match_stats(query_tokens: &[String], query_len: usize, hit: &Hit) -> Opti
         .iter()
         .filter(|token| hit_tokens.contains(*token))
         .count();
+    // Generic request words usually describe the desired output. In verified
+    // source they can also name part of a compound identifier. Count one
+    // such word only alongside a specific term in the same query excerpt.
+    if matched == 1 && query_len >= 3 && compound_query_evidence(query, query_tokens, hit) {
+        return Some((2, 2.0 / (query_len + 1) as f32));
+    }
     let ratio = matched as f32 / query_len as f32;
     Some((matched, ratio))
+}
+
+fn compound_query_evidence(query: &str, tokens: &[String], hit: &Hit) -> bool {
+    use crate::index::{ContentVerification, DocumentKind, SearchSnippetOrigin};
+    if hit.kind != DocumentKind::Code
+        || hit.content_verification != ContentVerification::Verified
+        || !matches!(hit.snippet_origin, Some(SearchSnippetOrigin::Query))
+        || !hit
+            .retrieval_explanation
+            .as_ref()
+            .is_some_and(|e| e.signals.iter().any(|s| s == "focused_query_match"))
+    {
+        return false;
+    }
+    let has_component = query.split_ascii_whitespace().any(|word| {
+        MATCH_STOPWORDS_GENERIC
+            .iter()
+            .any(|term| word.eq_ignore_ascii_case(term))
+            && hit
+                .snippet
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|name| {
+                    name.contains('_')
+                        && name.split('_').all(|part| !part.is_empty())
+                        && name.split('_').any(|part| part.eq_ignore_ascii_case(word))
+                })
+    });
+    has_component
+        && hit
+            .snippet
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|part| tokens.iter().any(|term| part.eq_ignore_ascii_case(term)))
 }
 
 fn min_required_matches(query_len: usize) -> usize {
@@ -5552,16 +5503,6 @@ fn min_overlap_ratio_for_intent(intent: QueryIntent, query_len: usize) -> Option
     None
 }
 
-fn apply_code_intent_penalty(hit: &mut Hit, has_code: bool) {
-    if !has_code {
-        hit.score *= 0.6;
-        return;
-    }
-    if is_markdown_path(&hit.rel_path) {
-        hit.score *= 0.85;
-    }
-}
-
 fn hit_has_code_markers(hit: &Hit) -> bool {
     if is_code_path(&hit.rel_path) {
         return true;
@@ -5575,15 +5516,6 @@ fn hit_has_code_markers(hit: &Hit) -> bool {
         }
     }
     false
-}
-
-fn hit_matches_specific_token(query_tokens: &[String], hit: &Hit) -> bool {
-    if query_tokens.is_empty() {
-        return false;
-    }
-    hit_match_stats(query_tokens, query_tokens.len(), hit)
-        .map(|(matched, _)| matched > 0)
-        .unwrap_or(false)
 }
 
 fn is_markdown_path(path: &str) -> bool {

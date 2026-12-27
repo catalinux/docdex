@@ -95,7 +95,7 @@ pub(super) fn compact_term(raw: &str) -> Option<String> {
     Some(words.collect::<String>().to_ascii_lowercase())
 }
 
-pub(super) fn declaration_words(line: &str) -> Option<String> {
+fn declared_name(line: &str) -> Option<&str> {
     let (keyword, name) = declaration(line)?;
     if !matches!(
         keyword,
@@ -116,6 +116,50 @@ pub(super) fn declaration_words(line: &str) -> Option<String> {
     {
         return None;
     }
+    Some(name)
+}
+
+// Keep the spelling of an explicit identifier, including in a partial
+// diagnostic. Never interpret a path, an expression or prose as a name.
+pub(super) fn identifier_hint<'a>(intent: &str, raw: &'a str) -> Option<&'a str> {
+    let name = match intent {
+        "symbol" => raw,
+        "error" => {
+            let (label, name) = raw.split_once(" in ")?;
+            if !matches!(label, "panic" | "error" | "exception") {
+                return None;
+            }
+            name
+        }
+        _ => return None,
+    };
+    (name.len() <= 160
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && (name.contains('_')
+            || name
+                .as_bytes()
+                .windows(2)
+                .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())))
+    .then_some(name)
+}
+
+pub(super) fn identifier_line<'a>(body: &'a str, name: &str) -> Option<(usize, &'a str)> {
+    // Locate the exact spelling before parsing any lines. A popular query
+    // term can otherwise force a full declaration scan for every hit.
+    let offset = body.find(name)?;
+    let start = body[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let (index, line) = body[start..].lines().enumerate().find(|(_, line)| {
+        line.len() <= super::MAX_SNIPPET_CHARS * 4
+            && line.contains(name)
+            && declared_name(line) == Some(name)
+            && line.chars().count() <= super::MAX_SNIPPET_CHARS
+    })?;
+    Some((body[..start].lines().count() + index, line))
+}
+
+pub(super) fn declaration_words(line: &str) -> Option<String> {
+    let name = declared_name(line)?;
     let mut result = String::new();
     let mut boundary = false;
     for b in name.bytes() {
@@ -581,6 +625,119 @@ mod tests {
             score("pub struct Latch;\npub fn latch() {}"),
             score("pub fn latch() {}\npub struct Latch;")
         );
+    }
+
+    #[test]
+    fn identifier_anchors_require_a_complete_declaration() {
+        assert_eq!(identifier_hint("symbol", "readBatch"), Some("readBatch"));
+        assert_eq!(
+            identifier_hint("error", "panic in send_job"),
+            Some("send_job")
+        );
+        for (intent, raw) in [
+            ("symbol", "readBatch()"),
+            ("symbol", "worker.rs"),
+            ("description", "read batch"),
+            ("error", "panic in send_job at main.rs:1"),
+        ] {
+            assert_eq!(identifier_hint(intent, raw), None);
+        }
+        let body = "// fn send_job()\r\nsend_job();\r\nfn send_job_more() {}\r\n  fn send_job() {}";
+        assert_eq!(
+            identifier_line(body, "send_job"),
+            Some((3, "  fn send_job() {}"))
+        );
+        assert_eq!(identifier_line(body, "SEND_JOB"), None);
+        assert_eq!(
+            identifier_line(&format!("fn send_job() {}", "x".repeat(500)), "send_job"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn verified_excerpts_survive_local_relevance_checks() -> anyhow::Result<()> {
+        use crate::index::{ContentVerification, Hit, SearchSnippetOrigin};
+        use crate::orchestrator::web::{
+            filter_local_hits_with_llm, local_match_ratio, QueryIntent,
+        };
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let path = repo.path().join("worker.rs");
+        std::fs::write(&path, "fn send_job() {}\r\nfn readBatch() {}\r\n")?;
+        std::fs::write(
+            repo.path().join("network.rs"),
+            "cache.store(saved_examples);",
+        )?;
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_owned()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(repo.path().to_owned(), config)?;
+        index.reindex_all_blocking()?;
+        for (query, expected, line) in [
+            ("send_job", "fn send_job() {}", 1),
+            ("panic in send_job", "fn send_job() {}", 1),
+            ("readBatch", "fn readBatch() {}", 2),
+        ] {
+            let (hits, _) = index.search_with_mode(query, 10, Mode::Focused)?;
+            let kept = filter_local_hits_with_llm(
+                query,
+                QueryIntent::General,
+                hits,
+                None,
+                false,
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(kept.len(), 1, "{query}");
+            assert_eq!(kept[0].snippet, expected);
+            assert_eq!(
+                (kept[0].line_start, kept[0].line_end),
+                (Some(line), Some(line))
+            );
+        }
+        let query = "cache examples for network requests";
+        let ratio = |hit: &Hit| local_match_ratio(query, std::slice::from_ref(hit));
+        let baseline = index.search_with_mode(query, 10, Mode::On)?.0;
+        assert_eq!(ratio(&baseline[0]), Some(0.0));
+        let hit = index
+            .search_with_mode(query, 10, Mode::Focused)?
+            .0
+            .remove(0);
+        assert_eq!(ratio(&hit), Some(0.5));
+        let mut controls = Vec::new();
+        for text in [
+            "cache.store(examples);",
+            "cache.store(saved_examples_);",
+            "cache.store(saved_examples2);",
+            "store(saved_examples);",
+        ] {
+            let mut other = hit.clone();
+            other.snippet = text.into();
+            controls.push(other);
+        }
+        let mut unverified = hit.clone();
+        unverified.content_verification = ContentVerification::default();
+        controls.push(unverified);
+        let mut preview = hit.clone();
+        preview.snippet_origin = Some(SearchSnippetOrigin::Preview);
+        controls.push(preview);
+        controls.push(hit);
+        let kept =
+            filter_local_hits_with_llm(query, QueryIntent::Code, controls, None, false, None, None)
+                .await;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].snippet, "cache.store(saved_examples);");
+        std::fs::remove_file(path)?;
+        assert!(index
+            .search_with_mode("send_job", 10, Mode::Focused)?
+            .0
+            .is_empty());
+        Ok(())
     }
 
     #[test]

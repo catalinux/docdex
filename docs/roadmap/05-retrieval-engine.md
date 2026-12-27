@@ -447,4 +447,30 @@ Pe index necriptat, pentru cel putin 16 candidati, `focused` poate distribui eva
 
 **Decizie.** Valoarea implicita ramane `off`. Inainte de extindere mai trebuie verificate cererile reale si cautarile simultane.
 
+### C4 cautare individuala
+
+[Raport release](evidence/c4-direct.json) · [Referinta](evidence/c4-coverage-p95.json) · [Protocol](../../scripts/evaluation/README.md#release-comparison-on-docdex-and-tokio)
+
+**Rezultat.** Pe aceleasi 194 de cereri Docdex, `docdex_search` in modul `focused` ajunge la 186 din 186 in Top 10 si 178 pe primul loc. Doar cele patru liste de rezultate de mai jos isi schimba componenta. Nicio tinta nu pierde pozitii. Pe Tokio raman 36 din 36 in Top 10, dintre care 29 pe primul loc. Toate cele 16 controale negative raman goale. Cele 30 de descrieri suplimentare Docdex isi pastreaza primul loc in trei repetari.
+
+| Cerere recuperata | Pozitie | Ce vede acum filtrul |
+|---|---:|---|
+| `reuse snippets from the search index` | 1 | Termenul `reuse` si componenta `snippets` din `query_snippets` in acelasi fragment de cod |
+| `panic in prune_stale_artifacts` | 2 | Declaratia functiei din `src/mswarm_telemetry.rs` |
+| `withRepoGate` | 1 | Declaratia exportata din `src/mcp/tools/handler.ts` |
+| `simple_thread_preserves_all_source_records` | 1 | Declaratia testului din `src/conversations/session/tests.rs` |
+
+**Mecanism.** Toate cele patru fisiere erau deja in primele doua rezultate inainte de filtrarea relevantei. Pentru identificatori expliciti si diagnostice scurte, [indexul](../../src/index/focus.rs) poate selecta linia declaratiei complete din codul verificat. [Filtrul local](../../src/orchestrator/web.rs) poate lua in calcul un singur termen generic dintr-un identificator compus cu underscore daca fragmentul de cod verificat contine si un termen specific. Pragurile raman aceleasi. Filtrul refoloseste calculul suprapunerii pentru decizia de relevanta.
+
+**Verificare.** Optiunea `--check-followup` verifica acum si apelurile individuale Docdex cu limita 10 si `repo_only=true`. La comparatia batch cu `a46b4bf`, toate cele 1.428 de pagini au aceleasi documente, ordine si scoruri in modurile `on` si `focused`. Fragmentele se pot schimba chiar daca ordinea ramane identica.
+
+| Proiect si apel | Apeluri pe versiune | p50 anterior / nou (ms) | p95 anterior / nou (ms) |
+|---|---:|---:|---:|
+| Docdex individual | 7.760 | 23,008 / 22,981 | 42,685 / 41,629 |
+| Docdex batch | 7.760 | 18,233 / 18,154 | 34,877 / 35,161 |
+| Tokio individual | 3.520 | 24,761 / 24,920 | 36,418 / 36,427 |
+| Tokio batch | 3.520 | 20,578 / 20,403 | 34,097 / 34,482 |
+
+Am alternat executabilele release Windows dupa incalzire, cu aceleasi cereri in ordine amestecata, cate o cerere pe apel. Am rulat 40 de runde pe fiecare proiect. Pe Tokio am repetat inca 40 cu ordinea pornirii proceselor inversata si am inclus ambele serii. Intervalele de 95% pentru diferenta p95, estimate prin 2.000 de reesantionari ale rundelor pereche, includ zero pentru toate cele patru comparatii. Masuratorile nu stabilesc o schimbare sistematica a latentei. Ramane de verificat comportamentul sub sarcina concurenta si pe trafic real.
+
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)

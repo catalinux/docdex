@@ -4,7 +4,7 @@
 
 ## Ce avem si ce urmeaza
 
-**Acum lucram la [C4 · calitatea cautarii](05-retrieval-engine.md#c4).** [Modul `focused`](05-retrieval-engine.md#c4-acoperire-si-p95) gaseste in Top 10 toate cele 186 de tinte Docdex si 36 de tinte Tokio. Urmeaza verificarea pe cereri reale si masurarea p95 la cautari simultane. T17 poate incepe in paralel cu o proba de restaurare. T11 ramane deschis pe WSL si Linux. Dupa T11 si reverificarea T15, T16 decide daca extindem contextul automat. [Ordinea investitiilor](16-consolidation-plan.md#prioritati) pastreaza dependintele tehnice.
+**Acum lucram la [C4 · calitatea cautarii](05-retrieval-engine.md#c4).** [Modul `focused`](05-retrieval-engine.md#c4-cautare-individuala) gaseste in Top 10 toate cele 186 de tinte Docdex si 36 de tinte Tokio, atat prin `docdex_search` cat si prin `docdex_batch_search`. Urmeaza verificarea pe cereri reale si masurarea p95 la cautari simultane. T17 poate incepe in paralel cu o proba de restaurare. T11 ramane deschis pe WSL si Linux. Dupa T11 si reverificarea T15, T16 decide daca extindem contextul automat. [Ordinea investitiilor](16-consolidation-plan.md#prioritati) pastreaza dependintele tehnice.
 
 **15 taskuri finalizate, 15 partiale, 12 neincepute si 10 propuse pentru amanare.** Din cele 42 de baza raman 27 deschise. Propunerea de amanare acopera cinci extensii conditionale si cinci experimente. Aceste numere descriu livrabile cu dimensiuni diferite.
 

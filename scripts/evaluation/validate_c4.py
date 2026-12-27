@@ -9,7 +9,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from checkout import binary_digest, cases, digest, indexed_paths, result_limit
+from checkout import binary_digest, cases, digest, indexed_paths, rank, result_limit
 from compare_identifiers import EVIDENCE, REVISION, compare, load_samples, summary
 from daemon import serve
 
@@ -134,6 +134,23 @@ def check_coverage(samples, rows):
             raise ValueError(f'target rank regressed for {sample["id"]}')
 
 
+def check_direct(client, samples):
+    """Replay the individual MCP route, which also filters excerpts for relevance."""
+    rows = {}
+    for sample in samples:
+        response = client.tool("docdex_search", dict(query=sample["query"], limit=10, repo_only=True), 120)
+        hits = response["hits"]
+        if len(hits) > 10:
+            raise ValueError("unexpected direct page size")
+        rows[sample["id"]] = dict(rank=rank([h["path"] for h in hits], sample["expected"]),
+                                  hits=len(hits),
+                                  page_digest=digest([(h["doc_id"], h["path"], h["score"]) for h in hits]))
+    check_coverage(samples, rows)
+    return dict(top1=sum(row["rank"] == 1 for row in rows.values()),
+                top10=sum(bool(row["rank"]) for row in rows.values()),
+                absent=sum(s["kind"] == "absent" for s in samples), pages=digest(rows))
+
+
 def evaluate(binary, repo, corpus, out, repeats, *, check_followup=False):
     rows = []
     extra_rows = []
@@ -162,6 +179,8 @@ def evaluate(binary, repo, corpus, out, repeats, *, check_followup=False):
                     extra = (docdex_followup(repo, indexed, samples) if corpus == REVISION
                              else tokio_samples(indexed, followup=True))
                     extra_rows.extend(compare(client, extra, repeats, native_ranking=mode))
+                    if corpus == REVISION and mode == "focused":
+                        direct = check_direct(client, samples + extra)
         if binary_digest(binary) != binary_hash:
             raise ValueError("binary changed during evaluation")
         pages[mode] = digest(sorted((r["id"], r["run"], r["page_digest"]) for r in run))
@@ -180,6 +199,7 @@ def evaluate(binary, repo, corpus, out, repeats, *, check_followup=False):
         with (out / filename).open("x", encoding="utf8") as file:
             json.dump(extra_rows, file)
         if is_docdex:
+            result["focused_direct"] = direct
             result["focused_csv_rank"] = check_csv(samples, focused)
             check_descriptions(samples, focused)
             check_coverage(extra, focused)

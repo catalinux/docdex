@@ -2374,6 +2374,11 @@ impl Indexer {
         query_meta.omit("stale_content", count - results.len());
         drop(verification);
         let _snippets = crate::search::timing::phase("snippets");
+        let identifier = if focused && matches!(query_meta.rewrite, QueryRewrite::None) {
+            focus::identifier_hint(kind, raw)
+        } else {
+            None
+        };
         let mut table_headers = HashMap::new();
         let mut document_lookup = if results.is_empty() {
             None
@@ -2408,11 +2413,22 @@ impl Indexer {
                 continue;
             }
             let summary = &hit.summary;
+            // A dense cluster of common words can push the actual declaration
+            // out of a bounded snippet. Anchor only verified code on this reader.
+            let declaration = declaration_line
+                .and_then(|line| body_text.lines().nth(line).map(|text| (line, text)))
+                .or_else(|| {
+                    let name = identifier?;
+                    if hit.kind != DocumentKind::Code
+                        || hit.content_verification != ContentVerification::Verified
+                    {
+                        return None;
+                    }
+                    focus::identifier_line(&body_text, name)
+                });
             let (snippet, snippet_origin, snippet_truncated, line_start, line_end) =
-                if let Some(line) = declaration_line {
-                    body_text.lines().nth(line).map(|text| {
-                        (text.to_owned(), SearchSnippetOrigin::Query, false, Some(line + 1), Some(line + 1))
-                    })
+                if let Some((line, text)) = declaration {
+                    Some((text.to_owned(), SearchSnippetOrigin::Query, false, Some(line + 1), Some(line + 1)))
                 } else if encrypted {
                     line_safe_snippet_for_query(&body_text, raw, MAX_SNIPPET_CHARS).map(
                         |(text, snippet_truncated, start_line, end_line)| {

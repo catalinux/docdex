@@ -261,3 +261,5 @@ The check requires the following results in `focused` mode.
 - All 16 negative controls across both projects must return zero hits.
 
 The runner writes individual extra rows to `docdex-followup.json` for Docdex and `followup.json` for Tokio. In `c4-release.json`, each project has separate `followup` metrics. Docdex reports `focused_csv_rank` and Tokio reports `focused_host_rank`, `focused_join_error_rank` and `focused_tcp_listener_rank`.
+
+With `--check-followup` the runner also replays all 194 Docdex cases once through `docdex_search` in focused mode after the timed batch requests. This route applies an additional relevance check to the excerpts. Every one of the 186 targets must survive in the first ten hits and all eight negative controls must stay empty. The `focused_direct` field records the counts and a digest of ranked pages. These calls use `repo_only=true` and are excluded from batch latency statistics.

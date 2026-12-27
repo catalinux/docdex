@@ -10,11 +10,27 @@ from checkout import (KINDS, batch_hits, cases, digest, identifier_trial, measur
                       study_identifiers, summarize, validate_pairs, words)
 from compare_identifiers import EVIDENCE, REVISION, VARIANTS, check_pages, compare, load_samples, retrieve, summary
 from daemon import build_info, serve
-from validate_c4 import (check_coverage, check_csv, check_descriptions, check_tokio, docdex_followup,
+from validate_c4 import (check_coverage, check_csv, check_descriptions, check_direct, check_tokio, docdex_followup,
                          paired, tokio_samples)
 
 
 class CheckoutTests(unittest.TestCase):
+    def test_direct_coverage_uses_individual_repo_search_and_checks_negatives(self):
+        samples = [dict(id="a", query="runJob", expected="job.ts", kind="symbol"),
+                   dict(id="b", query="not present", expected=None, kind="absent")]
+        client = Mock()
+        page = dict(hits=[dict(doc_id="job.ts", path="job.ts", score=3)])
+        client.tool.side_effect = [page, dict(hits=[])]
+        result = check_direct(client, samples)
+        self.assertEqual((result["top1"], result["top10"], result["absent"]), (1, 1, 1))
+        client.tool.assert_any_call("docdex_search", dict(query="runJob", limit=10, repo_only=True), 120)
+        client.tool.side_effect = [dict(hits=[]), dict(hits=[])]
+        with self.assertRaisesRegex(ValueError, "rank regressed for a"):
+            check_direct(client, samples)
+        client.tool.side_effect = [page, page]
+        with self.assertRaisesRegex(ValueError, "unexpected hits for b"):
+            check_direct(client, samples)
+
     def test_coverage_requires_each_target_and_empty_negative_controls(self):
         samples = [dict(id=i, kind=kind) for i, kind in enumerate(
             ("description", "phrase", "natural", "absent"))]
