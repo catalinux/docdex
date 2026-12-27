@@ -948,6 +948,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/memory/store", post(memory_store_handler))
         .route("/v1/memory/recall", post(memory_recall_handler))
+        .route("/v1/memory/temporal", post(memory_temporal_handler))
         .route("/v1/memory/delete", post(memory_delete_handler))
         .route(
             "/v1/memory/repo/recall",
@@ -1215,6 +1216,31 @@ pub(crate) struct MemoryRecallRequest {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct MemoryTemporalRequest {
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    relation: Option<String>,
+    valid_at_ms: Option<i64>,
+    known_at_ms: Option<i64>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    repo_id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct MemoryTemporalResponse {
+    valid_at_ms: i64,
+    known_at_ms: i64,
+    limit: usize,
+    memory_available: bool,
+    knowledge_available: bool,
+    memories: Vec<crate::memory::TemporalMemory>,
+    facts: Vec<crate::knowledge::KnowledgeFactRecord>,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct MemoryDeleteRequest {
     #[serde(default, alias = "memory_id")]
     id: Option<String>,
@@ -1254,6 +1280,13 @@ pub(crate) async fn memory_store_handler(
         Ok(repo) => repo,
         Err(err) => return repo_error_response(err),
     };
+    if repo.memory.is_none() {
+        return json_error(
+            StatusCode::CONFLICT,
+            ERR_MEMORY_DISABLED,
+            "memory is disabled; start the daemon with --enable-memory=true",
+        );
+    }
     let Some(memory) = repo.memory.clone() else {
         return json_error(
             StatusCode::CONFLICT,
@@ -1490,6 +1523,103 @@ pub(crate) async fn memory_recall_handler(
                 "memory recall failed",
             )
         }
+    }
+}
+
+/// Return repo-memory and knowledge facts that were valid at one time and
+/// known by another time. This endpoint intentionally bypasses embeddings so
+/// callers can inspect temporal state deterministically.
+pub(crate) async fn memory_temporal_handler(
+    State(state): State<AppState>,
+    axum::extract::Extension(request_id): axum::extract::Extension<RequestId>,
+    headers: HeaderMap,
+    Query(repo_id): Query<RepoIdQuery>,
+    Json(req): Json<MemoryTemporalRequest>,
+) -> impl IntoResponse {
+    let repo = match resolve_repo_context(
+        &state,
+        &headers,
+        repo_id.repo_id.as_deref(),
+        req.repo_id.as_deref(),
+        false,
+    ) {
+        Ok(repo) => repo,
+        Err(err) => return repo_error_response(err),
+    };
+    if repo.memory.is_none() {
+        return json_error(
+            StatusCode::CONFLICT,
+            ERR_MEMORY_DISABLED,
+            "memory is disabled; start the daemon with --enable-memory=true",
+        );
+    }
+    let Some(valid_at_ms) = req.valid_at_ms else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            ERR_INVALID_ARGUMENT,
+            "valid_at_ms is required",
+        );
+    };
+    let Some(known_at_ms) = req.known_at_ms else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            ERR_INVALID_ARGUMENT,
+            "known_at_ms is required",
+        );
+    };
+    let limit = req.limit.unwrap_or(50).clamp(1, 200);
+    let query = req.query.map(|value| value.trim().to_owned());
+    if query.as_deref().is_some_and(str::is_empty) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            ERR_INVALID_ARGUMENT,
+            "query must not be empty when supplied",
+        );
+    }
+    let memory = repo.memory.map(|value| value.store);
+    let memory_available = memory.is_some();
+    let knowledge = repo.conversations.map(|value| value.knowledge);
+    let knowledge_available = knowledge.is_some();
+    let relation = req.relation.map(|value| value.trim().to_owned());
+    let result = tokio::task::spawn_blocking(move || {
+        let memories = memory
+            .map(|store| store.memories_at(valid_at_ms, known_at_ms, limit))
+            .transpose()?
+            .unwrap_or_default();
+        let facts = match (knowledge, query.as_deref()) {
+            (Some(store), Some(query)) => {
+                store.query_facts_at(query, relation.as_deref(), valid_at_ms, known_at_ms, limit)?
+            }
+            _ => Vec::new(),
+        };
+        anyhow::Result::<MemoryTemporalResponse>::Ok(MemoryTemporalResponse {
+            valid_at_ms,
+            known_at_ms,
+            limit,
+            memory_available,
+            knowledge_available,
+            memories,
+            facts,
+        })
+    })
+    .await;
+    match result {
+        Ok(Ok(response)) => {
+            tracing::debug!(request_id = %request_id.0, valid_at_ms, known_at_ms,
+                memories = response.memories.len(), facts = response.facts.len(),
+                "temporal memory query succeeded");
+            Json(response).into_response()
+        }
+        Ok(Err(err)) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ERR_INTERNAL_ERROR,
+            format!("temporal memory query failed: {err}"),
+        ),
+        Err(err) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ERR_INTERNAL_ERROR,
+            format!("temporal memory query task failed: {err}"),
+        ),
     }
 }
 
