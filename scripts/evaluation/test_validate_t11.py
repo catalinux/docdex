@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from validate_t11 import main, validate
+from validate_t11 import main, validate, validate_revision_manifest
 
 
 def fixture(platform):
@@ -94,6 +94,70 @@ class ReconciliationReportTests(unittest.TestCase):
                         contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
                     main()
                 self.assertEqual(error.exception.code, 2)
+
+    def test_revision_manifest_binds_reports_to_one_git_revision(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            reports = {}
+            digests = {}
+            original_bytes = {}
+            for platform in ("wsl", "linux", "windows"):
+                path = root / f"{platform}.json"
+                path.write_text(json.dumps(fixture(platform)), encoding="utf8")
+                reports[platform] = path
+                original_bytes[platform] = path.read_bytes()
+                digests[platform] = sha256(original_bytes[platform]).hexdigest()
+            revision = "a" * 40
+            manifest = root / "revisions.json"
+            manifest.write_text(json.dumps({
+                "reports": {
+                    platform: {"path": path.name, "revision": revision, "sha256": digests[platform]}
+                    for platform, path in reports.items()
+                }
+            }), encoding="utf8")
+            self.assertEqual(validate_revision_manifest(manifest, reports), revision)
+            args = ["validate_t11.py", "--revision-manifest", str(manifest)]
+            for platform, flag in (("wsl", "--wsl"), ("linux", "--linux"),
+                                   ("windows", "--windows")):
+                args += [flag, str(reports[platform])]
+            with patch("sys.argv", args), contextlib.redirect_stdout(io.StringIO()) as out:
+                main()
+                self.assertIn("revision " + revision, out.getvalue())
+            manifest_data = json.loads(manifest.read_text(encoding="utf8"))
+            for entry in manifest_data["reports"].values():
+                entry["revision"] = "b" * 64
+            manifest.write_text(json.dumps(manifest_data), encoding="utf8")
+            self.assertEqual(validate_revision_manifest(manifest, reports), "b" * 64)
+            manifest.write_text(json.dumps({
+                "reports": {
+                    platform: {"path": path.name, "revision": revision, "sha256": digests[platform]}
+                    for platform, path in reports.items()
+                }
+            }), encoding="utf8")
+            reports["linux"].write_text(json.dumps(fixture("linux")), encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "sha256 mismatch"):
+                validate_revision_manifest(manifest, reports)
+            reports["linux"].write_bytes(original_bytes["linux"])
+            bad = json.loads(manifest.read_text(encoding="utf8"))
+            bad["reports"]["linux"]["revision"] = "b" * 40
+            manifest.write_text(json.dumps(bad), encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "one identical"):
+                validate_revision_manifest(manifest, reports)
+            bad["reports"]["linux"]["revision"] = revision
+            bad["reports"]["linux"]["path"] = "other.json"
+            manifest.write_text(json.dumps(bad), encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "path mismatch"):
+                validate_revision_manifest(manifest, reports)
+            bad["reports"]["linux"]["path"] = reports["linux"].name
+            bad["reports"]["linux"]["sha256"] = "c" * 64
+            manifest.write_text(json.dumps(bad), encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "sha256 mismatch"):
+                validate_revision_manifest(manifest, reports)
+            bad["reports"]["linux"]["sha256"] = digests["linux"]
+            bad["reports"]["linux"]["revision"] = "d" * 42
+            manifest.write_text(json.dumps(bad), encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "invalid linux revision"):
+                validate_revision_manifest(manifest, reports)
 
     def test_cli_requires_independent_wsl_and_linux_reports(self):
         with tempfile.TemporaryDirectory() as root:
