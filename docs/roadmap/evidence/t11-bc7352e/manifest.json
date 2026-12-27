@@ -1,0 +1,14 @@
+{
+  "reports": {
+    "windows": {
+      "path": "windows.json",
+      "revision": "bc7352ec596b6a8cdd2fd4be4cb069739a11260e",
+      "sha256": "8b61083c7951d38b319be3f078f35122ca85217a9f9939282a6fa1ecfd871418"
+    },
+    "linux": {
+      "path": "linux.json",
+      "revision": "bc7352ec596b6a8cdd2fd4be4cb069739a11260e",
+      "sha256": "3e956ba09fa7bebf1ed26bc20a00b3b8e0bafe1ddb83a3fbaffca9ca52723c60"
+    }
+  }
+}

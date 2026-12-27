@@ -30,6 +30,15 @@ def fixture(platform):
 
 
 class ReconciliationReportTests(unittest.TestCase):
+    def test_native_reports_match_run_52134978769_manifest(self):
+        evidence = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence/t11-bc7352e"
+        paths = {os: evidence / f"{os}.json" for os in ("linux", "windows")}
+        revision, raw = validate_revision_manifest(evidence / "manifest.json", paths)
+        self.assertEqual(revision, "bc7352ec596b6a8cdd2fd4be4cb069739a11260e")
+        linux = validate(json.loads(raw["linux"]), "linux")
+        windows = validate(json.loads(raw["windows"]), "windows")
+        self.assertEqual(len(linux | windows), 8)
+
     def test_native_reports_from_the_same_ci_run_are_independent(self):
         evidence = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence/t11-a8abf4c"
         # SHA-256 of each JSON as extracted from run 52129515545. Git may
