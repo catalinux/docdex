@@ -24,7 +24,7 @@ SEED = 42
 PROBE_LIMIT = 40
 
 
-def load_requests(lines):
+def load_requests(lines, *, require_confirmed_negatives=False):
     """Missing expected means unjudged. Explicit null denotes a negative control."""
     samples = []
     seen = set()
@@ -43,6 +43,12 @@ def load_requests(lines):
             if (not isinstance(row["expected"], str) or not row["expected"]
                     or kind not in ("identifier", "terms", "description")):
                 raise ValueError(f"invalid target on line {number}")
+        if require_confirmed_negatives and kind == "absent" and row.get("confirmed_negative") is not True:
+            raise ValueError(f"negative control must set confirmed_negative=true on line {number}")
+        if "confirmed_negative" in row and not isinstance(row["confirmed_negative"], bool):
+            raise ValueError(f"invalid confirmed_negative on line {number}")
+        if "confirmed_negative" in row and row["confirmed_negative"] and kind != "absent":
+            raise ValueError(f"only negative controls can be confirmed on line {number}")
         samples.append(dict(query=query, expected=row.get("expected"), kind=kind))
     if not samples:
         raise ValueError("empty replay")
@@ -251,11 +257,13 @@ def main():
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--diagnose-misses", action="store_true",
                         help="Probe focused history misses after timing, with direct and batch limits 10/40")
+    parser.add_argument("--require-confirmed-negatives", action="store_true",
+                        help="Require every expected-null history row to set confirmed_negative=true")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("use a new report path")
     with (nullcontext(sys.stdin) if args.queries == "-" else open(args.queries, encoding="utf8")) as lines:
-        history = load_requests(lines)
+        history = load_requests(lines, require_confirmed_negatives=args.require_confirmed_negatives)
     report = evaluate(args.binary.resolve(strict=True), args.repo.resolve(strict=True), history, args.repeats,
                       diagnose=args.diagnose_misses)
     with args.out.open("x", encoding="utf8") as file:
