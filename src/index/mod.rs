@@ -595,6 +595,17 @@ pub struct Hit {
 }
 
 impl Hit {
+    // Relevance checks tokenize excerpts again. Only expand the declaration
+    // line selected by the index, and keep the original snippet intact.
+    pub(crate) fn matched_declaration_words(&self) -> Option<String> {
+        let signals = &self.retrieval_explanation.as_ref()?.signals;
+        if signals.iter().any(|s| s == COMPACT_DECLARATION) {
+            focus::declaration_words(&self.snippet)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn is_conjunctive_table_match(&self) -> bool {
         self.retrieval_explanation
             .as_ref()
@@ -618,6 +629,7 @@ impl Hit {
 }
 
 const CONJUNCTIVE_TABLE_MATCH: &str = "table_conjunction_match";
+const COMPACT_DECLARATION: &str = "compact_declaration_match";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -2043,6 +2055,26 @@ impl Indexer {
                 }
             }
         }
+        let compact_start = top_docs.len();
+        let mut compact_docs = std::collections::HashSet::new();
+        if focused
+            && matches!(kind, "description" | "error")
+            && matches!(query_meta.rewrite, QueryRewrite::None)
+            && !is_conjunction
+        {
+            if let Some(name) = focus::compact_term(raw) {
+                let lookup = tantivy::query::TermQuery::new(
+                    Term::from_field_text(self.body_field, &name),
+                    tantivy::schema::IndexRecordOption::Basic,
+                );
+                for (_, addr) in searcher.search(&lookup, &TopDocs::with_limit(16))? {
+                    compact_docs.insert(addr);
+                    if !top_docs.iter().any(|(_, doc)| *doc == addr) {
+                        top_docs.push((0.0, addr));
+                    }
+                }
+            }
+        }
         let alias = if rerank && kind == "path" && self.indexed_stamp(&normalized).is_none() {
             self.local_alias(&normalized)
         } else {
@@ -2111,18 +2143,28 @@ impl Indexer {
             let path = rel_path.clone();
             let kind = self.document_kind_from_doc(&retrieved, &rel_path);
             let mut type_match = false;
+            let mut declaration_line = None;
             if rerank {
                 let body_text = self.document_body_text(&retrieved, &rel_path)?;
                 candidate_bytes = candidate_bytes.saturating_add(body_text.len());
+                if compact_docs.contains(&addr) {
+                    if kind == DocumentKind::Code {
+                        declaration_line = focus::declaration_line(&body_text, raw);
+                    }
+                    if position >= compact_start && declaration_line.is_none() {
+                        continue;
+                    }
+                }
                 if let Some(plan) = &focus {
-                    let Some(weight) = plan.score(&rel_path, &body_text, kind) else {
+                    if let Some(weight) = plan.score(&rel_path, &body_text, kind) {
+                        score = weight * 3.0 + score * 0.1;
+                    } else if declaration_line.is_none() {
                         if let LexicalPass::Initial(rejected) = &mut pass {
                             rejected.insert(addr, body_text.len());
                         }
                         query_meta.omit("insufficient_term_support", 1);
                         continue;
-                    };
-                    score = weight * 3.0 + score * 0.1;
+                    }
                 } else if kind == DocumentKind::Code
                     && type_hint
                         .as_deref()
@@ -2132,6 +2174,10 @@ impl Indexer {
                     // scale, retaining lexical order among definitions.
                     score += top_score;
                     type_match = true;
+                }
+                if declaration_line.is_some() {
+                    // A standalone compact lookup can have no original BM25 hit.
+                    score += top_score + 1.0;
                 }
                 evidence.insert(
                     doc_id.clone(),
@@ -2159,18 +2205,24 @@ impl Indexer {
             let score_breakdown = Some(build_hit_score_breakdown(score, 0.0, 0.0));
             let provenance = Some(build_hit_provenance(&doc_id, &rel_path, &path, None, None));
             let mut signals = vec!["bm25_query_match".to_string()];
+            if declaration_line.is_some() {
+                if position >= compact_start {
+                    signals.clear();
+                }
+                signals.push(COMPACT_DECLARATION.into());
+            }
             if type_match {
                 signals.push("lexical_type_declaration".into());
             }
             if focus.is_some() {
-                if position >= original_len {
+                if (original_len..compact_start).contains(&position) {
                     signals[0] = "normalized_pair_match".into();
                 }
                 signals.push("focused_query_match".into());
             }
             let retrieval_explanation = Some(build_retrieval_explanation(String::new(), signals));
             if shadow_verified.is_none() {
-                addresses.insert(doc_id.clone(), addr);
+                addresses.insert(doc_id.clone(), (addr, declaration_line));
             }
             results.push(Hit {
                 content_verification: ContentVerification::default(),
@@ -2249,7 +2301,7 @@ impl Indexer {
             self.document_lookup()
         };
         for hit in &mut results {
-            let address = addresses[&hit.doc_id];
+            let (address, declaration_line) = addresses[&hit.doc_id];
             let retrieved = searcher.doc(address)?;
             let rel_path = &hit.rel_path;
             let body_text = self.document_body_text(&retrieved, rel_path)?;
@@ -2277,7 +2329,11 @@ impl Indexer {
             }
             let summary = &hit.summary;
             let (snippet, snippet_origin, snippet_truncated, line_start, line_end) =
-                if encrypted {
+                if let Some(line) = declaration_line {
+                    body_text.lines().nth(line).map(|text| {
+                        (text.to_owned(), SearchSnippetOrigin::Query, false, Some(line + 1), Some(line + 1))
+                    })
+                } else if encrypted {
                     line_safe_snippet_for_query(&body_text, raw, MAX_SNIPPET_CHARS).map(
                         |(text, snippet_truncated, start_line, end_line)| {
                             (

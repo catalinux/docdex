@@ -72,6 +72,66 @@ fn declaration(line: &str) -> Option<(&str, &str)> {
     Some((keyword, name))
 }
 
+// A joined term is only a way to find candidates. Validate the original
+// word boundaries against an entire declared name before using the hit.
+pub(super) fn compact_term(raw: &str) -> Option<String> {
+    if raw.len() > 160 || !raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ') {
+        return None;
+    }
+    let words = raw.split_ascii_whitespace();
+    if !(2..=10).contains(&words.clone().count())
+        || words.clone().any(|w| {
+            matches!(w, "AND" | "OR" | "NOT")
+                || !w.as_bytes()[0].is_ascii_alphabetic()
+                || w.as_bytes()
+                    .windows(2)
+                    .any(|p| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase())
+        })
+    {
+        return None;
+    }
+    Some(words.collect::<String>().to_ascii_lowercase())
+}
+
+pub(super) fn declaration_words(line: &str) -> Option<String> {
+    let (keyword, name) = declaration(line)?;
+    if !matches!(
+        keyword,
+        "const"
+            | "fn"
+            | "def"
+            | "function"
+            | "struct"
+            | "class"
+            | "enum"
+            | "trait"
+            | "interface"
+            | "type"
+    ) || name.len() > 160
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    let mut result = String::new();
+    let mut boundary = false;
+    for b in name.bytes() {
+        if boundary && b.is_ascii_uppercase() {
+            result.push(' ');
+        }
+        result.push(char::from(b.to_ascii_lowercase()));
+        boundary = b.is_ascii_lowercase() || b.is_ascii_digit();
+    }
+    result.contains(' ').then_some(result)
+}
+
+pub(super) fn declaration_line(body: &str, raw: &str) -> Option<usize> {
+    let phrase = raw.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    body.lines().position(|line| {
+        declaration_words(line).is_some_and(|words| words.eq_ignore_ascii_case(&phrase))
+            && line.chars().count() <= super::MAX_SNIPPET_CHARS
+    })
+}
+
 pub(super) fn type_hint(intent: &str, raw: &str) -> Option<String> {
     if intent == "symbol"
         && raw.len() <= 160
@@ -449,6 +509,85 @@ mod tests {
             score("pub struct Latch;\npub fn latch() {}"),
             score("pub fn latch() {}\npub struct Latch;")
         );
+    }
+
+    #[test]
+    fn compact_names_require_the_declared_word_boundaries() {
+        assert_eq!(compact_term("read  URL").as_deref(), Some("readurl"));
+        for raw in [
+            "readURL",
+            "readFile now",
+            "read AND write",
+            "key:value pair",
+            "read file?",
+            "read_file",
+            "file 12",
+            "foo +bar",
+        ] {
+            assert!(compact_term(raw).is_none(), "{raw}");
+        }
+        assert_eq!(
+            declaration_words("export function readFile() {}").as_deref(),
+            Some("read file")
+        );
+        assert_eq!(
+            declaration_words("class C2LLMContractTests(Base):").as_deref(),
+            Some("c2 llmcontract tests")
+        );
+        assert_eq!(declaration_line("const carpet = 1;", "car pet"), None);
+        assert_eq!(declaration_line("const carPet = 1;", "carp et"), None);
+        assert_eq!(declaration_line("// const carPet = 1;", "car pet"), None);
+        assert_eq!(declaration_line("return carPet;", "car pet"), None);
+        assert_eq!(
+            declaration_line(&format!("const carPet = {}", "x".repeat(500)), "car pet"),
+            None
+        );
+    }
+
+    #[test]
+    fn compact_candidates_must_supply_a_verified_declaration_excerpt() -> anyhow::Result<()> {
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let path = repo.path().join("worker.js");
+        std::fs::write(&path, "runJob();\r\nconst runJob = 1;\r\n")?;
+        std::fs::write(repo.path().join("other.js"), "runJob();")?;
+        std::fs::write(repo.path().join("guide.md"), "const runJob = 1;")?;
+        std::fs::write(
+            repo.path().join("contract.py"),
+            "class C2LLMContractTests(Base):\n    pass",
+        )?;
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_owned()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(repo.path().to_owned(), config)?;
+        index.reindex_all_blocking()?;
+        let search = |q, mode| index.search_with_mode(q, 10, mode).map(|p| p.0);
+        assert!(search("run job", Mode::On)?.is_empty());
+        assert!(search("run AND job", Mode::Focused)?.is_empty());
+        for (query, expected, line) in [
+            ("run job", "worker.js", 2),
+            ("c2 llmcontract tests", "contract.py", 1),
+        ] {
+            let hits = search(query, Mode::Focused)?;
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].rel_path, expected);
+            assert_eq!(
+                (hits[0].line_start, hits[0].line_end),
+                (Some(line), Some(line))
+            );
+            assert_eq!(hits[0].matched_declaration_words().as_deref(), Some(query));
+            assert_eq!(
+                crate::orchestrator::web::local_match_ratio(query, &hits),
+                Some(1.0)
+            );
+        }
+        std::fs::write(&path, "const otherName = 1;")?;
+        assert!(search("run job", Mode::Focused)?.is_empty());
+        Ok(())
     }
 
     #[test]

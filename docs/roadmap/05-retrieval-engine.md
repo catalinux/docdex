@@ -396,4 +396,30 @@ Timpii includ cele patru controale negative din fiecare set si provin din rulari
 
 **Decizie.** Pastram valoarea implicita `off`. Cele trei tinte Docdex ramase in afara Top 10 provin din descrieri generate. Urmeaza verificarea pe cereri noi de la utilizatori si analiza acestor descrieri.
 
+### C4 descrieri si cereri noi
+
+[Raport release](evidence/c4-descriptions.json) · [Referinta](evidence/c4-tokio-identifiers.json) · [Cereri noi](evidence/c4-unseen.json) · [Protocol](../../scripts/evaluation/README.md#release-comparison-on-docdex-and-tokio)
+
+**Rezultat.** Cele trei descrieri initiale ratate ajung pe primul loc in `focused`. Pe copia Docdex `4d00743`, `metadata after first` duce la `metadataAfterFirst`, `via dirname` la `viaDirname`, iar `c2 llmcontract tests` la `C2LLMContractTests`. In al doilea caz, declaratia este intr-un exemplu JavaScript dintr-un test Rust. Evaluarea masoara gasirea fisierului, fara sa confirme ca simbolul este o declaratie Rust.
+
+**Cauza si remediere.** Cuvintele separate nu gaseau identificatorul nici la limita de 100 de rezultate. Scrierea fara spatii gasea de fiecare data tinta pe primul loc. [Cautarea](../../src/index/mod.rs) verifica acum cel mult 16 candidati pentru termenul reunit in acelasi index. [Analiza declaratiei](../../src/index/focus.rs) cere ca numele complet sa reproduca toate cuvintele in ordine, cu separare la trecerea de la litera mica sau cifra la majuscula. [Filtrul de relevanta](../../src/orchestrator/web.rs) verifica si cuvintele din linia declaratiei marcata cu `compact_declaration_match`. Se pastreaza textul original si numarul liniei.
+
+Regula este limitata la expresii simple de 2–10 cuvinte ASCII, in modul experimental `focused`, pe index necriptat. Sunt excluse interogarile rescrise, operatorii expliciti si declaratiile care depasesc bugetul fragmentului. Ramane o euristica lexicala.
+
+**Validare.** Am folosit doua executabile release Windows identificate prin SHA-256. Referinta corespunde commitului `2e5f3e9`, iar candidatul include modificarile locale peste acel commit. Am fixat separat 50 de cereri inaintea modificarii. Primele 30 sunt descrieri generate din alte fisiere, urmatoarele 20 sunt exemple scrise pentru aceasta evaluare. Nicio cerere nu repeta textul uneia din setul initial. Nu avem aici trafic real de la utilizatori.
+
+| Set in modul `focused` | Tinte | Top 1 anterior / nou | Top 10 anterior / nou |
+|---|---:|---:|---:|
+| Docdex initial | 140 | 125 / 129 | 137 / 140 |
+| Tokio, ambele seturi | 36 | 29 / 29 | 36 / 36 |
+| Descrieri generate noi | 30 | 16 / 19 | 22 / 25 |
+| Expresii scurte noi | 8 | 1 / 8 | 1 / 8 |
+| Intrebari naturale noi | 8 | 5 / 5 | 5 / 5 |
+
+Pe noul set, Top 10 creste de la 28 la 38 din 46 de tinte. Nicio tinta nu pierde pozitii. Toate cele 16 controale negative raman goale. Cele trei repetari in fiecare mod confirma rezultate stabile pe 238 de cereri. Toate cele 564 de pagini `on` din setul initial coincid cu referinta. Tokio pastreaza si toate paginile `focused`. Optiunea `--check-followup` cere ca toate cele 30 de descrieri Docdex initiale sa ramana in Top 10.
+
+**Latenta.** Am repetat [comparatia alternata](#c4-latenta-si-csv) cu opt runde pe fiecare proiect, dupa incalzire. Pe cele 194 de cereri Docdex, cu 1.552 de masuratori pe versiune, p50 trece de la 22,35 la 22,32 ms si p95 de la 48,00 la 50,37 ms. Separat, p95 pe cele 50 de cereri noi creste de la 66,25 la 71,31 ms. Pe cele 44 de cereri Tokio, p50 trece de la 32,71 la 32,85 ms si p95 de la 49,17 la 49,96 ms.
+
+**Ce ramane.** Pastram valoarea implicita `off`. Cele opt ratari noi existau si in versiunea anterioara. Cinci vizeaza `run_graph`, `embedding_for`, `parse_report`, `CONVERSATION_SCHEMA_VERSION` si `run_single`. Celelalte trei intrebari privesc delimitatorul TSV, identificarea radacinii locale la instalare si calculul amprentei proiectului. Acest set devine referinta pentru regresii. Urmeaza verificarea pe cereri noi de la utilizatori si investigarea costului la p95.
+
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)

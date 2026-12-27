@@ -4379,6 +4379,9 @@ fn hit_match_stats(query_tokens: &[String], query_len: usize, hit: &Hit) -> Opti
     let mut hit_tokens = HashSet::new();
     collect_match_tokens(&hit.summary, &mut hit_tokens);
     collect_match_tokens(&hit.snippet, &mut hit_tokens);
+    if let Some(words) = hit.matched_declaration_words() {
+        collect_match_tokens(&words, &mut hit_tokens);
+    }
     if hit_tokens.is_empty() {
         return None;
     }

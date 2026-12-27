@@ -9,7 +9,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from checkout import binary_digest, digest, indexed_paths, result_limit
+from checkout import binary_digest, cases, digest, indexed_paths, result_limit
 from compare_identifiers import EVIDENCE, REVISION, compare, load_samples, summary
 from daemon import serve
 
@@ -19,6 +19,23 @@ TOKIO = "tokio-1.50.0"
 CRATE_SHA256 = "27ad5e34374e03cfffefc301becb44e9dc3c17584f414349ebe29ed26661822d"
 QUESTIONS = "9866056c40849e4f5638f8c73b19d00d7b8fd43e785aee3c647c4d03a6cceee8"
 FOLLOWUP = "886b39e8f0f0d38bfdc5bc95261774c8bc3d698b221b1469571867c9c7d745da"
+DOCDEX_FOLLOWUP = "d0397274604c6a97573a19cada40a3d851b288d078360a09a80608d65b161f7f"
+
+
+def docdex_followup(repo, indexed, original):
+    """Reserve the next 30 descriptions in the same deterministic file order."""
+    generated = list(cases(repo, indexed, 60))[120:]
+    extra = [s for s in generated if s["kind"] == "description"]
+    manual = json.loads((EVIDENCE / "c4-unseen.json").read_text(encoding="utf8"))
+    extra.extend(dict(id=digest(row), kind=row[0], query=row[1], expected=row[2]) for row in manual)
+    if digest(extra) != DOCDEX_FOLLOWUP:
+        raise ValueError("Docdex follow-up questions or targets changed")
+    if any(s["expected"] and s["expected"] not in indexed for s in extra):
+        raise ValueError("unindexed Docdex follow-up target")
+    queries = {s["query"] for s in extra}
+    if len(queries) != len(extra) or queries.intersection(s["query"] for s in original):
+        raise ValueError("duplicate Docdex follow-up query")
+    return extra
 
 
 def tokio_samples(indexed, *, followup=False):
@@ -83,6 +100,12 @@ def check_csv(samples, rows):
     return rank
 
 
+def check_descriptions(samples, rows):
+    ranks = {s["id"]: rows[s["id"]]["rank"] for s in samples if s["kind"] == "description"}
+    if len(ranks) != 30 or not all(1 <= rank <= 10 for rank in ranks.values()):
+        raise ValueError("expected every original Docdex description in the top ten")
+
+
 def check_tokio(samples, extra, rows):
     """Keep the exact listener lookup distinct from the question about accepting connections."""
     ranks = {}
@@ -130,8 +153,9 @@ def evaluate(binary, repo, corpus, out, repeats, *, check_followup=False):
                 samples, build, paths = current, client.build, indexed
                 run = compare(client, samples, repeats, native_ranking=mode)
                 rows.extend(run)
-                if check_followup and corpus == CRATE_SHA256:
-                    extra = tokio_samples(indexed, followup=True)
+                if check_followup:
+                    extra = (docdex_followup(repo, indexed, samples) if corpus == REVISION
+                             else tokio_samples(indexed, followup=True))
                     extra_rows.extend(compare(client, extra, repeats, native_ranking=mode))
         if binary_digest(binary) != binary_hash:
             raise ValueError("binary changed during evaluation")
@@ -145,13 +169,19 @@ def evaluate(binary, repo, corpus, out, repeats, *, check_followup=False):
         focused = {r["id"]: r for r in rows + extra_rows if r["variant"] == "focused"}
         if result["groups"]["all"]["focused"]["false_positives"]:
             raise ValueError(f"unexpected focused hits for {name} negative controls")
-        if corpus == REVISION:
-            result["focused_csv_rank"] = check_csv(samples, focused)
-            return result
-        result["followup"] = dict(questions=FOLLOWUP, **paired(extra, extra_rows, repeats))
-        with (out / "followup.json").open("x", encoding="utf8") as file:
+        is_docdex = corpus == REVISION
+        result["followup"] = dict(questions=DOCDEX_FOLLOWUP if is_docdex else FOLLOWUP,
+                                  **paired(extra, extra_rows, repeats))
+        filename = "docdex-followup.json" if is_docdex else "followup.json"
+        with (out / filename).open("x", encoding="utf8") as file:
             json.dump(extra_rows, file)
-        result.update(check_tokio(samples, extra, focused))
+        if is_docdex:
+            result["focused_csv_rank"] = check_csv(samples, focused)
+            check_descriptions(samples, focused)
+            if result["followup"]["groups"]["all"]["focused"]["false_positives"]:
+                raise ValueError("unexpected focused hits for Docdex follow-up negative controls")
+        else:
+            result.update(check_tokio(samples, extra, focused))
     return result
 
 
@@ -162,7 +192,7 @@ def main():
     parser.add_argument("--tokio-crate", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--check-followup", action="store_true",
-                        help="Check CSV, Tokio host lookup, JoinError, TcpListener, negative controls and 16 extra cases")
+                        help="Check known regressions and replay 50 extra Docdex and 16 extra Tokio cases")
     args = parser.parse_args()
     binary, repo = args.binary.resolve(strict=True), args.repo.resolve(strict=True)
     subprocess.run(["git", "diff", "--quiet", "HEAD"], cwd=repo, check=True)

@@ -248,13 +248,16 @@ The runner visits Docdex and then Tokio. Each project runs `on` then `focused` w
 
 `c4-release.json` counts targets once and computes nearest-rank p50 and p95 over all timed calls. It reports both Top 10 losses and gains. Changes refer to one-based positions in the input order (Docdex manual cases then generated cases, or Tokio JSON order). A zero rank is a miss. For negative controls the reported value is the hit count. Missing, duplicate or unstable observations invalidate the comparison. A valid comparison can show worse retrieval. Review the changes before deciding whether to enable the mode. Four local per-mode reports retain the individual timings and page digests for [parity checks](#checking-native-ranking-parity-across-builds).
 
-Add `--check-followup` to the release command to check known regressions and replay the [16 extra Tokio cases](../../docs/roadmap/evidence/c4-followup.json) after the original requests in each mode. The check uses only the frozen questions and targets from that file. Historical measurements stay separate. The original cases and timing groups stay unchanged.
+Add `--check-followup` to the release command to check known regressions and replay 50 extra Docdex requests and the [16 extra Tokio cases](../../docs/roadmap/evidence/c4-followup.json) after the original requests in each mode. The original cases and timing groups stay unchanged.
+
+The Docdex follow-up takes the next 30 descriptions from the deterministic generator after the original 120 generated cases. It appends [eight short phrases, eight natural questions and four negative controls](../../docs/roadmap/evidence/c4-unseen.json). The runner verifies the combined digest and rejects duplicate queries, overlap with the original questions and missing targets. The manual cases are authored probes. Treat this set as regression coverage after the first evaluation.
 
 The check requires the following results in `focused` mode.
 
 - The CSV reader description must rank `src/index/table.rs` in the first four results. The partial trace for the same file is a separate case.
 - The original host resolution question must rank `src/net/lookup_host.rs` in the first six results. All extra positive targets must rank in the top ten.
 - The question about distinguishing a panic from cancellation must return `src/runtime/task/error.rs` first. The exact `TcpListener` query must return `src/net/tcp/listener.rs` first. The natural question about accepting connections has the same target and is scored separately.
-- All 12 negative controls across both projects must return zero hits.
+- Each of the 30 original generated Docdex descriptions must return its target in the top ten. The new positive cases are measured separately.
+- All 16 negative controls across both projects must return zero hits.
 
-The runner writes individual extra rows to `followup.json`. In `c4-release.json`, Docdex reports `focused_csv_rank` and Tokio reports `focused_host_rank`, `focused_join_error_rank`, `focused_tcp_listener_rank` and separate `followup` metrics.
+The runner writes individual extra rows to `docdex-followup.json` for Docdex and `followup.json` for Tokio. In `c4-release.json`, each project has separate `followup` metrics. Docdex reports `focused_csv_rank` and Tokio reports `focused_host_rank`, `focused_join_error_rank` and `focused_tcp_listener_rank`.

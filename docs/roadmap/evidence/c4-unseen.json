@@ -1,0 +1,22 @@
+[
+  ["phrase","redact url","npm/lib/installer_logging.js"],
+  ["phrase","parse docdexd version","npm/lib/daemon_version.js"],
+  ["phrase","read install metadata","npm/lib/cli_entry.js"],
+  ["phrase","normalize exec error code","npm/lib/daemon_version.js"],
+  ["phrase","verify installed binary integrity","npm/lib/install.js"],
+  ["phrase","format install source","npm/lib/cli_entry.js"],
+  ["phrase","parse sha256 file","npm/lib/install.js"],
+  ["phrase","resolve redirect url","npm/lib/install.js"],
+  ["natural","Where do we extract Python import edges?","src/impact/parser.rs"],
+  ["natural","How does the chat handler select memory snippets?","src/api/v1/chat.rs"],
+  ["natural","What determines the delimiter for a TSV file?","src/index/table.rs"],
+  ["natural","How do we distinguish vendor files from generated artifacts?","src/index/generated.rs"],
+  ["natural","How does the installer detect a local repo root?","npm/lib/install.js"],
+  ["natural","Where is the repository fingerprint computed?","src/repo_manager/fingerprint.rs"],
+  ["natural","Which function chooses the install paths for each platform?","npm/lib/cli_entry.js"],
+  ["natural","Where are cached introspection results stored?","src/auth.rs"],
+  ["absent","approve dental insurance claims",null],
+  ["absent","schedule freight pickup",null],
+  ["absent","How are overdue library books renewed?",null],
+  ["absent","Where do we index satellite weather images?",null]
+]

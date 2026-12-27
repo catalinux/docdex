@@ -6,14 +6,41 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from checkout import (KINDS, batch_hits, cases, identifier_trial, measure, rank, result_limit,
+from checkout import (KINDS, batch_hits, cases, digest, identifier_trial, measure, rank, result_limit,
                       study_identifiers, summarize, validate_pairs, words)
 from compare_identifiers import EVIDENCE, REVISION, VARIANTS, check_pages, compare, load_samples, retrieve, summary
 from daemon import build_info, serve
-from validate_c4 import check_csv, check_tokio, paired, tokio_samples
+from validate_c4 import check_csv, check_descriptions, check_tokio, docdex_followup, paired, tokio_samples
 
 
 class CheckoutTests(unittest.TestCase):
+    def test_description_guard_checks_each_original_target(self):
+        samples = [dict(id=i, kind="description") for i in range(30)]
+        rows = {s["id"]: dict(rank=10) for s in samples}
+        check_descriptions(samples, rows)
+        for miss in (0, 11):
+            with self.assertRaisesRegex(ValueError, "every original"):
+                check_descriptions(samples, {**rows, 7: dict(rank=miss)})
+        with self.assertRaisesRegex(ValueError, "every original"):
+            check_descriptions(samples[:-1], rows)
+
+    def test_docdex_followup_excludes_original_queries_and_requires_indexed_targets(self):
+        manual = json.loads((EVIDENCE / "c4-unseen.json").read_text(encoding="utf8"))
+        indexed = {path for _, _, path in manual if path} | {"extra.rs"}
+        sample = dict(kind="description", expected="extra.rs", query="held out", id="extra")
+        generated = [dict(kind="description", query="prior")] * 120 + [sample]
+        expected = [sample] + [dict(id=digest(row), kind=row[0], query=row[1], expected=row[2])
+                               for row in manual]
+        with patch("validate_c4.cases", return_value=generated):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                docdex_followup(None, indexed, [])
+            with patch("validate_c4.DOCDEX_FOLLOWUP", digest(expected)):
+                self.assertEqual(docdex_followup(None, indexed, [dict(query="prior")]), expected)
+                with self.assertRaisesRegex(ValueError, "duplicate"):
+                    docdex_followup(None, indexed, [sample])
+                with self.assertRaisesRegex(ValueError, "unindexed"):
+                    docdex_followup(None, indexed - {"extra.rs"}, [])
+
     def test_csv_guard_uses_description_and_rejects_misses_and_rank_five(self):
         samples = [dict(id=kind, kind=kind, expected="src/index/table.rs")
                    for kind in ("partial_trace", "natural")]
