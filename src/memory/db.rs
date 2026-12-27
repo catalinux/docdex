@@ -19,7 +19,7 @@ const MEMORY_WARN_ROWS: i64 = 50_000;
 const MEMORY_PRUNE_TARGET_ROWS: i64 = 45_000;
 const MEMORY_META_EMBED_DIM: &str = "embedding_dim";
 const MEMORY_META_SCHEMA_VERSION: &str = "schema_version";
-const MEMORY_SCHEMA_VERSION: u32 = 1;
+const MEMORY_SCHEMA_VERSION: u32 = 2;
 const MEMORY_COMPACT_CHUNK: usize = 500;
 // At most one extra vector search, even if the whole neighborhood is obsolete.
 const RECALL_REFILL: usize = 128;
@@ -32,6 +32,16 @@ pub struct MemoryStore {
     path: PathBuf,
     lock: Arc<parking_lot::Mutex<()>>,
     lock_path: PathBuf,
+}
+
+/// Metadata about later supersession must not leak into an earlier answer.
+#[derive(Debug, Clone, Serialize)]
+pub struct TemporalMemory {
+    pub id: String,
+    pub content: String,
+    pub valid_from_ms: i64,
+    pub valid_to_ms: Option<i64>,
+    pub recorded_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -94,6 +104,25 @@ impl MemoryStore {
         metadata: Value,
         created_at_ms: i64,
     ) -> Result<(Uuid, i64)> {
+        self.store_with_validity(content, embedding, metadata, created_at_ms, None, None)
+    }
+
+    /// Validity is half-open. An unknown start is retained for legacy recall
+    /// but cannot prove a fact at a specific time.
+    pub fn store_with_validity(
+        &self,
+        content: &str,
+        embedding: &[f32],
+        metadata: Value,
+        recorded_at_ms: i64,
+        valid_from_ms: Option<i64>,
+        valid_to_ms: Option<i64>,
+    ) -> Result<(Uuid, i64)> {
+        anyhow::ensure!(
+            !matches!((valid_from_ms, valid_to_ms), (Some(a), Some(b)) if a >= b),
+            "empty memory validity interval"
+        );
+        let created_at_ms = recorded_at_ms;
         let _operation = crate::resources::Operation::enter(&self.path, "memory_store");
         let _guard = self.lock.lock();
         let _file_lock = self.lock_exclusive()?;
@@ -102,7 +131,13 @@ impl MemoryStore {
         let (metadata, supersedes) = normalize_supersedes_metadata(metadata, created_at_ms);
         let metadata_json = serde_json::to_string(&metadata).context("serialize metadata")?;
         let (mut conn, _) = self.open_connection(Some(embedding.len()))?;
-        conn.execute(
+        let tx = conn.transaction()?;
+        let temporal = load_schema_version(&tx)? == Some(MEMORY_SCHEMA_VERSION);
+        anyhow::ensure!(
+            temporal || (valid_from_ms.is_none() && valid_to_ms.is_none()),
+            "explicit validity requires migration of this memory store"
+        );
+        tx.execute(
             "INSERT INTO memories (id, content, embedding, created_at, metadata)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -114,9 +149,13 @@ impl MemoryStore {
             ],
         )
         .context("insert memory record")?;
-        let rowid = conn.last_insert_rowid();
+        let rowid = tx.last_insert_rowid();
+        if temporal {
+            tx.execute("UPDATE memories SET recorded_at_ms=?2,valid_from_ms=?3,valid_to_ms=?4 WHERE rowid=?1",
+                params![rowid, recorded_at_ms, valid_from_ms, valid_to_ms])?;
+        }
         let embedding_json = embedding_to_json(embedding).context("serialize embedding")?;
-        conn.execute(
+        tx.execute(
             "INSERT INTO memory_vec (rowid, embedding) VALUES (?1, ?2)",
             params![rowid, embedding_json],
         )
@@ -124,14 +163,55 @@ impl MemoryStore {
         if !supersedes.is_empty() {
             let superseded_by = id.to_string();
             let _ = self.update_superseded_metadata(
-                &mut conn,
+                &tx,
                 &supersedes,
                 &superseded_by,
                 created_at_ms,
+                temporal,
             )?;
         }
+        tx.commit()?;
         self.enforce_guardrails(&mut conn)?;
         Ok((id, created_at_ms))
+    }
+
+    /// Return only facts provable at valid_at_ms with knowledge available by known_at_ms.
+    pub fn memories_at(
+        &self,
+        valid_at_ms: i64,
+        known_at_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<TemporalMemory>> {
+        let _guard = self.lock.lock();
+        let _file_lock = self.lock_shared()?;
+        let (conn, _) = self.open_connection(None)?;
+        if load_schema_version(&conn)? != Some(MEMORY_SCHEMA_VERSION) {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, content, valid_from_ms, valid_to_ms, recorded_at_ms FROM memories m
+             WHERE recorded_at_ms <= ?2 AND valid_from_ms <= ?1
+               AND (valid_to_ms IS NULL OR valid_to_ms > ?1)
+               AND NOT EXISTS (
+                 SELECT 1 FROM memory_corrections c WHERE c.old_id = m.id
+                   AND c.recorded_at_ms <= ?2
+                   AND (c.valid_from_ms IS NULL OR c.valid_from_ms <= ?1)
+                   AND (c.valid_to_ms IS NULL OR c.valid_to_ms > ?1))
+             ORDER BY recorded_at_ms DESC, id LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![valid_at_ms, known_at_ms, i64::try_from(limit)?],
+            |row| {
+                Ok(TemporalMemory {
+                    id: row.get(0)?,
+                    content: row.get(1)?,
+                    valid_from_ms: row.get(2)?,
+                    valid_to_ms: row.get(3)?,
+                    recorded_at_ms: row.get(4)?,
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn recall_candidates(
@@ -363,10 +443,11 @@ impl MemoryStore {
 
     fn update_superseded_metadata(
         &self,
-        conn: &mut Connection,
+        conn: &Connection,
         superseded_ids: &[String],
         superseded_by: &str,
         superseded_at_ms: i64,
+        temporal: bool,
     ) -> Result<usize> {
         if superseded_ids.is_empty() {
             return Ok(0);
@@ -396,6 +477,15 @@ impl MemoryStore {
             let metadata_json =
                 serde_json::to_string(&metadata_value).context("serialize metadata")?;
             update.execute(params![metadata_json, superseded_id])?;
+            // Keep the correction interval even if the replacement is later
+            // removed. This prevents a deleted replacement reviving stale text.
+            if temporal {
+                conn.execute(
+                "INSERT INTO memory_corrections(old_id, recorded_at_ms, valid_from_ms, valid_to_ms)
+                 SELECT ?1, recorded_at_ms, valid_from_ms, valid_to_ms FROM memories WHERE id=?2",
+                params![superseded_id, superseded_by],
+            )?;
+            }
             updated += 1;
         }
         Ok(updated)
@@ -448,7 +538,7 @@ impl MemoryStore {
 }
 
 #[cfg(not(target_env = "musl"))]
-fn ensure_vec_extension_loaded() -> Result<()> {
+pub(crate) fn ensure_vec_extension_loaded() -> Result<()> {
     SQLITE_VEC_INIT.call_once(|| unsafe {
         rusqlite::ffi::sqlite3_auto_extension(Some(std::mem::transmute(
             sqlite_vec::sqlite3_vec_init as *const (),
@@ -463,6 +553,11 @@ fn ensure_vec_extension_loaded() -> Result<()> {
 }
 
 fn ensure_schema(conn: &Connection, embedding_dim: Option<usize>) -> Result<Option<usize>> {
+    let existing: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='memories')",
+        [],
+        |r| r.get(0),
+    )?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
         PRAGMA foreign_keys = ON;
@@ -480,7 +575,12 @@ fn ensure_schema(conn: &Connection, embedding_dim: Option<usize>) -> Result<Opti
     )
     .context("ensure memory schema")?;
 
-    ensure_schema_version(conn)?;
+    // A normal daemon open must not make a legacy store unreadable by 0.2.103.
+    match (existing, load_schema_version(conn)?) {
+        (true, Some(1)) => {}
+        (true, None | Some(0)) => store_schema_version(conn, 1)?,
+        _ => ensure_schema_version(conn)?,
+    }
 
     let stored_dim = load_embedding_dim(conn)?;
     if let (Some(stored), Some(requested)) = (stored_dim, embedding_dim) {
@@ -514,23 +614,20 @@ fn ensure_schema(conn: &Connection, embedding_dim: Option<usize>) -> Result<Opti
     Ok(inferred)
 }
 
-fn ensure_schema_version(conn: &Connection) -> Result<()> {
+pub(crate) fn ensure_schema_version(conn: &Connection) -> Result<()> {
     let stored = load_schema_version(conn)?;
-    match stored {
-        None | Some(0) => {
-            store_schema_version(conn, MEMORY_SCHEMA_VERSION)?;
-        }
-        Some(version) if version == MEMORY_SCHEMA_VERSION => {}
-        Some(version) if version > MEMORY_SCHEMA_VERSION => {
-            return Err(anyhow::anyhow!(
-                "memory schema version {version} is newer than supported {MEMORY_SCHEMA_VERSION}"
-            ));
-        }
-        Some(version) => {
-            migrate_schema(conn, version, MEMORY_SCHEMA_VERSION)?;
-            store_schema_version(conn, MEMORY_SCHEMA_VERSION)?;
-        }
+    if stored == Some(MEMORY_SCHEMA_VERSION) {
+        return Ok(());
     }
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let version = load_schema_version(&tx)?.unwrap_or(1).max(1);
+    anyhow::ensure!(
+        version <= MEMORY_SCHEMA_VERSION,
+        "memory schema version {version} is newer than supported {MEMORY_SCHEMA_VERSION}"
+    );
+    migrate_schema(&tx, version, MEMORY_SCHEMA_VERSION)?;
+    store_schema_version(&tx, MEMORY_SCHEMA_VERSION)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -569,6 +666,23 @@ fn migrate_schema(conn: &Connection, from: u32, to: u32) -> Result<()> {
         match next {
             1 => {
                 migrate_to_v1(conn)?;
+            }
+            2 => {
+                // Legacy creation timestamps do not prove observation or validity.
+                conn.execute_batch(
+                    "ALTER TABLE memories ADD COLUMN recorded_at_ms INTEGER;
+                     ALTER TABLE memories ADD COLUMN valid_from_ms INTEGER;
+                     ALTER TABLE memories ADD COLUMN valid_to_ms INTEGER;
+                     CREATE INDEX memories_recorded ON memories(recorded_at_ms DESC, id);
+                     CREATE TABLE memory_corrections(
+                         old_id TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL,
+                         valid_from_ms INTEGER, valid_to_ms INTEGER
+                     );
+                     CREATE INDEX memory_corrections_by_id ON memory_corrections(old_id, recorded_at_ms);
+                     CREATE TRIGGER memory_corrections_delete AFTER DELETE ON memories BEGIN
+                         DELETE FROM memory_corrections WHERE old_id=OLD.id;
+                     END;"
+                )?;
             }
             _ => {
                 return Err(anyhow::anyhow!(
@@ -749,6 +863,69 @@ fn decode_embedding(blob: &[u8]) -> Option<Vec<f32>> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn temporal_correction_is_bounded_and_atomic() -> Result<()> {
+        let dir = TempDir::new()?;
+        let store = MemoryStore::new(dir.path());
+        let vector = [1., 0.];
+        let (old, _) = store.store_with_validity("old", &vector, json!({}), 10, Some(5), None)?;
+        let correction = json!({"supersedes": [old.to_string()]});
+        let conn = Connection::open(store.path())?;
+        conn.execute_batch(
+            "CREATE TRIGGER stop_correction BEFORE INSERT ON memory_corrections
+            BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+        )?;
+        assert!(store
+            .store_with_validity("new", &vector, correction.clone(), 30, Some(15), Some(25))
+            .is_err());
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM memories", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
+        conn.execute_batch("DROP TRIGGER stop_correction;")?;
+        store.store_with_validity("new", &vector, correction, 30, Some(15), Some(25))?;
+        store.store("unknown", &vector, json!({}), 12)?;
+        let at = |v, k| -> Result<Vec<_>> {
+            Ok(store
+                .memories_at(v, k, 10)?
+                .into_iter()
+                .map(|m| m.content)
+                .collect())
+        };
+        assert!(at(20, 9)?.is_empty());
+        assert_eq!(at(20, 20)?, ["old"]);
+        assert_eq!(at(20, 30)?, ["new"]);
+        assert_eq!(at(14, 40)?, ["old"]);
+        assert_eq!(at(15, 40)?, ["new"]);
+        assert_eq!(at(25, 40)?, ["old"]);
+        assert!(store
+            .store_with_validity("bad", &vector, json!({}), 30, Some(5), Some(5))
+            .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn temporal_v1_backfill_is_unknown_and_replayable() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE memories(id TEXT PRIMARY KEY, content TEXT NOT NULL,
+                embedding BLOB NOT NULL, created_at INTEGER NOT NULL, metadata TEXT NOT NULL);
+            CREATE TABLE memory_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO memory_meta VALUES('schema_version','1');
+            INSERT INTO memories VALUES('m','old',X'00',123,'{}');",
+        )?;
+        ensure_schema_version(&conn)?;
+        ensure_schema_version(&conn)?;
+        assert_eq!(load_schema_version(&conn)?, Some(2));
+        assert!(conn.query_row(
+            "SELECT valid_from_ms IS NULL AND valid_to_ms IS NULL AND
+            recorded_at_ms IS NULL AND created_at=123 FROM memories",
+            [],
+            |r| r.get::<_, bool>(0)
+        )?);
+        Ok(())
+    }
 
     #[test]
     fn recall_refills_a_window_of_superseded_neighbors() -> Result<()> {

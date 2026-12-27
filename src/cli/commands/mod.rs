@@ -17,6 +17,7 @@ pub mod mcp_add;
 pub mod memory;
 pub mod memory_layers;
 pub mod memory_route;
+mod migrate_state;
 pub mod mswarm;
 pub mod open;
 pub mod personal_preferences;
@@ -62,6 +63,11 @@ pub(crate) async fn dispatch(command: super::Command) -> Result<()> {
         super::Command::Serve { args } => serve::run(args).await,
         super::Command::Daemon { args } => serve::run_daemon(args).await,
         super::Command::HelpAll => help_all::run(),
+        super::Command::MigrateState {
+            job,
+            source,
+            rollback,
+        } => migrate_state::run(&job, source.as_deref(), rollback),
         super::Command::StatePrune { apply, json } => state_prune::run(apply, json),
         super::Command::Browser { command } => browser::run(command).await,
         super::Command::Mswarm { command } => mswarm::run(command).await,

@@ -30,7 +30,7 @@ use uuid::Uuid;
 #[path = "session_graph.rs"]
 pub(crate) mod session_graph;
 
-const KNOWLEDGE_SCHEMA_VERSION: u32 = 8;
+const KNOWLEDGE_SCHEMA_VERSION: u32 = 9;
 
 #[derive(Clone)]
 pub struct KnowledgeStore {
@@ -119,6 +119,17 @@ impl KnowledgeStore {
         candidates: &[KnowledgeGraphCandidate],
         graph_config: Option<&MemoryConversationGraphConfig>,
     ) -> Result<Vec<KnowledgeFactRecord>> {
+        self.store_recorded(session_id, created_at_ms, candidates, graph_config, None)
+    }
+
+    fn store_recorded(
+        &self,
+        session_id: &str,
+        created_at_ms: i64,
+        candidates: &[KnowledgeGraphCandidate],
+        graph_config: Option<&MemoryConversationGraphConfig>,
+        recorded_at_ms: Option<i64>,
+    ) -> Result<Vec<KnowledgeFactRecord>> {
         let session_id = session_id.trim();
         if session_id.is_empty() {
             anyhow::bail!("session_id must not be empty");
@@ -132,16 +143,69 @@ impl KnowledgeStore {
         let _file_lock = self.lock_exclusive()?;
         let mut conn = self.open_connection()?;
         let tx = conn.transaction()?;
+        // The source conversation may be imported long after it happened.
+        let recorded_at_ms = if temporal_schema(&tx)? {
+            Some(recorded_at_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis()))
+        } else {
+            None
+        };
         let mut facts = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            let Some(fact) =
-                store_fact_candidate(&tx, session_id, created_at_ms, candidate, &ontology)?
+            anyhow::ensure!(
+                recorded_at_ms.is_none()
+                    || !matches!((candidate.valid_from_ms, candidate.valid_to_ms),
+                (Some(a), Some(b)) if a >= b),
+                "empty knowledge validity interval"
+            );
+            let Some(fact) = store_fact_candidate(
+                &tx,
+                session_id,
+                created_at_ms,
+                recorded_at_ms,
+                candidate,
+                &ontology,
+            )?
             else {
                 continue;
             };
             facts.push(fact);
         }
         tx.commit()?;
+        Ok(facts)
+    }
+
+    /// Strict point-in-time query. Unknown recording or validity starts are
+    /// excluded. Legacy query_facts still returns all versions.
+    pub fn query_facts_at(
+        &self,
+        query: &str,
+        relation: Option<&str>,
+        valid_at_ms: i64,
+        known_at_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<KnowledgeFactRecord>> {
+        anyhow::ensure!(!query.trim().is_empty(), "query must not be empty");
+        let _guard = self.lock.lock();
+        let _file_lock = self.lock_shared()?;
+        let conn = self.open_connection()?;
+        let query = normalize_entity_name(query.trim());
+        let relation = relation
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(normalize_relation_name);
+        let mut facts = load_facts_for_query(
+            &conn,
+            &query,
+            relation.as_deref(),
+            Some((valid_at_ms, known_at_ms)),
+        )?;
+        // The mutable projection may include a subsequent invalidation.
+        for fact in &mut facts {
+            fact.invalidated_at_ms = None;
+            fact.updated_at_ms = fact.created_at_ms;
+        }
+        facts.sort_by_key(|fact| std::cmp::Reverse(score_fact_match(fact, &query)));
+        facts.truncate(limit);
         Ok(facts)
     }
 
@@ -167,7 +231,7 @@ impl KnowledgeStore {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(normalize_relation_name);
-        let mut facts = load_facts_for_query(&conn, &normalized_query, relation.as_deref())?;
+        let mut facts = load_facts_for_query(&conn, &normalized_query, relation.as_deref(), None)?;
         facts.sort_by(|left, right| {
             score_fact_match(right, &normalized_query)
                 .cmp(&score_fact_match(left, &normalized_query))
@@ -932,7 +996,20 @@ impl KnowledgeStore {
     }
 }
 
+fn temporal_schema(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM knowledge_meta WHERE key='schema_version' AND value=?1)",
+        [KNOWLEDGE_SCHEMA_VERSION.to_string()],
+        |r| r.get(0),
+    )?)
+}
+
 fn ensure_schema(conn: &Connection) -> Result<()> {
+    let existing: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='knowledge_facts')",
+        [],
+        |r| r.get(0),
+    )?;
     conn.execute_batch(session_graph::SCHEMA)?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -1089,7 +1166,8 @@ fn ensure_schema(conn: &Connection) -> Result<()> {
         .optional()?;
     let version = version
         .as_deref()
-        .and_then(|v| v.parse::<u32>().ok())
+        .map(str::parse::<u32>)
+        .transpose()?
         .unwrap_or_default();
     if version < 5 {
         session_graph::migrate_positions(conn)?;
@@ -1108,22 +1186,65 @@ fn ensure_schema(conn: &Connection) -> Result<()> {
             conn.execute_batch("ALTER TABLE session_erased ADD COLUMN replacement_rule TEXT")?;
         }
     }
-    if version < KNOWLEDGE_SCHEMA_VERSION {
+    if version < 8 {
         // Replay erased replacement constraints and file change updates.
         // The canonical event log is unchanged.
         conn.execute_batch("DELETE FROM session_links; DELETE FROM session_checkpoints;")?;
     }
-    conn.execute(
-        "INSERT OR REPLACE INTO knowledge_meta(key, value) VALUES('schema_version', ?1)",
-        params![KNOWLEDGE_SCHEMA_VERSION.to_string()],
-    )?;
-    Ok(())
+    anyhow::ensure!(
+        version <= KNOWLEDGE_SCHEMA_VERSION,
+        "unsupported knowledge schema {version}"
+    );
+    if existing && version < 8 {
+        conn.execute(
+            "INSERT OR REPLACE INTO knowledge_meta(key,value) VALUES('schema_version','8')",
+            [],
+        )?;
+    }
+    if existing || version == KNOWLEDGE_SCHEMA_VERSION {
+        return Ok(());
+    }
+    KnowledgeStore::migrate_temporal_schema(conn)
+}
+
+impl KnowledgeStore {
+    pub(crate) fn migrate_temporal_schema(conn: &Connection) -> Result<()> {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        if temporal_schema(&tx)? {
+            return Ok(());
+        }
+        // Neither creation nor last update proves when an imported fact was first seen.
+        tx.execute_batch(
+            "ALTER TABLE knowledge_facts ADD COLUMN recorded_at_ms INTEGER;
+         ALTER TABLE knowledge_edge_invalidations ADD COLUMN recorded_at_ms INTEGER;
+         ALTER TABLE knowledge_edge_invalidations ADD COLUMN valid_from_ms INTEGER;
+         ALTER TABLE knowledge_edge_invalidations ADD COLUMN valid_to_ms INTEGER;
+         CREATE TRIGGER knowledge_correction_time AFTER INSERT ON knowledge_edge_invalidations
+         BEGIN
+           UPDATE knowledge_edge_invalidations SET (recorded_at_ms, valid_from_ms, valid_to_ms) =
+             (SELECT f.recorded_at_ms, f.valid_from_ms, f.valid_to_ms
+              FROM knowledge_edges e JOIN knowledge_facts f ON f.id=e.fact_id
+              WHERE e.id=NEW.replacement_edge_id)
+           WHERE id=NEW.id;
+         END;
+         CREATE INDEX knowledge_edges_fact_idx ON knowledge_edges(fact_id);
+         CREATE INDEX knowledge_facts_recorded_idx ON knowledge_facts(recorded_at_ms);",
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO knowledge_meta(key, value) VALUES('schema_version', ?1)",
+            params![KNOWLEDGE_SCHEMA_VERSION.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 fn store_fact_candidate(
     conn: &Connection,
     session_id: &str,
     created_at_ms: i64,
+    recorded_at_ms: Option<i64>,
     candidate: &KnowledgeFactCandidate,
     ontology: &KnowledgeOntology,
 ) -> Result<Option<KnowledgeFactRecord>> {
@@ -1272,6 +1393,12 @@ fn store_fact_candidate(
             created_at_ms,
         ],
     )?;
+    if let Some(recorded) = recorded_at_ms {
+        conn.execute(
+            "UPDATE knowledge_facts SET recorded_at_ms=?2 WHERE id=?1",
+            params![fact_id, recorded],
+        )?;
+    }
     insert_graph_projection(
         conn,
         &fact_id,
@@ -2647,12 +2774,30 @@ fn load_facts_for_query(
     conn: &Connection,
     normalized_query: &str,
     relation: Option<&str>,
+    as_of: Option<(i64, i64)>,
 ) -> Result<Vec<KnowledgeFactRecord>> {
     let like = format!("%{normalized_query}%");
-    let mut stmt = conn.prepare(
+    let time_filter = if as_of.is_some() {
+        if !temporal_schema(conn)? {
+            return Ok(Vec::new());
+        }
+        "AND f.recorded_at_ms <= ?5 AND f.valid_from_ms <= ?4
+                AND (f.valid_to_ms IS NULL OR f.valid_to_ms > ?4)
+                AND NOT EXISTS (
+                    SELECT 1 FROM knowledge_edges e
+                    JOIN knowledge_edge_invalidations i ON i.edge_id=e.id
+                    WHERE e.fact_id=f.id AND i.recorded_at_ms <= ?5
+                      AND (i.valid_from_ms IS NULL OR i.valid_from_ms <= ?4)
+                      AND (i.valid_to_ms IS NULL OR i.valid_to_ms > ?4)
+                )"
+    } else {
+        "AND ?4 IS NULL AND ?5 IS NULL"
+    };
+    let mut stmt = conn.prepare(&format!(
         "SELECT id
-         FROM knowledge_facts
+         FROM knowledge_facts f
          WHERE (?1 IS NULL OR relation = ?1)
+           {time_filter}
            AND (
                 LOWER(subject_name) = ?2
              OR LOWER(subject_name) LIKE ?3
@@ -2663,12 +2808,19 @@ fn load_facts_for_query(
              OR LOWER(subject_aliases_text) LIKE ?3
              OR LOWER(object_aliases_text) LIKE ?3
              OR LOWER(entity_hints_text) LIKE ?3
-           )",
-    )?;
+           ) ORDER BY f.id"
+    ))?;
     let ids = stmt
-        .query_map(params![relation, normalized_query, like], |row| {
-            row.get::<_, String>(0)
-        })?
+        .query_map(
+            params![
+                relation,
+                normalized_query,
+                like,
+                as_of.map(|t| t.0),
+                as_of.map(|t| t.1)
+            ],
+            |row| row.get::<_, String>(0),
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     load_facts_by_ids(conn, &ids)
 }
@@ -3230,6 +3382,42 @@ mod tests {
         )?;
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].relation, "implements");
+        Ok(())
+    }
+
+    #[test]
+    fn temporal_correction_uses_import_time_and_preserves_earlier_answers() -> Result<()> {
+        let state = TempDir::new()?;
+        let store = KnowledgeStore::new(state.path());
+        let location = |path: &str, from| KnowledgeFactCandidate {
+            subject_type_hint: Some("symbol".into()),
+            object_type_hint: Some("file".into()),
+            object_entity: Some(path.into()),
+            valid_from_ms: Some(from),
+            ..candidate("endpoint", "located_in", path, path)
+        };
+        let first = location("src/a.rs", 5);
+        let second = location("src/b.rs", 15);
+        store.store_recorded("a", 1, &[first], None, Some(10))?;
+        store.store_recorded("b", 2, std::slice::from_ref(&second), None, Some(30))?;
+        store.store_recorded("b", 2, &[second], None, Some(50))?;
+        let at = |v, k| store.query_facts_at("endpoint", Some("located_in"), v, k, 10);
+        assert!(at(20, 9)?.is_empty());
+        let before = at(20, 20)?;
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].object_text, "src/a.rs");
+        assert_eq!(before[0].invalidated_at_ms, None);
+        assert_eq!(before[0].updated_at_ms, 1);
+        assert_eq!(at(14, 40)?[0].object_text, "src/a.rs");
+        assert_eq!(at(15, 30)?[0].object_text, "src/b.rs");
+        let now = at(20, 40)?;
+        assert_eq!(now.len(), 1);
+        assert_eq!(now[0].object_text, "src/b.rs");
+        assert_eq!(store.query_facts("endpoint", None, 10, 0)?.total, 2);
+        let other = TempDir::new()?;
+        assert!(KnowledgeStore::new(other.path())
+            .query_facts_at("endpoint", None, 20, 40, 10)?
+            .is_empty());
         Ok(())
     }
 
