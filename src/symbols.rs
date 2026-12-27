@@ -10,6 +10,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
@@ -1890,6 +1891,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lineage_matching_is_opt_in_and_rejects_ambiguous_overloads() {
+        let before = vec![SymbolItem {
+            symbol_id: "repo:file.rs#1".into(),
+            name: "old_name".into(),
+            kind: "function".into(),
+            range: SymbolRange {
+                start_line: 1,
+                start_col: 1,
+                end_line: 1,
+                end_col: 20,
+            },
+            signature: Some("fn old_name(x: u32) -> u32".into()),
+        }];
+        let after = vec![SymbolItem {
+            symbol_id: "repo:new.rs#4".into(),
+            name: "new_name".into(),
+            kind: "function".into(),
+            range: SymbolRange {
+                start_line: 4,
+                start_col: 1,
+                end_line: 4,
+                end_col: 20,
+            },
+            signature: Some("fn new_name(x: u32) -> u32".into()),
+        }];
+        let context = [
+            ("repo:file.rs#1".into(), "module::scope".into()),
+            ("repo:new.rs#4".into(), "module::scope".into()),
+        ]
+        .into_iter()
+        .collect();
+        let matches = match_symbol_lineages("repo", &before, &after, &context, &context);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].before_symbol_id, "repo:file.rs#1");
+        assert_eq!(matches[0].after_symbol_id, "repo:new.rs#4");
+
+        let mut ambiguous = after.clone();
+        ambiguous.push(SymbolItem {
+            symbol_id: "repo:other.rs#8".into(),
+            ..ambiguous[0].clone()
+        });
+        assert!(match_symbol_lineages("repo", &before, &ambiguous, &context, &context).is_empty());
+        assert!(match_symbol_lineages(
+            "repo",
+            &before,
+            &[SymbolItem {
+                signature: None,
+                ..after[0].clone()
+            }],
+            &context,
+            &context,
+        )
+        .is_empty());
+        let unrelated = [("repo:new.rs#4".into(), "other::scope".into())]
+            .into_iter()
+            .collect();
+        assert!(match_symbol_lineages("repo", &before, &after, &context, &unrelated).is_empty());
+    }
+
+    #[test]
     fn symbol_lookup_tracks_limits_and_local_and_external_commits() -> Result<()> {
         let repo = tempfile::TempDir::new()?;
         let state = tempfile::TempDir::new()?;
@@ -2234,6 +2295,113 @@ fn make_symbol_id(
         "{repo_id}:{file}#{}:{}-{}:{}:{kind}:{name}",
         range.start_line, range.start_col, range.end_line, range.end_col
     )
+}
+
+/// A lineage result is produced only by an explicit comparison of two symbol
+/// snapshots. Physical `symbol_id` values remain unchanged in both snapshots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolLineageMatch {
+    pub before_symbol_id: String,
+    pub after_symbol_id: String,
+    pub lineage_id: String,
+}
+
+fn normalize_identifier(signature: &str, name: &str) -> Option<String> {
+    let mut output = String::with_capacity(signature.len());
+    let mut occurrences = 0;
+    let mut token = String::new();
+    let flush = |token: &mut String, output: &mut String, occurrences: &mut usize| {
+        if token == name {
+            output.push('_');
+            *occurrences += 1;
+        } else {
+            output.push_str(token);
+        }
+        token.clear();
+    };
+    for ch in signature.chars() {
+        if ch == '_' || ch.is_ascii_alphanumeric() {
+            token.push(ch);
+        } else {
+            flush(&mut token, &mut output, &mut occurrences);
+            output.push(ch);
+        }
+    }
+    flush(&mut token, &mut output, &mut occurrences);
+    (occurrences == 1).then_some(output)
+}
+
+fn lineage_shape(kind: &str, name: &str, signature: Option<&str>) -> Option<String> {
+    let signature = signature?.trim();
+    if signature.is_empty() {
+        return None;
+    }
+    let shape = normalize_identifier(signature, name)?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!shape.is_empty()).then(|| format!("{kind}\0{shape}"))
+}
+
+/// Match a before/after pair without guessing through collisions.
+///
+/// The caller must pass snapshots from one repository. A match is returned
+/// only when exactly one candidate exists on each side for a normalized
+/// declaration shape. Duplicate overloads and missing signatures are omitted.
+pub fn match_symbol_lineages(
+    repo_id: &str,
+    before: &[SymbolItem],
+    after: &[SymbolItem],
+    before_context: &std::collections::BTreeMap<String, String>,
+    after_context: &std::collections::BTreeMap<String, String>,
+) -> Vec<SymbolLineageMatch> {
+    use std::collections::BTreeMap;
+    let mut left: BTreeMap<String, Vec<&SymbolItem>> = BTreeMap::new();
+    let mut right: BTreeMap<String, Vec<&SymbolItem>> = BTreeMap::new();
+    let prefix = format!("{repo_id}:");
+    for symbol in before {
+        if !symbol.symbol_id.starts_with(&prefix) {
+            continue;
+        }
+        if let Some(shape) = lineage_shape(&symbol.kind, &symbol.name, symbol.signature.as_deref())
+        {
+            left.entry(shape).or_default().push(symbol);
+        }
+    }
+    for symbol in after {
+        if !symbol.symbol_id.starts_with(&prefix) {
+            continue;
+        }
+        if let Some(shape) = lineage_shape(&symbol.kind, &symbol.name, symbol.signature.as_deref())
+        {
+            right.entry(shape).or_default().push(symbol);
+        }
+    }
+    left.into_iter()
+        .filter_map(|(shape, symbols)| {
+            let candidates = right.get(&shape)?;
+            if symbols.len() != 1 || candidates.len() != 1 {
+                return None;
+            }
+            let before_context = before_context.get(&symbols[0].symbol_id)?;
+            let after_context = after_context.get(&candidates[0].symbol_id)?;
+            if before_context != after_context {
+                return None;
+            }
+            let mut digest = Sha256::new();
+            digest.update(repo_id.as_bytes());
+            digest.update([0]);
+            digest.update(shape.as_bytes());
+            digest.update([0]);
+            digest.update((before_context.len() as u64).to_le_bytes());
+            digest.update(before_context.as_bytes());
+            Some(SymbolLineageMatch {
+                before_symbol_id: symbols[0].symbol_id.clone(),
+                after_symbol_id: candidates[0].symbol_id.clone(),
+                lineage_id: format!("lineage-{}", hex::encode(digest.finalize())),
+            })
+        })
+        .collect()
 }
 
 fn make_symbol(
