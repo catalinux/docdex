@@ -430,12 +430,60 @@ pub fn repo_id_for_root(repo_root: &Path) -> Result<String> {
     crate::repo_manager::repo_fingerprint_sha256(repo_root)
 }
 
+// Search shares one SQLite connection. Avoid holding it for another LIKE scan
+// on a repeated query. Both counters must come from that same connection:
+// total_changes covers our writes, data_version covers other connections.
+#[derive(Default)]
+struct SymbolLookupCache {
+    version: (i64, i64),
+    entries: BTreeMap<(Vec<String>, usize, usize), Vec<SymbolSearchMatch>>,
+}
+
+impl SymbolLookupCache {
+    fn refresh(&mut self, conn: &Connection) -> Result<()> {
+        let version = conn
+            .prepare_cached("SELECT total_changes(), data_version FROM pragma_data_version")?
+            .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        if self.version != version {
+            self.entries.clear();
+            self.version = version;
+        }
+        Ok(())
+    }
+
+    fn insert(&mut self, key: (Vec<String>, usize, usize), matches: &[SymbolSearchMatch]) {
+        // Bound both the number of records and variable-length payloads.
+        let bytes: usize = matches
+            .iter()
+            .map(|m| {
+                m.file.len()
+                    + m.symbols
+                        .iter()
+                        .map(|s| {
+                            s.symbol_id.len()
+                                + s.name.len()
+                                + s.kind.len()
+                                + s.signature.as_ref().map_or(0, String::len)
+                        })
+                        .sum::<usize>()
+            })
+            .sum();
+        if bytes <= 16 * 1024 {
+            if self.entries.len() >= 512 {
+                self.entries.clear();
+            }
+            self.entries.insert(key, matches.to_vec());
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct SymbolsStore {
     repo_id: String,
     db_path: PathBuf,
     legacy_db_path: Option<PathBuf>,
     connection: std::sync::Arc<parking_lot::Mutex<Option<Connection>>>,
+    lookup: std::sync::Arc<parking_lot::Mutex<SymbolLookupCache>>,
 }
 
 impl SymbolsStore {
@@ -456,6 +504,7 @@ impl SymbolsStore {
             db_path,
             legacy_db_path,
             connection: std::sync::Arc::new(parking_lot::Mutex::new(None)),
+            lookup: Default::default(),
         };
         store.ensure_schema_version()?;
         Ok(store)
@@ -833,6 +882,16 @@ impl SymbolsStore {
             return Ok(Vec::new());
         }
         let max_rows = max_files.saturating_mul(max_symbols_per_file).max(1);
+        let conn = self.connection()?;
+        let cache_key = (max_rows <= 64 && query.len() <= 512 && conn.is_autocommit())
+            .then(|| (tokens.clone(), max_files, max_symbols_per_file));
+        if let Some(key) = &cache_key {
+            let mut cache = self.lookup.lock();
+            cache.refresh(&conn)?;
+            if let Some(matches) = cache.entries.get(key) {
+                return Ok(matches.clone());
+            }
+        }
         let mut clauses = Vec::new();
         for idx in 0..tokens.len() {
             let param = idx + 1;
@@ -847,7 +906,6 @@ impl SymbolsStore {
             clauses.join(" OR "),
             max_rows
         );
-        let conn = self.connection()?;
         let mut stmt = conn
             .prepare_cached(&sql)
             .context("prepare symbols search")?;
@@ -913,6 +971,9 @@ impl SymbolsStore {
         for (file, mut symbols) in matches {
             symbols.sort_by(|a, b| a.symbol_id.cmp(&b.symbol_id));
             results.push(SymbolSearchMatch { file, symbols });
+        }
+        if let Some(key) = cache_key {
+            self.lookup.lock().insert(key, &results);
         }
         Ok(results)
     }
@@ -1827,6 +1888,32 @@ pub(crate) fn current_parser_versions() -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symbol_lookup_tracks_limits_and_local_and_external_commits() -> Result<()> {
+        let repo = tempfile::TempDir::new()?;
+        let state = tempfile::TempDir::new()?;
+        let store = SymbolsStore::new(repo.path(), state.path())?;
+        let lookup = |files, symbols| store.search_symbols("read_note", files, symbols);
+        assert!(lookup(2, 2)?.is_empty());
+        store.connection()?.execute_batch(
+            "INSERT INTO symbols (file_path,name,kind,line_start,start_col,line_end,end_col)
+             VALUES ('a.rs','read_note','fn',1,1,1,10),
+                    ('a.rs','read_notes','fn',2,1,2,10),
+                    ('b.rs','read_note','fn',3,1,3,10);",
+        )?;
+        assert_eq!(lookup(2, 2)?.len(), 2);
+        assert_eq!(lookup(1, 2)?[0].symbols.len(), 2);
+        assert_eq!(lookup(1, 1)?[0].symbols.len(), 1);
+        let writer = Connection::open(&store.db_path)?;
+        writer.execute("DELETE FROM symbols WHERE file_path='a.rs'", [])?;
+        let found = lookup(2, 2)?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].file, "b.rs");
+        store.reset()?;
+        assert!(lookup(2, 2)?.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn symbol_search_preserves_case_and_literal_underscore_matching() -> Result<()> {

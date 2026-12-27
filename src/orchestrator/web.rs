@@ -1537,9 +1537,13 @@ async fn filter_local_content(
     // once per hit and use the same test on every fallback path.
     let keep = |hit: &Hit| {
         hit_match_stats(query, &query_tokens, hit).is_some_and(|(matched, ratio)| {
-            matched >= min_required
-                && min_ratio.is_none_or(|min| ratio >= min)
-                && (!code_intent || hit_has_code_markers(hit))
+            // A verified, corroborated path or exact named declaration is
+            // evidence beyond the bounded excerpt. Still require a visible
+            // query term and leave the normal overlap test intact otherwise.
+            (matched > 0 && hit.has_verified_keyword_match())
+                || matched >= min_required
+                    && min_ratio.is_none_or(|min| ratio >= min)
+                    && (!code_intent || hit_has_code_markers(hit))
         })
     };
     let rank = |mut selected: Vec<Hit>| {

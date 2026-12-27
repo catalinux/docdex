@@ -265,8 +265,9 @@ const DEFAULT_EXCLUDED_RELATIVE_PREFIXES: &[&str] = &[
 const MAX_SUMMARY_CHARS: usize = 360;
 const MAX_SUMMARY_SEGMENTS: usize = 4;
 const MAX_SNIPPET_CHARS: usize = 420;
-const MAX_INDEXED_QUERY_SNIPPETS: usize = 128;
-const MAX_CACHED_QUERY_BYTES: usize = 4096;
+const SNIPPET_SHARDS: usize = 32;
+const MAX_INDEXED_QUERY_SNIPPETS: usize = 4096;
+const MAX_CACHED_QUERY_BYTES: usize = 512;
 const FALLBACK_PREVIEW_LINES: usize = 60;
 
 type IndexedQuerySnippet = (String, bool, usize, usize);
@@ -279,7 +280,7 @@ struct CachedQuerySnippet {
 }
 
 #[derive(Default)]
-struct QuerySnippetCache(Mutex<VecDeque<CachedQuerySnippet>>);
+struct QuerySnippetCache([Mutex<VecDeque<CachedQuerySnippet>>; SNIPPET_SHARDS]);
 
 impl QuerySnippetCache {
     fn get_or_compute(
@@ -292,18 +293,24 @@ impl QuerySnippetCache {
         if query.len() > MAX_CACHED_QUERY_BYTES {
             return compute();
         }
+        // Keep disjoint queries off the same lock without increasing the
+        // number of comparisons on a miss. Never hold a lock while scoring.
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        (address, query).hash(&mut hash);
+        let shard = &self.0[hash.finish() as usize % SNIPPET_SHARDS];
         let matches = |entry: &CachedQuerySnippet| {
             entry.generation == generation
                 && entry.address == address
                 && entry.query.as_ref() == query
         };
-        if let Some(entry) = self.0.lock().iter().rev().find(|entry| matches(entry)) {
+        if let Some(entry) = shard.lock().iter().rev().find(|entry| matches(entry)) {
             return Some(entry.snippet.clone());
         }
         let snippet = compute()?;
-        let mut entries = self.0.lock();
+        let mut entries = shard.lock();
         if !entries.iter().rev().any(matches) {
-            if entries.len() == MAX_INDEXED_QUERY_SNIPPETS {
+            if entries.len() == MAX_INDEXED_QUERY_SNIPPETS / SNIPPET_SHARDS {
                 entries.pop_front();
             }
             entries.push_back(CachedQuerySnippet {
@@ -595,6 +602,20 @@ pub struct Hit {
 }
 
 impl Hit {
+    fn keyword_match(&self) -> bool {
+        self.retrieval_explanation.as_ref().is_some_and(|e| {
+            e.signals
+                .iter()
+                .any(|s| s == KEYWORD_PATH || s == KEYWORD_NAME)
+        })
+    }
+
+    pub(crate) fn has_verified_keyword_match(&self) -> bool {
+        self.content_verification == ContentVerification::Verified
+            && matches!(self.snippet_origin, Some(SearchSnippetOrigin::Query))
+            && self.keyword_match()
+    }
+
     // Relevance checks tokenize excerpts again. Only expand the declaration
     // line selected by the index, and keep the original snippet intact.
     pub(crate) fn matched_declaration_words(&self) -> Option<String> {
@@ -630,6 +651,8 @@ impl Hit {
 
 const CONJUNCTIVE_TABLE_MATCH: &str = "table_conjunction_match";
 const COMPACT_DECLARATION: &str = "compact_declaration_match";
+const KEYWORD_PATH: &str = "focused_path_components";
+const KEYWORD_NAME: &str = "focused_named_declaration";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -2109,6 +2132,78 @@ impl Indexer {
                 }
             }
         }
+        let keywords = if focused
+            && kind == "description"
+            && !is_conjunction
+            && matches!(query_meta.rewrite, QueryRewrite::None)
+        {
+            focus::Keywords::parse(raw)
+        } else {
+            None
+        };
+        let keyword_start = top_docs.len();
+        if let Some(hints) = &keywords {
+            let mut nominate = |q: &dyn Query, cap| -> Result<bool> {
+                let docs = searcher.search(q, &TopDocs::with_limit(cap))?;
+                let full = docs.len() == cap;
+                for (_, addr) in docs {
+                    if !top_docs.iter().any(|(_, doc)| *doc == addr) {
+                        top_docs.push((0.0, addr));
+                    }
+                }
+                Ok(full)
+            };
+            for name in hints.names.iter().take(2) {
+                let mut terms: Vec<_> = name
+                    .split('_')
+                    .filter(|w| !w.is_empty())
+                    .map(|w| Term::from_field_text(self.body_field, &w.to_ascii_lowercase()))
+                    .collect();
+                let full = if terms.len() > 1 {
+                    nominate(&tantivy::query::PhraseQuery::new(terms.clone()), 16)?
+                } else {
+                    nominate(
+                        &tantivy::query::TermQuery::new(
+                            terms[0].clone(),
+                            tantivy::schema::IndexRecordOption::Basic,
+                        ),
+                        16,
+                    )?
+                };
+                // Frequent calls can crowd out a definition. A declaration
+                // probe still has to pass the exact name and line checks.
+                if full {
+                    terms.insert(0, Term::from_field_text(self.body_field, "fn"));
+                    nominate(&tantivy::query::PhraseQuery::new(terms), 8)?;
+                }
+            }
+            if hints.names.is_empty() {
+                // Paths are indexed as whole strings. Bound both the manifest
+                // scan and exact probes, and release the lock before I/O.
+                let mut buckets: [Vec<String>; 4] = Default::default();
+                if let Some(files) = self.file_stamps.lock().as_ref() {
+                    for path in files.keys().take(8192) {
+                        let priority = hints.priority(path);
+                        if priority > 0 {
+                            let bucket = &mut buckets[priority as usize - 1];
+                            if bucket.len() < 12 {
+                                bucket.push(path.clone());
+                            }
+                        }
+                    }
+                }
+                for path in buckets.into_iter().rev().flatten().take(24) {
+                    let term = Term::from_field_text(self.doc_id_field, &path);
+                    nominate(
+                        &tantivy::query::TermQuery::new(
+                            term,
+                            tantivy::schema::IndexRecordOption::Basic,
+                        ),
+                        1,
+                    )?;
+                }
+            }
+        }
         let alias = if rerank && kind == "path" && self.indexed_stamp(&normalized).is_none() {
             self.local_alias(&normalized)
         } else {
@@ -2184,14 +2279,31 @@ impl Indexer {
                 let kind = self.document_kind_from_doc(&retrieved, &rel_path);
                 let mut type_match = false;
                 let mut declaration_line = None;
+                let mut keyword_signal = None;
                 let mut bytes = 0;
                 let mut info = None;
                 if rerank {
                     let body_text = self.document_body_text(&retrieved, &rel_path)?;
                     bytes = body_text.len();
-                    if compact_docs.contains(&addr) {
+                    if let Some(hints) = &keywords {
                         if kind == DocumentKind::Code {
+                            declaration_line = hints.named_line(&body_text);
+                        }
+                        if declaration_line.is_some() {
+                            keyword_signal = Some(KEYWORD_NAME);
+                        } else if doc_id == rel_path && hints.supports(&rel_path, &body_text, kind)
+                        {
+                            keyword_signal = Some(KEYWORD_PATH);
+                        } else if position >= keyword_start {
+                            return Ok(Candidate::Skip(bytes));
+                        }
+                    }
+                    if compact_docs.contains(&addr) {
+                        if kind == DocumentKind::Code && declaration_line.is_none() {
                             declaration_line = focus::declaration_line(&body_text, phrase);
+                            if declaration_line.is_some() {
+                                keyword_signal = None;
+                            }
                         }
                         if position >= compact_start && declaration_line.is_none() {
                             return Ok(Candidate::Skip(bytes));
@@ -2200,7 +2312,7 @@ impl Indexer {
                     if let Some(plan) = &focus {
                         if let Some(weight) = plan.score(&rel_path, &body_text, kind) {
                             score = weight * 3.0 + score * 0.1;
-                        } else if declaration_line.is_none() {
+                        } else if declaration_line.is_none() && keyword_signal.is_none() {
                             return Ok(Candidate::Unsupported(bytes));
                         }
                     } else if kind == DocumentKind::Code
@@ -2213,7 +2325,7 @@ impl Indexer {
                         score += top_score;
                         type_match = true;
                     }
-                    if declaration_line.is_some() {
+                    if declaration_line.is_some() && keyword_signal.is_none() {
                         // A standalone compact lookup can have no original BM25 hit.
                         score += top_score + 1.0;
                     }
@@ -2240,7 +2352,12 @@ impl Indexer {
                 let score_breakdown = Some(build_hit_score_breakdown(score, 0.0, 0.0));
                 let provenance = Some(build_hit_provenance(&doc_id, &rel_path, &path, None, None));
                 let mut signals = vec!["bm25_query_match".to_string()];
-                if declaration_line.is_some() {
+                if let Some(signal) = keyword_signal {
+                    if position >= keyword_start {
+                        signals.clear();
+                    }
+                    signals.push(signal.into());
+                } else if declaration_line.is_some() {
                     if position >= compact_start {
                         signals.clear();
                     }
@@ -2249,7 +2366,7 @@ impl Indexer {
                 if type_match {
                     signals.push("lexical_type_declaration".into());
                 }
-                if focus.is_some() {
+                if focus.is_some() && position < keyword_start {
                     if (original_len..compact_start).contains(&position) {
                         signals[0] = "normalized_pair_match".into();
                     }
@@ -2325,6 +2442,26 @@ impl Indexer {
             candidate_bytes = candidate_bytes.saturating_add(bytes);
         }
         sort_hits_deterministically(&mut results);
+        // Bring corroborated candidates into contention without displacing
+        // the strongest lexical matches. Origin and duplicate penalties still
+        // apply to every candidate, including the additional probes.
+        if let Some(hints) = keywords.as_ref().filter(|_| results.len() > 5) {
+            let floor = results[5].score;
+            let step = ((results[4].score - floor) / 5.0).max(f32::EPSILON * floor);
+            for hit in &mut results[5..] {
+                if hit.keyword_match() {
+                    let priority: u8 = match hints.priority(&hit.rel_path) {
+                        // Single-directory matches require a compound
+                        // declaration. Prefer those to paths alone.
+                        1 if hints.names.is_empty() => 1,
+                        3 if hints.names.is_empty() => 3,
+                        _ => 4,
+                    };
+                    hit.score = hit.score.max(floor + step * f32::from(priority));
+                }
+            }
+            sort_hits_deterministically(&mut results);
+        }
         annotate_hits(&mut results);
         if rerank {
             generated::rank(&mut results, evidence, exact, truncated, candidate_bytes);
@@ -5349,10 +5486,13 @@ mod snippet_integrity_tests {
             )),
             snippet("different address")
         );
-        for doc in 0..MAX_INDEXED_QUERY_SNIPPETS as u32 {
+        for doc in 0..(2 * MAX_INDEXED_QUERY_SNIPPETS) as u32 {
             cache.get_or_compute(3, DocAddress::new(0, doc), "help", || snippet("current"));
         }
-        assert_eq!(cache.0.lock().len(), MAX_INDEXED_QUERY_SNIPPETS);
+        assert_eq!(
+            cache.0.iter().map(|s| s.lock().len()).sum::<usize>(),
+            MAX_INDEXED_QUERY_SNIPPETS
+        );
         assert_eq!(
             cache.get_or_compute(1, address, "help", || snippet("recomputed")),
             snippet("recomputed")

@@ -1,6 +1,150 @@
 //! Experimental reranking for plain English descriptions, on the pinned lexical snapshot.
 use super::DocumentKind;
 
+// A keyword query can name a source file by its component words or mix
+// explicit identifiers with prose. Keep operators and structured input on
+// the normal parser path.
+pub(super) struct Keywords<'a> {
+    terms: Vec<String>,
+    acronyms: u64,
+    pub names: Vec<&'a str>,
+    option: Option<&'a str>,
+}
+
+impl<'a> Keywords<'a> {
+    pub fn parse(raw: &'a str) -> Option<Self> {
+        if raw.len() > 160 || !raw.contains(' ') {
+            return None;
+        }
+        let mut terms = Vec::new();
+        let mut acronyms = 0;
+        let mut names = Vec::new();
+        let mut option = None;
+        for word in raw.split_ascii_whitespace() {
+            if matches!(word.as_bytes(), [b'-', b'a'..=b'z' | b'A'..=b'Z']) && option.is_none() {
+                option = Some(word);
+                continue;
+            }
+            if matches!(word, "AND" | "OR" | "NOT")
+                || !word.starts_with(|c: char| c.is_ascii_alphanumeric())
+                || !word
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            {
+                return None;
+            }
+            if identifier_hint("symbol", word).is_some()
+                && word.len() >= 5
+                && !names.contains(&word)
+            {
+                names.push(word);
+            }
+            if word.len() >= 3 && !word.contains(['_', '-']) {
+                let term = word.to_ascii_lowercase();
+                if matches!(
+                    term.as_str(),
+                    "example" | "examples" | "sample" | "samples" | "snippet" | "snippets"
+                ) {
+                    return None;
+                }
+                if !matches!(
+                    term.as_str(),
+                    "and" | "for" | "the" | "from" | "with" | "into"
+                ) && !terms.contains(&term)
+                {
+                    if word.bytes().all(|b| b.is_ascii_uppercase()) {
+                        acronyms |= 1 << terms.len();
+                    }
+                    terms.push(term);
+                }
+            }
+        }
+        if option.is_some() && names.len() != 2 {
+            return None;
+        }
+        (terms.len() >= 2 || !names.is_empty()).then_some(Self {
+            terms,
+            acronyms,
+            names,
+            option,
+        })
+    }
+
+    pub fn named_line(&self, body: &str) -> Option<usize> {
+        // A short CLI flag looks like a unary exclusion. Require two
+        // independent declarations plus the quoted flag in the same source.
+        if let Some(flag) = self.option {
+            if !body.contains(&format!("\"{flag}\"")) {
+                return None;
+            }
+            identifier_line(body, self.names[1])?;
+            return identifier_line(body, self.names[0]).map(|(line, _)| line);
+        }
+        self.names
+            .iter()
+            .find_map(|name| identifier_line(body, name).map(|(line, _)| line))
+    }
+
+    // Only nominate file stems and multiple distinct path components. The
+    // stored document still has to corroborate the hint on this searcher.
+    fn mask(&self, text: &str) -> u64 {
+        // The 160-byte limit and minimum term length bound this to 40 bits.
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|s| s.len() >= 3)
+            .filter_map(|s| self.terms.iter().position(|t| t.eq_ignore_ascii_case(s)))
+            .fold(0, |mask, i| mask | (1 << i))
+    }
+
+    fn path_mask(&self, path: &str) -> (u64, bool) {
+        let base = path.rsplit_once('.').map_or(path, |(base, _)| base);
+        let file = base.rsplit('/').next().unwrap_or(base);
+        (
+            self.mask(base),
+            self.terms.iter().any(|t| t.eq_ignore_ascii_case(file)),
+        )
+    }
+
+    pub fn priority(&self, path: &str) -> u8 {
+        let (mask, file) = self.path_mask(path);
+        if mask.count_ones() >= 2 {
+            return if file { 4 } else { 3 };
+        }
+        // An acronym may identify a module rather than a file. Only a
+        // matching declaration can subsequently qualify this candidate.
+        if mask & self.acronyms != 0
+            && path.rsplit_once('/').is_some_and(|(dir, _)| {
+                dir.split('/')
+                    .any(|part| part.contains('_') && self.mask(part) & mask != 0)
+            })
+        {
+            return 2;
+        }
+        u8::from(file)
+    }
+
+    pub fn supports(&self, path: &str, body: &str, kind: DocumentKind) -> bool {
+        if !self.names.is_empty() || self.terms.len() < 2 {
+            return false;
+        }
+        let (path_mask, file) = self.path_mask(path);
+        if path_mask == 0 {
+            return false;
+        }
+        if path_mask.count_ones() == 1 && !file {
+            // A directory alone is weak. Require a declaration containing
+            // two other distinct terms of the request.
+            return kind == DocumentKind::Code
+                && body.lines().filter_map(declared_name).any(|name| {
+                    name.contains('_') && (self.mask(name) & !path_mask).count_ones() >= 2
+                });
+        }
+        let body_mask = self.mask(body);
+        body_mask != 0
+            && (path_mask | body_mask).count_ones() as usize
+                >= self.terms.len().div_ceil(2).clamp(2, 4)
+    }
+}
+
 pub(super) struct Focus {
     terms: Vec<String>,
     namespaces: Vec<String>,
@@ -531,6 +675,113 @@ impl Focus {
 mod tests {
     use super::*;
     use crate::index::{generated::Mode, IndexConfig, Indexer};
+
+    #[test]
+    fn keyword_paths_require_independent_evidence() {
+        let query = Keywords::parse("warehouse invoices archive status").unwrap();
+        assert!(query.supports("warehouse/invoices.md", "Archive", DocumentKind::Doc));
+        assert!(!query.supports("warehouse/invoices.md", "Other topic", DocumentKind::Doc));
+        assert!(query.supports("invoices.rs", "fn archive() {}", DocumentKind::Code));
+        assert!(!query.supports("invoices.rs", "// invoices", DocumentKind::Code));
+        assert!(query.supports(
+            "warehouse/manage.rs",
+            "fn archive_invoices() {}",
+            DocumentKind::Code
+        ));
+        assert!(!query.supports(
+            "warehouse/manage.rs",
+            "archive_invoices();",
+            DocumentKind::Code
+        ));
+        assert!(!query.supports(
+            "warehouse/manage.rs",
+            "fn archive_archive() {}",
+            DocumentKind::Code
+        ));
+        for raw in [
+            "read AND write",
+            "status -removed",
+            "body:send queue",
+            "at worker (src/a.rs:4)",
+            "invoice \"status\"",
+        ] {
+            assert!(Keywords::parse(raw).is_none());
+        }
+    }
+
+    #[test]
+    fn short_options_need_two_distinct_named_declarations_and_a_literal() {
+        for raw in [
+            "read_item -r",
+            "read_item read_item -r",
+            "read_item write_item -remove",
+        ] {
+            assert!(Keywords::parse(raw).is_none());
+        }
+        let query = Keywords::parse("read_item write_item -r").unwrap();
+        let body = "fn read_item() {}\nfn write_item() {}";
+        assert_eq!(query.named_line(body), None);
+        assert_eq!(
+            query.named_line("fn read_item() { write_item(\"-r\"); }"),
+            None
+        );
+        assert_eq!(
+            query.named_line(&format!("{body}\nconst FLAG: &str = \"-r\";")),
+            Some(0)
+        );
+    }
+
+    #[tokio::test]
+    async fn mixed_identifiers_and_path_hints_survive_only_on_verified_source() -> anyhow::Result<()>
+    {
+        use crate::orchestrator::web::{filter_local_hits_with_llm, QueryIntent};
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let folder = repo.path().join("warehouse");
+        std::fs::create_dir(&folder)?;
+        let file = folder.join("invoices.rs");
+        std::fs::write(
+            &file,
+            "fn archive_record() {}\nfn mark_record() { run(\"-r\"); }",
+        )?;
+        for i in 0..50 {
+            std::fs::write(
+                repo.path().join(format!("noise{i}.rs")),
+                "archive_record(); mark_record();",
+            )?;
+        }
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_owned()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(repo.path().to_owned(), config)?;
+        index.reindex_all_blocking()?;
+        for q in [
+            "archive_record mark_record -r",
+            "warehouse invoices archive pending",
+            "archive_record changes pending",
+        ] {
+            let hits = index.search_with_mode(q, 10, Mode::Focused)?.0;
+            let kept =
+                filter_local_hits_with_llm(q, QueryIntent::Code, hits, None, false, None, None)
+                    .await;
+            assert!(
+                kept.iter().any(
+                    |h| h.rel_path == "warehouse/invoices.rs" && h.has_verified_keyword_match()
+                ),
+                "{q}"
+            );
+        }
+        std::fs::write(file, "fn unrelated() {}")?;
+        let hits = index
+            .search_with_mode("warehouse invoices archive pending", 10, Mode::Focused)?
+            .0;
+        assert!(hits.iter().all(|h| h.rel_path != "warehouse/invoices.rs"));
+        Ok(())
+    }
 
     #[test]
     fn scan_preserves_word_positions_and_case_boundaries() {
