@@ -559,6 +559,21 @@ async fn serialized_tools_match_policy_with_and_without_client_capabilities() ->
                 baseline.difference(&advertised).collect::<Vec<_>>()
             );
         }
+        // T54 compares the wire catalog only after the T05 checks. Never export auth.
+        if let Some(dir) = std::env::var_os("DOCDEX_TEST_CATALOG_DIR") {
+            let dir = Path::new(&dir);
+            fs::create_dir_all(dir)?;
+            let catalog = json!({
+                "profile": session,
+                "protocolVersion": params.get("protocolVersion"),
+                "capabilities": params.get("capabilities"),
+                "tools": tools,
+            });
+            fs::write(
+                dir.join(format!("{session}.json")),
+                serde_json::to_vec_pretty(&catalog)?,
+            )?;
+        }
     }
     Ok(())
 }
