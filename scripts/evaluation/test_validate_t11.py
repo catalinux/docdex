@@ -61,6 +61,22 @@ class ReconciliationReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "digest"):
             validate(report, "linux")
 
+    def test_single_report_checks_the_expected_platform_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "report.json"
+            args = ["validate_t11.py", "--single"]
+            for platform in ("wsl", "linux", "windows"):
+                path.write_text(json.dumps(fixture(platform)), encoding="utf8")
+                with patch("sys.argv", args + ["--" + platform, str(path)]), \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    main()
+                    self.assertIn("single T11 report for " + platform, out.getvalue())
+            for extra in ([], ["--linux", str(path)], ["--linux", str(path), "--windows", str(path)]):
+                with self.subTest(extra=extra), patch("sys.argv", args + extra), \
+                        contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    main()
+                self.assertEqual(error.exception.code, 2)
+
     def test_cli_requires_independent_wsl_and_linux_reports(self):
         with tempfile.TemporaryDirectory() as root:
             wsl = Path(root) / "wsl.json"

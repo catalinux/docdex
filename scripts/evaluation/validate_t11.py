@@ -49,14 +49,21 @@ def validate(report, platform):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wsl", type=Path, required=True)
-    parser.add_argument("--linux", type=Path, required=True)
+    parser.add_argument("--single", action="store_true",
+                        help="Check one platform before upload. This does not verify cross-platform evidence.")
+    parser.add_argument("--wsl", type=Path)
+    parser.add_argument("--linux", type=Path)
     parser.add_argument("--windows", type=Path)
-    reports = vars(parser.parse_args())
+    args = parser.parse_args()
+    reports = {key: path for key, path in (("wsl", args.wsl), ("linux", args.linux),
+                                           ("windows", args.windows)) if path is not None}
+    if args.single:
+        if len(reports) != 1:
+            parser.error("--single requires exactly one platform report")
+    elif not args.wsl or not args.linux:
+        parser.error("cross-platform validation requires --wsl and --linux")
     seen = set()
     for platform, path in reports.items():
-        if path is None:
-            continue
         try:
             generations = validate(json.loads(path.read_text(encoding="utf8")), platform)
         except (OSError, ValueError) as error:
@@ -64,7 +71,8 @@ def main():
         if seen & generations:
             parser.error(f"{platform}: generation shared across reports")
         seen.update(generations)
-    print("Validated T11 reports for " + ", ".join(key for key, path in reports.items() if path))
+    label = "Validated single T11 report for " if args.single else "Validated T11 reports for "
+    print(label + ", ".join(reports))
 
 
 if __name__ == "__main__":

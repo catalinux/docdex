@@ -320,6 +320,10 @@ CARGO_TARGET_DIR="$run_dir/target" cargo test --locked --lib same_timestamp_and_
 test -s "$DOCDEX_T11_REPORT"
 ```
 
+CI checks each native report before upload. To check a single platform locally, run
+`python -B scripts/evaluation/validate_t11.py --single --linux "$LINUX_REPORT"`
+or use the corresponding `--windows` or `--wsl` option. This check alone cannot establish T11 parity.
+
 After both tests pass, supply their original JSON files. Add `--windows "$WINDOWS_REPORT"` to check all three together.
 
 ```sh
