@@ -24,7 +24,7 @@ SEED = 42
 PROBE_LIMIT = 40
 
 
-def load_requests(lines):
+def load_requests(lines, *, require_confirmed_negatives=False):
     """Missing expected means unjudged. Explicit null denotes a negative control."""
     samples = []
     seen = set()
@@ -34,41 +34,25 @@ def load_requests(lines):
         if not isinstance(query, str) or not query.strip() or query in seen:
             raise ValueError(f"invalid or duplicate query on line {number}")
         seen.add(query)
-        confirmed_negative = row.get("confirmed_negative", False)
-        if not isinstance(confirmed_negative, bool):
-            raise ValueError(f"invalid confirmed_negative on line {number}")
         if "expected" not in row:
             kind = "unjudged"
-            if confirmed_negative:
-                raise ValueError(f"unjudged query cannot be a confirmed negative on line {number}")
         elif row["expected"] is None:
             kind = "absent"
-            confirmed_negative = True
         else:
             kind = row.get("kind", "description")
             if (not isinstance(row["expected"], str) or not row["expected"]
                     or kind not in ("identifier", "terms", "description")):
                 raise ValueError(f"invalid target on line {number}")
-            if confirmed_negative:
-                raise ValueError(f"positive target cannot be a confirmed negative on line {number}")
-        samples.append(dict(query=query, expected=row.get("expected"), kind=kind,
-                            confirmed_negative=confirmed_negative))
+        if require_confirmed_negatives and kind == "absent" and row.get("confirmed_negative") is not True:
+            raise ValueError(f"negative control must set confirmed_negative=true on line {number}")
+        if "confirmed_negative" in row and not isinstance(row["confirmed_negative"], bool):
+            raise ValueError(f"invalid confirmed_negative on line {number}")
+        if "confirmed_negative" in row and row["confirmed_negative"] and kind != "absent":
+            raise ValueError(f"only negative controls can be confirmed on line {number}")
+        samples.append(dict(query=query, expected=row.get("expected"), kind=kind))
     if not samples:
         raise ValueError("empty replay")
     return samples
-
-
-def confirmed_negative_summary(samples, pages=None):
-    """Summarize explicitly confirmed negative controls without exposing queries."""
-    controls = [sample for sample in samples if sample["kind"] == "absent"]
-    if any(not sample.get("confirmed_negative", False) for sample in controls):
-        raise ValueError("negative controls must be explicitly confirmed")
-    result = dict(confirmed=len(controls))
-    if pages is not None:
-        selected = [page for sample, page in zip(samples, pages, strict=True)
-                    if sample["kind"] == "absent"]
-        result["false_positives"] = sum(size > 0 for _, size, _ in selected)
-    return result
 
 
 def percentile(samples, fraction):
@@ -249,7 +233,6 @@ def evaluate(binary, repo, history, repeats, *, diagnose=False):
                 for label, samples in (("history", history), ("controls", controls)):
                     print(mode, label, len(samples), flush=True)
                     result, pages = replay(clients, samples, repeats)
-                    result["negative_controls"] = confirmed_negative_summary(samples, pages)
                     mode_pages[label] = pages
                     if mode == "focused":
                         result.update(compare_pages(samples, baseline[label], pages))
@@ -274,11 +257,13 @@ def main():
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--diagnose-misses", action="store_true",
                         help="Probe focused history misses after timing, with direct and batch limits 10/40")
+    parser.add_argument("--require-confirmed-negatives", action="store_true",
+                        help="Require every expected-null history row to set confirmed_negative=true")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("use a new report path")
     with (nullcontext(sys.stdin) if args.queries == "-" else open(args.queries, encoding="utf8")) as lines:
-        history = load_requests(lines)
+        history = load_requests(lines, require_confirmed_negatives=args.require_confirmed_negatives)
     report = evaluate(args.binary.resolve(strict=True), args.repo.resolve(strict=True), history, args.repeats,
                       diagnose=args.diagnose_misses)
     with args.out.open("x", encoding="utf8") as file:

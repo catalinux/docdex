@@ -2,13 +2,14 @@ import json
 import os
 from copy import deepcopy
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
-from c4_concurrency import (check_probe_limits, compare_pages, connect_workers, confirmed_negative_summary,
-                            diagnose_misses, evaluate, load_requests, measure, percentile, quality, replay, search)
+from c4_concurrency import (check_probe_limits, compare_pages, connect_workers, diagnose_misses,
+                            evaluate, load_requests, main, measure, percentile, quality, replay, search)
 from daemon import serve
 from validate_c4 import EVIDENCE, TOKIO, check_history_report, history_latency
 
@@ -101,14 +102,14 @@ class ConcurrentSearchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_requests(invalid)
 
-    def test_confirmed_negative_metadata_is_strict_and_reported_without_query_text(self):
+    def test_confirmed_negative_opt_in_preserves_historical_shape_and_is_strict(self):
+        samples = load_requests(['{"query":"missing endpoint","expected":null}'])
+        self.assertEqual(samples, [dict(query="missing endpoint", expected=None, kind="absent")])
         samples = load_requests([
             '{"query":"missing endpoint","expected":null}',
             '{"query":"not a control","expected":null,"confirmed_negative":true}',
             '{"query":"lookup","expected":"api.rs"}',
         ])
-        summary = confirmed_negative_summary(samples, [(0, 0, "a"), (0, 2, "b"), (1, 1, "c")])
-        self.assertEqual(summary, {"confirmed": 2, "false_positives": 1})
         for line in (
                 '{"query":"u","confirmed_negative":true}',
                 '{"query":"p","expected":"x.rs","confirmed_negative":true}',
@@ -116,7 +117,31 @@ class ConcurrentSearchTests(unittest.TestCase):
         ):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 load_requests([line])
-        self.assertNotIn("missing endpoint", json.dumps(summary))
+        with self.assertRaisesRegex(ValueError, "confirmed_negative=true"):
+            load_requests(['{"query":"missing endpoint","expected":null}'],
+                          require_confirmed_negatives=True)
+        strict = load_requests([
+            '{"query":"missing endpoint","expected":null,"confirmed_negative":true}',
+        ], require_confirmed_negatives=True)
+        self.assertEqual(strict, [dict(query="missing endpoint", expected=None, kind="absent")])
+
+    def test_cli_opt_in_passes_strict_history_without_changing_digest_shape(self):
+        with tempfile.TemporaryDirectory() as root:
+            queries = Path(root) / "queries.jsonl"
+            out = Path(root) / "report.json"
+            queries.write_text(
+                '{"query":"missing endpoint","expected":null,"confirmed_negative":true}\n',
+                encoding="utf8",
+            )
+            with patch("sys.argv", [
+                    "c4_concurrency.py", "--binary", sys.executable, "--repo", ".",
+                    "--queries", str(queries), "--out", str(out),
+                    "--require-confirmed-negatives",
+            ]), patch("c4_concurrency.evaluate", return_value={"ok": True}) as run:
+                main()
+            history = run.call_args.args[2]
+            self.assertEqual(history, [dict(query="missing endpoint", expected=None, kind="absent")])
+            self.assertEqual(json.loads(out.read_text(encoding="utf8")), {"ok": True})
 
     def test_same_rank_with_a_different_excerpt_is_unstable(self):
         sample = dict(query="private query", expected="job.rs")
