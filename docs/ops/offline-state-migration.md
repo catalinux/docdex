@@ -8,10 +8,11 @@ Use the evaluation script with an explicit packaged executable and its SHA-256. 
 
 ```powershell
 python -B scripts/evaluation/t17_migration_blackbox.py `
-  --binary C:/path/to/docdexd.exe
+  --binary C:/path/to/docdexd.exe `
+  --sha256 <64-hex-digest>
 ```
 
-The JSON result identifies the exact executable and digest. The current local rehearsal uses `C:/tmp/dd-s1-3250429/target/debug/docdexd.exe`; a release or npm-packaged binary must be supplied explicitly for its own result.
+The script requires the expected SHA-256 and refuses to run on a mismatch. The JSON result repeats the exact executable and verified digest, so record both with the test evidence. A release or npm-packaged binary must be supplied explicitly for its own result.
 
 ## Prepare a private bundle
 
