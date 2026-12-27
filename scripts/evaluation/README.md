@@ -299,7 +299,7 @@ For a replay with manually reviewed negative controls, use
 For the published follow-up, run `python -B scripts/evaluation/validate_c4.py --history-report docs/roadmap/evidence/c4-history.json` or pass `-` to read JSON from stdin. This offline check compares two `focused` builds. It checks the reference binary, workload and corpus digests, direct history coverage, direct and batch controls, and timed call counts against the recorded protocol. It requires the public baseline `c4-concurrency.json`. The follow-up reports all 114 judged history targets in the first ten, recovering nine descriptions and three multi-term targets. There are no remaining direct misses in that aggregate. It cannot identify individual queries, establish why a target recovered, or verify historical batch ranks. Use the private replay below for new misses.
 
 The offline result includes `history_p95_ms` for 1, 4 and 8 clients. Compare
-`measurements` (sustained blocks) and `paired_waves` independently.
+`measurements` (blocks of synchronized waves) and `paired_waves` independently.
 `opposite_directions` flags a rise in one and a fall in the other. An unchanged
 value is neutral. This diagnostic alone cannot establish a speedup.
 
@@ -316,6 +316,43 @@ Read `modes.focused.history.misses.groups` starting with a positive `off10`. The
 | `not_observed` | Neither route returns the target through 40. Check the label and inspect candidate generation before drawing a conclusion about ranking. |
 
 Zero means absent from that page. Groups retain joint ranks and count each miss once. `in_direct40` and `in_batch10` can overlap. The five previously unresolved misses include the lost description. Compare new and cleared false positives separately for explicit negative controls. Unjudged history never supplies negatives. Use `p95_by_round_ms` to check variability. Client times include transport and cannot separate server queueing from execution.
+
+### Sustained C4 replay
+
+Use the two local release executables identified in [c4-history.json](../../docs/roadmap/evidence/c4-history.json).
+Run the workloads separately on an idle host. Supply a clean Docdex checkout at
+`4d00743df22cea4461c76e51b3266c90397e1d6c`, the private JSONL described above
+(`--queries -` reads stdin), and the checksum-pinned Tokio 1.50.0 archive.
+
+```sh
+python -B scripts/evaluation/c4_sustained.py --before BEFORE --after AFTER --repo CHECKOUT --queries PRIVATE.jsonl --seconds 60 --out docdex.json
+python -B scripts/evaluation/c4_sustained.py --before BEFORE --after AFTER --tokio-crate tokio-1.50.0.crate --seconds 60 --out tokio.json
+```
+
+Both daemons run in `focused` mode with separate indexes. A serial pass warms
+each build and records its own top ten for every query. Every subsequent
+`docdex_search` call must match the corresponding ordered page, including scores,
+line ranges and snippets. Relevance is scored against the original file labels.
+Unjudged requests count toward timing and stability only.
+
+Each client sends its next request after checking the preceding page. Only the
+start of a block is synchronized. Run 1, 4 and 8 clients in ascending order
+(before then after, seed 60), then descending (after then before, seed 61).
+Finish the current shuffled pass after reaching the minimum duration. Faster
+builds may complete more passes. The Docdex mix interleaves 310 historical
+requests and 194 controls. Tokio uses 44 controls on its own index.
+
+Pool individual RPC durations by group across both blocks for nearest-rank
+percentiles. Block throughput includes client work and the final drain.
+`mean_in_flight` divides total RPC time by elapsed time. The three p95 values
+per block group calls by start time across the entire mix. This closed-loop
+test measures warm client latency at fixed concurrency. It cannot predict
+queue growth at a fixed arrival rate or isolate server execution time.
+
+[c4-sustained.json](../../docs/roadmap/evidence/c4-sustained.json) contains the
+two aggregate reports under `docdex` and `tokio`. Keep private inputs outside Git.
+Run `python -B -m unittest discover -s scripts/evaluation -p test_c4_sustained.py`
+to check scheduling, coverage and consistency with the prior evidence offline.
 
 ### T11 watcher-free report validation
 

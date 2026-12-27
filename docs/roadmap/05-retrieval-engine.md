@@ -532,6 +532,48 @@ Pe istoric, diferenta p95 dintre moduri isi schimba semnul intre cele doua serii
 
 [Validarea offline](../../scripts/evaluation/validate_c4.py) verifica acoperirea si cele 27.980 de apeluri cronometrate. La unul si opt clienti, metodele indica evolutii opuse. Repetam blocurile sub sarcina controlata si verificam cazuri negative reale inainte de o schimbare a modului implicit.
 
+### C4 sub sarcina sustinuta
+
+Am repetat comparatia celor doua executabile release Windows `focused` din
+[raportul anterior](evidence/c4-history.json). Am folosit aceleasi versiuni ale
+proiectelor si aceleasi etichete. Fiecare client a trimis urmatoarea cerere
+dupa verificarea raspunsului, fara sa astepte ceilalti clienti. Dupa incalzire,
+am cronometrat 25.948 de apeluri `docdex_search` in 24 de blocuri de minimum
+60 de secunde, cu ordinea versiunilor inversata in a doua runda.
+
+**Relevanta.** Fiecare pagina a reprodus rezultatele seriale ale versiunii sale,
+inclusiv ordinea, scorurile si fragmentele. Pe istoric, Top 10 trece de la
+102 la 114 din 114, iar Top 1 de la 55 la 57. Controalele Docdex pastreaza
+186/186 in Top 10 si 178 pe primul loc. Tokio pastreaza 36/36 si 29 pe primul
+loc. Nicio tinta nu pierde pozitii. Toate cele 16 controale negative raman
+goale. Cele 196 de cereri istorice fara eticheta contribuie doar la masuratorile
+de performanta si stabilitate. Lipsesc in continuare negative reale confirmate
+de utilizatori.
+
+**Latenta si debit.** Fiecare pereche arata valorile inainte si dupa modificarile
+C4. Calculam p95 pe apelurile individuale din ambele runde. Debitul Docdex
+include istoricul si controalele amestecate. Tokio ruleaza separat.
+
+| Clienti | p95 istoric (ms) | p95 controale Docdex (ms) | p95 Tokio (ms) | Docdex (cereri/s) | Tokio (cereri/s) |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 272,0 → 221,5 | 219,4 → 225,5 | 89,0 → 71,7 | 11,52 → 11,90 | 22,02 → 22,84 |
+| 4 | 890,6 → 581,4 | 564,7 → 633,1 | 767,6 → 710,2 | 14,96 → 16,83 | 15,67 → 14,02 |
+| 8 | 1.714,0 → 1.188,5 | 1.487,5 → 1.397,9 | 2.283,1 → 2.820,0 | 15,46 → 16,61 | 11,38 → 8,91 |
+
+La opt clienti, p95 pe istoric scade in ambele runde. Pe Tokio scade de la
+5,25 la 2,67 s in prima si creste de la 1,66 la 3,77 s in a doua. In ultima
+treime a celui de-al doilea bloc al versiunii noi ajunge la 13,27 s.
+Au fost in medie intre 7,81 si 7,99 cereri in curs in blocurile cu opt clienti.
+Masina a fost partajata. Doua runde nu separa efectul versiunii de variatia
+incarcarii sistemului.
+
+**Decizie.** Pastram `off` implicit. Pe ambele proiecte, trecerea de la patru
+la opt clienti creste p95 fara sa imbunatateasca debitul versiunii noi.
+Prioritatea este repetarea pe o masina dedicata, cu masurarea separata a
+asteptarii si a executiei, incepand cu Tokio la opt clienti.
+
+[Raport agregat](evidence/c4-sustained.json) · [Protocol](../../scripts/evaluation/README.md#sustained-c4-replay)
+
 ### C4 si numele publice MCP
 
 **Proba exploratorie din 27 decembrie 2026.** La `64b6b09`, am ales cele 19 operatii consecutive din [rutarea MCP](../../src/mcp_server.rs#L1533) pana la [exportul DAG](../../src/mcp_server.rs#L2190). Pentru fiecare am urmarit apelul direct si am verificat definitia cu `docdex_symbols`. Tinta este fisierul care defineste functia apelata. Cele 57 de cautari individuale au folosit aceeasi generatie de index, cu `repo_only=true`, `compact=true` si limita 5.
