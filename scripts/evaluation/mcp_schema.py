@@ -3,6 +3,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+import re
 import tempfile
 
 from daemon import serve
@@ -10,8 +11,10 @@ from daemon import serve
 
 TYPES = ("null", "boolean", "integer", "number", "string", "array", "object")
 LIMITS = {"minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems"}
-KEYS = LIMITS | {"type", "description", "title", "default", "enum", "required", "properties",
+KEYS = LIMITS | {"type", "description", "title", "default", "enum", "required", "properties", "pattern",
                  "additionalProperties", "items", "uniqueItems"}
+# Only the ASCII identifier rule used by docdex_session_sync has known semantics here.
+SESSION_ID_PATTERN = "^[a-zA-Z0-9._:/@-]+$"
 MISSING = object()
 
 
@@ -35,9 +38,19 @@ def kind(value):
             dict: "object", type(None): "null"}[type(value)]
 
 
+def same_json(a, b):
+    # Python equates True and 1 even inside nested capability maps and array items.
+    if kind(a) != kind(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(same_json(v, b[k]) for k, v in a.items())
+    if isinstance(a, list):
+        return len(a) == len(b) and all(same_json(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def member(value, choices):
-    # JSON booleans and numbers are distinct even though True == 1 in Python.
-    return any(kind(value) == kind(other) and value == other for other in choices)
+    return any(same_json(value, other) for other in choices)
 
 
 def unsupported(schema, path):
@@ -46,6 +59,8 @@ def unsupported(schema, path):
     extra = schema.keys() - KEYS
     if extra:
         return pointer(path, min(extra))
+    if "pattern" in schema and schema["pattern"] != SESSION_ID_PATTERN:
+        return path + "/pattern"
     try:
         types(schema)
     except ValueError:
@@ -94,7 +109,8 @@ def accepts(schema, value):
                 and (not schema.get("uniqueItems") or all(
                     not member(v, value[:i]) for i, v in enumerate(value))))
     if t == "string":
-        return schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", math.inf)
+        return (schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", math.inf)
+                and ("pattern" not in schema or re.fullmatch(SESSION_ID_PATTERN, value) is not None))
     if t in ("integer", "number"):
         return schema.get("minimum", -math.inf) <= value <= schema.get("maximum", math.inf)
     return True
@@ -116,13 +132,13 @@ def example(schema, wanted=TYPES):
             size = schema.get("minItems", 0)
             if size > 256:
                 continue
-            value = [example(schema.get("items", {}))] * size if size else []
-            if MISSING in value:
+            value = array_example(schema, size)
+            if value is MISSING:
                 continue
         elif t == "string":
             if schema.get("minLength", 0) > 4096:
                 continue
-            value = "x" * schema.get("minLength", 0)
+            value = "x" * max(schema.get("minLength", 0), int("pattern" in schema))
         elif t in ("integer", "number"):
             low, high = schema.get("minimum", -math.inf), schema.get("maximum", math.inf)
             value = max(low, min(high, 0))
@@ -134,6 +150,41 @@ def example(schema, wanted=TYPES):
             value = False if t == "boolean" else None
         if kind(value) == t and accepts(schema, value):
             return value
+    return MISSING
+
+
+def alternatives(schema):
+    """Bounded scalar alternatives for unique arrays and newly added enums."""
+    if "enum" in schema:
+        yield from schema["enum"]
+        return
+    for t in TYPES:
+        value = example(schema, [t])
+        if value is not MISSING:
+            yield value
+    yield True
+    for i in range(1, 257):
+        yield i
+        yield -i
+        yield str(i).rjust(min(schema.get("minLength", 0), 4096), "x")
+
+
+def array_example(schema, size, first=MISSING):
+    if not size:
+        return []
+    items = schema.get("items", {})
+    if first is MISSING:
+        first = example(items)
+    if first is MISSING:
+        return MISSING
+    if size == 1 or not schema.get("uniqueItems"):
+        return [first] * size
+    values = [first]
+    for other in alternatives(items):
+        if accepts(items, other) and not member(other, values):
+            values.append(other)
+            if len(values) == size:
+                return values
     return MISSING
 
 
@@ -152,12 +203,11 @@ def changes(old, new, path):
                     yield "enum", path + "/enum", v
         else:
             # Adding an enum can restrict a previously open domain.
-            candidates = [example(old, [t]) for t in TYPES] + [True, "other", 1, -1]
-            value = next((v for v in candidates if v is not MISSING
-                          and accepts(old, v) and not member(v, new["enum"])), MISSING)
+            value = next((v for v in alternatives(old)
+                          if accepts(old, v) and not member(v, new["enum"])), MISSING)
             yield "enum", path + "/enum", value
 
-    for key in sorted(LIMITS | {"additionalProperties", "uniqueItems"}):
+    for key in sorted(LIMITS | {"additionalProperties", "uniqueItems", "pattern"}):
         if old.get(key) != new.get(key):
             yield key, pointer(path, key), MISSING
 
@@ -173,9 +223,12 @@ def changes(old, new, path):
         if not new.get("additionalProperties", True):
             for key in sorted(props.keys() - updated.keys()):
                 yield "removed", pointer(path + "/properties", key), MISSING
-        for key in sorted(props.keys() & updated.keys()):
+        # A required name need not be declared in properties. Its old schema
+        # was unconstrained, unlike a genuinely new optional property.
+        existing = props.keys() | set(old.get("required", []))
+        for key in sorted(existing & updated.keys()):
             child = pointer(path + "/properties", key)
-            for change, issue, value in changes(props[key], updated[key], child):
+            for change, issue, value in changes(props.get(key, {}), updated[key], child):
                 if base is None:
                     base = example(old, ["object"])
                 if base is MISSING or value is MISSING:
@@ -185,7 +238,8 @@ def changes(old, new, path):
     if "array" in common and "enum" not in old and "items" in new and old.get("maxItems") != 0:
         for change, issue, value in changes(old.get("items", {}), new["items"], path + "/items"):
             size = max(1, old.get("minItems", 0))
-            yield change, issue, [value] * size if size <= 256 and value is not MISSING else MISSING
+            args = array_example(old, size, value) if size <= 256 and value is not MISSING else MISSING
+            yield change, issue, args
 
 
 def schemas(catalog):
@@ -203,7 +257,7 @@ def schemas(catalog):
 def compare(before, after):
     profile = before["profile"]
     if not isinstance(profile, str) or not profile or any(
-            before.get(k) != after.get(k) for k in ("profile", "protocolVersion", "capabilities")):
+            not same_json(before.get(k), after.get(k)) for k in ("profile", "protocolVersion", "capabilities")):
         raise ValueError("different client profiles")
     old, new = schemas(before), schemas(after)
     results = []

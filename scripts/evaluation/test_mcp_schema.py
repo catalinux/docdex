@@ -49,6 +49,25 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(len(args["items"]), 2)
         self.assertTrue(all(v["id"] >= 4 and "a/b~" not in v for v in args["items"]))
 
+    def test_required_name_can_precede_its_property_schema(self):
+        old = catalog({}, ["q"])
+        new = catalog({"q": dict(type="integer")}, ["q"])
+        args = self.witness(old, new, "type", "q/type")
+        self.assertIn("q", args)
+        self.assertIsNone(args["q"])
+
+    def test_session_identifier_pattern_is_checked_in_complete_witnesses(self):
+        token = dict(type="string", pattern="^[a-zA-Z0-9._:/@-]+$", maxLength=160)
+        old = catalog({"thread": token}, ["thread"])
+        self.assertEqual(compare(old, old), [])
+        new = catalog({"thread": token, "source": token}, ["thread", "source"])
+        args = self.witness(old, new, "required", "source")
+        self.assertTrue(args["thread"])
+        for invalid in ("", "newline\n", "un spațiu", "x" * 161):
+            self.assertFalse(accepts(token, invalid))
+        unknown = catalog({"thread": {**token, "pattern": ".*"}}, ["thread"])
+        self.assertEqual(compare(old, unknown)[0]["status"], "unanalyzable")
+
     def test_narrowed_type_and_integer_subtyping(self):
         for previous, current, expected in [(["integer", "null"], "integer", type(None)),
                                             ("string", "boolean", str), ("number", "integer", float)]:
@@ -79,6 +98,20 @@ class SchemaTests(unittest.TestCase):
                          [{"tags": ["a"]}, {"tags": ["b"]}])
         for issue in issues:
             self.assertEqual(issue["path"], "/inputSchema/properties/tags/items/enum")
+
+    def test_unique_items_need_distinct_siblings_for_a_removed_enum(self):
+        tags = dict(type="array", minItems=2, uniqueItems=True, items=dict(enum=[1, 2, 3]))
+        old = catalog({"tags": tags})
+        new = catalog({"tags": {**tags, "items": dict(enum=[1, 2])}})
+        args = self.witness(old, new, "enum", "tags/items/enum")
+        self.assertEqual(len(set(args["tags"])), 2)
+        self.assertIn(3, args["tags"])
+
+    def test_new_enum_can_exclude_more_than_the_default_example(self):
+        old = catalog({"x": dict(type="string")})
+        new = catalog({"x": dict(type="string", enum=["", "other"])})
+        args = self.witness(old, new, "enum", "x/enum")
+        self.assertNotIn(args["x"], ["", "other"])
 
     def test_unsupported_tool_does_not_hide_another_tools_break(self):
         old = catalog({"limit": dict(type="integer")})
@@ -124,6 +157,13 @@ class SchemaTests(unittest.TestCase):
         other = catalog({})
         other["tools"][0]["name"] = "different"
         self.assertEqual(compare(old, other)[0]["status"], "unanalyzable")
+
+    def test_nested_capability_flags_are_distinct_from_numbers(self):
+        old = dict(catalog({}), capabilities={"experimental": {"flags": [False]}})
+        new = dict(catalog({}), capabilities={"experimental": {"flags": [0]}})
+        with self.assertRaisesRegex(ValueError, "different client profiles"):
+            compare(old, new)
+        self.assertTrue(accepts(dict(type="array", uniqueItems=True), [{"v": 0}, {"v": False}]))
 
     def test_cli_exit_codes(self):
         with tempfile.TemporaryDirectory() as root:
