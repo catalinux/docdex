@@ -12,7 +12,6 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
-from urllib.parse import quote
 
 
 KEYS = ("alpha", "beta")
@@ -64,11 +63,6 @@ def canonical(path):
     return candidate.resolve(strict=True)
 
 
-def expected_paths(job):
-    job = canonical(job)
-    return job, job / ".docdex" / "state"
-
-
 def report_path(value):
     value = str(value)
     if value.startswith("\\\\?\\"):
@@ -78,7 +72,7 @@ def report_path(value):
 
 def state_root(report, job):
     """Validate both reported roots before any fixture SQL is opened."""
-    expected_job, _ = expected_paths(job)
+    expected_job = canonical(job)
     environment = report.get("daemon_env")
     if not isinstance(environment, dict):
         raise AssertionError("migration report has no daemon_env")
@@ -92,13 +86,14 @@ def state_root(report, job):
             f"daemon HOME escaped job: {reported_home} is outside {expected_job}"
         ) from error
     expected_state = reported_home / ".docdex" / "state"
-    if reported_state.resolve() != expected_state.resolve():
+    if reported_state != expected_state or canonical(reported_state) != expected_state:
         raise AssertionError(
             f"DOCDEX_STATE_DIR escaped job: {reported_state} != {expected_state}"
         )
-    if not expected_state.exists():
-        raise AssertionError(f"state root does not exist: {expected_state}")
-    canonical(expected_state)
+    for key in KEYS:
+        db = expected_state / "repos" / key / "memory.db"
+        if canonical(db) != db or not db.is_file():
+            raise AssertionError(f"unexpected database path for {key}")
     return expected_state
 
 
@@ -109,12 +104,14 @@ def invoke(binary, job, source=None, rollback=False):
     command.extend(("--job", str(job)))
     if rollback:
         command.append("--rollback")
-    _, expected_state = expected_paths(job)
-    env = os.environ.copy()
+    keep = {"PATH", "SYSTEMROOT", "WINDIR", "PATHEXT", "TEMP", "TMP", "TMPDIR", "LANG", "LD_LIBRARY_PATH"}
+    env = {k: v for k, v in os.environ.items() if k.upper() in keep}
     env.update({
         "HOME": str(job),
         "USERPROFILE": str(job),
-        "DOCDEX_STATE_DIR": str(expected_state),
+        "DOCDEX_STATE_DIR": str(job / ".docdex" / "state"),
+        "DOCDEX_CONFIG_PATH": str(job / ".docdex" / "config.toml"),
+        "DOCDEX_WEB_ENABLED": "0",
     })
     try:
         result = subprocess.run(
@@ -141,7 +138,7 @@ def invoke(binary, job, source=None, rollback=False):
 
 def assert_layout(root, registry):
     copied = json.loads((root / "repos" / "repo_registry.json").read_text(encoding="utf8"))
-    assert copied == registry, "repo registry was not isolated byte-for-byte"
+    assert copied == registry, "repo registry changed"
     for key in KEYS:
         meta = json.loads((root / "repos" / key / "repo_meta.json").read_text(encoding="utf8"))
         assert meta["fingerprint_sha256"] == key
@@ -152,10 +149,10 @@ def assert_active(root):
     values = {}
     for key in KEYS:
         database = root / "repos" / key / "memory.db"
-        read_only_uri = "file:///" + quote(database.as_posix().lstrip("/"), safe="/: ") + "?mode=ro"
+        read_only_uri = database.as_uri() + "?mode=ro"
         connection = sqlite3.connect(read_only_uri, uri=True)
         try:
-            values[key] = connection.execute("SELECT content FROM memories").fetchone()[0]
+            values[key] = connection.execute("SELECT content FROM memories").fetchall()
             version = connection.execute(
                 "SELECT value FROM memory_meta WHERE key='schema_version'"
             ).fetchone()[0]
@@ -163,7 +160,7 @@ def assert_active(root):
             connection.close()
         assert version == "2", f"{key} did not receive the new schema"
         assert not database.with_name(database.name + "-wal").exists(), f"{key} created a WAL on read"
-    assert values == {key: f"{key} old data" for key in KEYS}
+    assert values == {key: [(f"{key} old data",)] for key in KEYS}
 
 
 def assert_state_escape_rejected(job):
@@ -186,7 +183,7 @@ def assert_state_escape_rejected(job):
 
 def check(binary):
     with tempfile.TemporaryDirectory(prefix="docdex-t17-") as temporary:
-        root = Path(temporary)
+        root = Path(temporary).resolve()
         source, original, registry = create_fixture(root)
 
         clean_job = root / "clean-job"
@@ -247,7 +244,8 @@ def main():
                         help="expected SHA-256 of --binary (64 hexadecimal digits)")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
-    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    with binary.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
     if len(args.sha256) != 64 or any(character not in "0123456789abcdefABCDEF" for character in args.sha256):
         parser.error("--sha256 must be exactly 64 hexadecimal digits")
     if digest.lower() != args.sha256.lower():

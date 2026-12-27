@@ -4,12 +4,11 @@ Use `docdexd migrate-state` on a **frozen copy** only. The command creates an in
 
 ## Packaged black-box rehearsal
 
-Use the evaluation script with an explicit packaged executable and its SHA-256. It creates only synthetic `alpha` and `beta` state keys in a temporary directory, verifies the upgraded contents and isolation, performs a clean rollback, then verifies that a post-upgrade write makes rollback fail closed. It never starts a daemon or touches active state.
+Use Python 3.11 or later with an explicit executable and its expected SHA-256. The script creates synthetic `alpha` and `beta` state keys in a temporary directory, verifies the upgraded contents and isolation, performs a clean rollback, then verifies that a post-upgrade write blocks rollback. It never starts a daemon or touches active state.
 
 ```powershell
-python -B scripts/evaluation/t17_migration_blackbox.py `
-  --binary C:/path/to/docdexd.exe `
-  --sha256 <64-hex-digest>
+$expected = ((Get-Content -Raw ./docdexd.exe.sha256) -split '\s+')[0]
+python -B scripts/evaluation/t17_migration_blackbox.py --binary ./docdexd.exe --sha256 $expected
 ```
 
 The script requires the expected SHA-256 and refuses to run on a mismatch. The JSON result repeats the exact executable and verified digest, so record both with the test evidence. A release or npm-packaged binary must be supplied explicitly for its own result.

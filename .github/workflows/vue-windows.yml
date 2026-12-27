@@ -196,6 +196,12 @@ jobs:
           $hash = (Get-FileHash target/release/docdexd.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  docdexd.exe" | Set-Content -Encoding ascii target/release/docdexd.exe.sha256
 
+      - name: Rehearse migration and rollback with the checksummed Windows executable
+        shell: pwsh
+        run: |
+          $expected = ((Get-Content -Raw target/release/docdexd.exe.sha256) -split '\s+')[0]
+          python -B scripts/evaluation/t17_migration_blackbox.py --binary target/release/docdexd.exe --sha256 $expected
+
       - name: Upload Windows executable
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
