@@ -4,7 +4,7 @@
 
 T17 si T43–T46. Prima migrare se repeta pe copii izolate. Nu folosi starea activa pentru exercitii de revenire. Versiunea npm singura nu identifica fork-ul. Compara build_id al artefactului cu /v1/build-info, conform [documentatiei fork-ului](../vue-fork.md).
 
-**Proba S1 pe Windows.** [Procedura offline](../ops/offline-state-migration.md) din `007d8ca` foloseste o copie inghetata si un director privat separat. [Testele CLI](../../tests/migrate_state.rs) verifica restaurarea inaintea unei scrieri si refuzul dupa modificarea bazei. Chiar si un fisier nou, de exemplu `config.toml` creat de daemon, poate bloca revenirea automata. Pastreaza ambele generatii pentru reconciliere. Conversia inversa a scrierilor noi si proba cu doua worktree-uri din matricea de lansare raman deschise.
+**[Proba S1 pe Linux si Windows](https://github.com/catalinux/docdex/actions/runs/52134978769) la `bc7352e`.** [Procedura offline](../ops/offline-state-migration.md) din `007d8ca` foloseste o copie inghetata si un director privat separat. [Testele CLI](../../tests/migrate_state.rs) verifica restaurarea inaintea unei scrieri si refuzul dupa modificarea bazei. Chiar si un fisier nou, de exemplu `config.toml` creat de daemon, poate bloca revenirea automata. Pastreaza ambele generatii pentru reconciliere. Testul cu doua worktree-uri la acelasi HEAD a pastrat datele, registrul si permisiunile. Matricea RC cere separat verificarea pachetelor instalate. Conversia inversa a scrierilor noi ramane indisponibila.
 
 ## Ordinea schimbarii
 

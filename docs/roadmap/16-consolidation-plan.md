@@ -58,11 +58,11 @@ T14 si T15 apar in `4d00743`, T47 in `28cf40c`. T06 incepe in `71b5c3c` pe 12 de
 |---|---:|---|
 | T11 | 1–2 | Reconcilierea fara watcher a trecut pe Windows si Linux. Repeta testul in WSL la aceeasi revizie si valideaza cele trei rapoarte impreuna. |
 | T16 | 3–6 | Exista simulatorul si pilotul local. Revalideaza T15, compara A3/A4 cu agenti reali, izoleaza contributiile si ia decizia. Pregatirea corpusului poate depasi estimarea initiala. |
-| T17 | 2–4 | [Migrarea offline](../ops/offline-state-migration.md) a trecut pe Windows si Linux. Repeta pe Linux testul de restaurare cu doua worktree-uri verificat local pe Windows. |
+| T17 | 2–4 | [Migrarea offline](../ops/offline-state-migration.md) a trecut pe Windows si Linux. Inclusiv [restaurarea a doua worktree-uri](https://github.com/catalinux/docdex/actions/runs/52134978769) pastreaza izolarea. Verifica limita revenirii la scrieri noi in [matricea RC](12-migration-strategy.md#matrice-rc). |
 | T18 | 4–7 | Identitatea worktree-ului exista. Mai trebuie izolarea modificarilor si stergerilor pe aceeasi baza, inclusiv la schimbare si curatare. |
 | T20 | 2–4 | Porneste de la graful v2. Adauga relatiile tipizate, provenienta, migrarea si paritatea cu versiunile vechi. |
 | T23 | 1–3 | Exista cache pentru graf. Masoara adiacenta, reutilizarea pe generatie, memoria si evacuarea. |
-| T26 | 2–4 | [Interogarea HTTP](../http_api.md#repo-memory) acopera corectia retroactiva a unei memorii. Repeta in CI si verifica prin HTTP istoricul faptelor din graf. |
+| T26 | 2–4 | [Corectia retroactiva prin HTTP](../http_api.md#repo-memory) a trecut pe Linux si Windows la `bc7352e`. Verifica in urmatoarea rulare CI scrierea intervalelor de valabilitate, izolarea si istoricul faptelor din graf. |
 | T29 | 2–3 | Exista inlocuirea faptelor. Verifica atomicitatea, conflictele concurente, reluarea si revenirea. |
 | T30 | 1–3 | Exista operatii pe straturile de memorie. Verifica retragerea deciziilor din toate proiectiile, cache-urile si exporturile. |
 | T31 | 3–5 | Exista diff si traversare. Completeaza traseele intre simboluri si valideaza impactul pe ambele revizii. |
@@ -119,6 +119,8 @@ C1 ([T47](06-evidence-memory.md)) si C2 (T06/T07) au trecut testele locale pe Wi
 ### T11 reconciliere fara watcher
 
 **Windows si Linux verificate la `a8abf4c`.** [GitHub Actions](https://github.com/catalinux/docdex/actions/runs/52129515545) a produs rapoartele [Linux](evidence/t11-a8abf4c/linux.json) si [Windows](evidence/t11-a8abf4c/windows.json). Arhivele corespund sumelor SHA-256 publicate de GitHub. Fiecare raport are patru generatii independente si cinci etape. Stergerea si redeschiderea pastreaza aceeasi generatie. [Proba WSL](../../scripts/evaluation/README.md#reproduce-the-missing-wsl-leg-for-s1) ramane deschisa.
+
+**[Reverificare la `bc7352e`](https://github.com/catalinux/docdex/actions/runs/52134978769).** [Manifestul](evidence/t11-bc7352e/manifest.json) leaga rapoartele [Linux](evidence/t11-bc7352e/linux.json) si [Windows](evidence/t11-bc7352e/windows.json) de revizia completa si de SHA-256 pentru fiecare fisier. Cele opt generatii sunt distincte. Pentru verificarea individuala foloseste `--single --linux linux.json --revision-manifest manifest.json` din directorul probelor, respectiv `--windows windows.json`. Pentru verificarea comuna adauga in copia manifestului raportul WSL produs la aceeasi revizie si ruleaza validatorul cu toate cele trei platforme, fara `--single`. Pastreaza separat probele de la `a8abf4c`.
 
 [Testul](../../src/index/content.rs#L468) modifica `one.rs` de doua ori pastrand dimensiunea si data. Dupa stergere verifica lipsa continutului, simbolurilor si arborelui sintactic, apoi inchide si redeschide indexul de pe disc fara reindexare. Tabelul rularii locale initiale pe Windows arata prefixele identificatorilor si toate rezultatele pentru `alpha`, `bravo` si `gamma`.
 
