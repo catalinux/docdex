@@ -9,7 +9,8 @@ from uuid import UUID
 
 TERMS = ("alpha", "bravo", "gamma")
 PHASES = ("initial", "reconciled", "verified_batch", "deleted", "reopened")
-REVISION = re.compile(r"[0-9a-f]{40,64}")
+REVISION = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def validate(report, platform):
@@ -75,6 +76,15 @@ def validate_revision_manifest(path, reports):
         revision = entry.get("revision")
         if not isinstance(revision, str) or not REVISION.fullmatch(revision):
             raise ValueError(f"revision manifest has invalid {platform} revision")
+        digest = entry.get("sha256")
+        if not isinstance(digest, str) or not SHA256.fullmatch(digest):
+            raise ValueError(f"revision manifest has invalid {platform} sha256")
+        try:
+            actual_digest = sha256(report_path.read_bytes()).hexdigest()
+        except OSError as error:
+            raise ValueError(f"cannot read {platform} report for sha256: {error}") from error
+        if actual_digest != digest:
+            raise ValueError(f"revision manifest sha256 mismatch for {platform}")
         revisions.add(revision)
     if len(revisions) != 1:
         raise ValueError("revision manifest reports must use one identical Git revision")
@@ -89,7 +99,7 @@ def main():
     parser.add_argument("--linux", type=Path)
     parser.add_argument("--windows", type=Path)
     parser.add_argument("--revision-manifest", type=Path,
-                        help="Bind selected reports to paths and one identical Git revision")
+                        help="JSON {reports:{platform:{path,revision,sha256}}}; bind reports to one revision and exact bytes")
     args = parser.parse_args()
     reports = {key: path for key, path in (("wsl", args.wsl), ("linux", args.linux),
                                            ("windows", args.windows)) if path is not None}
