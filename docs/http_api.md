@@ -911,6 +911,10 @@ Each accepts `sources_path` and optional `repo_id`.
   - Successful strict requests include the response header `x-docdex-memory-current-only: true`, even for empty or partial results. The HTTP CLI requires this confirmation with `--current-only`. If an older daemon ignores the option, the CLI exits with an error before printing results. Upgrade or restart the daemon. Default recall still works with older daemons.
   - `top_k` defaults to 5 and is clamped to 1–50. When superseded neighbors fill part of the window, the store can examine up to 128 extra candidates in one retry. `partial=true` means the window ended before enough current items were found and more candidates exist, or repository filtering dropped results. An exhausted store can return fewer than `top_k` items with `partial=false`.
   - MCP `docdex_memory_recall` accepts the same option. CLI example `docdexd memory-recall --repo . --query "retry policy" --current-only`. Automatic memory context excludes superseded items.
+- `POST /v1/memory/temporal`
+  - Query repo memory and knowledge at explicit points in time without an embedding request.
+  - Body: `{ "valid_at_ms": 1700000000000, "known_at_ms": 1700000100000, "query": "endpoint", "relation": "located_in", "limit": 50 }`.
+  - `valid_at_ms` selects when a fact was valid. `known_at_ms` selects what had been recorded by then. `query` is optional for memory-only results and required to return knowledge facts. The response has `memories` and `facts` arrays. Legacy stores return an empty `memories` array until their temporal schema is migrated.
 
 ## Agent memory (profiles)
 
