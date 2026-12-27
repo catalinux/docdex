@@ -1,4 +1,4 @@
-"""Reproduce the missing T11 WSL report against a pinned source revision.
+r"""Reproduce the missing T11 WSL report against a pinned source revision.
 
 This command must run inside a real WSL distribution. It copies the pinned
 Linux and Windows reports into a new output directory, exports the requested
@@ -11,7 +11,7 @@ Example (Python 3.12+, whose ``tarfile`` supports ``filter='data'``)::
     python3 -B scripts/evaluation/t11_wsl_runner.py --repo . \
       --revision bc7352ec596b6a8cdd2fd4be4cb069739a11260e \
       --evidence docs/roadmap/evidence/t11-bc7352e \
-      --output target/t11-wsl-bc7352e
+      --output "$HOME/t11-wsl-bc7352e"
 """
 
 from __future__ import annotations
@@ -111,16 +111,16 @@ def run_reconciliation(source: Path, report: Path, target: Path, log: Path) -> N
         raise RuntimeError("reconciliation completed without a non-empty WSL report")
 
 
-def write_manifest(output: Path, revision: str) -> Path:
+def write_manifest(output: Path, revision: str, verified: dict[str, bytes]) -> Path:
     reports = {}
     for platform in ("wsl", "linux", "windows"):
         path = output / f"{platform}.json"
         reports[platform] = {
             "path": path.name,
             "revision": revision,
-            "sha256": sha256(path.read_bytes()).hexdigest(),
+            "sha256": sha256(verified[platform]).hexdigest(),
         }
-    manifest = output / "manifest.json"
+    manifest = output / "manifest.pending.json"
     manifest.write_text(json.dumps({"revision": revision, "reports": reports}, indent=2) + "\n", encoding="utf8")
     return manifest
 
@@ -133,11 +133,15 @@ def validate_output(repo: Path, output: Path, manifest: Path) -> None:
         "--windows", str(output / "windows.json"),
         "--revision-manifest", str(manifest),
     ]
-    subprocess.run([sys.executable, "-B", str(validator), *reports], cwd=repo, check=True)
+    result = subprocess.run(
+        [sys.executable, "-B", str(validator), *reports], cwd=repo, capture_output=True, text=True
+    )
+    if result.returncode:
+        raise ValueError(f"T11 report validation failed: {result.stderr.strip()}")
 
 
 def validate_native_reports(verified: dict[str, bytes]) -> None:
-    """Validate pinned native bytes before an untrusted Cargo process starts."""
+    """Validate the native reports before starting the WSL build."""
     seen = set()
     for platform in PLATFORMS:
         try:
@@ -183,8 +187,10 @@ def reproduce(
     for platform in PLATFORMS:
         if (output / f"{platform}.json").read_bytes() != verified[platform]:
             raise RuntimeError(f"native {platform} report changed during WSL reconciliation")
-    output_manifest = write_manifest(output, revision)
+    verified["wsl"] = report.read_bytes()
+    output_manifest = write_manifest(output, revision, verified)
     validator(repo, output, output_manifest)
+    output_manifest.rename(output / "manifest.json")
     return output
 
 

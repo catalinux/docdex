@@ -6,14 +6,14 @@ Obiectivul imediat este ca un agent sa recupereze informatia actuala din repo-ul
 
 ## Efort ramas pana la 1.0
 
-**Dupa integrarea T54 pe `catalinux`** raman **77–142 zile-inginer**, cu mijlocul intervalului la 109,5 zile. Am scazut doar cele 3–5 zile pentru T54. Pastram rezerva pentru taskurile partiale pana la verificarea criteriilor lor de acceptare. [Starea S1](18-weekly-plan.md#starea-primei-saptamani) separa validarile locale de restante.
+**Dupa inchiderea T54, T17 si T26 pe `catalinux`** raman **73–134 zile-inginer**, cu mijlocul intervalului la 103,5 zile. Din cele 77–142 zile de dupa T54 am scazut 2–4 pentru [restaurarea T17](12-migration-strategy.md#t17--restaurare-verificata-pe-windows) si 2–4 pentru T26. Nucleul are 17 taskuri finalizate, 13 partiale (26–52 zile) si 12 neincepute (37–64 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 65–121 zile. T53 si T55 adauga 8–13 zile. Tabelul initial ramane reperul de la `3fecffd`.
 
 **27 decembrie 2026 · cod la `3fecffd` si [backlog-ul de lucru](13-implementation-backlog.md).** Estimarea ajunge pana la decizia T46, inclusiv candidatul si verificarile de lansare. Pentru ordinea initiala, cu T54, T53 si T55 inainte de 1.0, estimarea initiala a fost de **aproximativ 114 zile-inginer**. Acesta este mijlocul intervalului de 80–147 zile, rotunjit pentru planificare.
 
-| Ce mai avem de facut | Zile-inginer ramase |
+| Plan initial la `3fecffd` | Zile-inginer estimate atunci |
 |---|---:|
 | 15 taskuri finalizate din nucleul de 42 | 0 |
-| 15 taskuri partiale, evaluate individual mai jos | 30–60 |
+| 15 taskuri partiale la inceput, inclusiv T17 si T26 | 30–60 |
 | 12 taskuri neincepute din nucleu, la estimarile din backlog | 37–64 |
 | Inchiderea investigatiei C4 | 2–5 |
 | **Nucleul 1.0 inclusiv T45 si T46** | **69–129** |
@@ -50,19 +50,17 @@ Intervalele se suprapun. Am folosit data comiterii in ora locala si toate ramuri
 
 T14 si T15 apar in `4d00743`, T47 in `28cf40c`. T06 incepe in `71b5c3c` pe 12 decembrie si se inchide prin `b4b5068` si `5ff1114` pe 25 decembrie. Cele doua variante recente arata cat depinde rezultatul de atribuirea acestui task. Nu extrapolam ritmul initial, care include multe livrabile mici. Un singur commit poate cumula munca mai multor zile.
 
-**Incertitudine.** Cele 10–14 saptamani tin fix efortul central. Daca variaza si efortul intre 80 si 147 de zile, aceleasi ritmuri dau aproximativ 7–18 saptamani. Aceste scenarii nu sunt intervale statistice. Recalculeaza dupa T16 si restaurarea T17, cand putem masura si timpul pentru validare pe mai multe platforme.
+**Incertitudine.** Cele 10–14 saptamani tin fix efortul central. Daca variaza si efortul intre 80 si 147 de zile, aceleasi ritmuri dau aproximativ 7–18 saptamani. Aceste scenarii nu sunt intervale statistice. Recalculeaza dupa T16, cand putem masura si timpul pentru validare pe mai multe platforme.
 
 ### Ce lipseste la taskurile partiale
 
 | ID | Zile ramase | Lucrare ramasa dupa probele disponibile |
 |---|---:|---|
 | T11 | 1–2 | Reconcilierea fara watcher a trecut pe Windows si Linux. Repeta testul in WSL la aceeasi revizie si valideaza cele trei rapoarte impreuna. |
-| T16 | 3–6 | Exista simulatorul si pilotul local. Revalideaza T15, compara A3/A4 cu agenti reali, izoleaza contributiile si ia decizia. Pregatirea corpusului poate depasi estimarea initiala. |
-| T17 | 2–4 | [Migrarea offline](../ops/offline-state-migration.md) a trecut pe Windows si Linux. Inclusiv [restaurarea a doua worktree-uri](https://github.com/catalinux/docdex/actions/runs/52134978769) pastreaza izolarea. Verifica limita revenirii la scrieri noi in [matricea RC](12-migration-strategy.md#matrice-rc). |
+| T16 | 3–6 | Exista simulatorul si pilotul local. T15 a trecut cele sase probe. Dupa T11 compara A3/A4 cu agenti reali, izoleaza contributiile si ia decizia. Pregatirea corpusului poate depasi estimarea initiala. |
 | T18 | 4–7 | Identitatea worktree-ului exista. Mai trebuie izolarea modificarilor si stergerilor pe aceeasi baza, inclusiv la schimbare si curatare. |
 | T20 | 2–4 | Porneste de la graful v2. Adauga relatiile tipizate, provenienta, migrarea si paritatea cu versiunile vechi. |
 | T23 | 1–3 | Exista cache pentru graf. Masoara adiacenta, reutilizarea pe generatie, memoria si evacuarea. |
-| T26 | 2–4 | [Corectia retroactiva prin HTTP](../http_api.md#repo-memory) a trecut pe Linux si Windows la `bc7352e`. Verifica in urmatoarea rulare CI scrierea intervalelor de valabilitate, izolarea si istoricul faptelor din graf. |
 | T29 | 2–3 | Exista inlocuirea faptelor. Verifica atomicitatea, conflictele concurente, reluarea si revenirea. |
 | T30 | 1–3 | Exista operatii pe straturile de memorie. Verifica retragerea deciziilor din toate proiectiile, cache-urile si exporturile. |
 | T31 | 3–5 | Exista diff si traversare. Completeaza traseele intre simboluri si valideaza impactul pe ambele revizii. |
@@ -74,11 +72,11 @@ T14 si T15 apar in `4d00743`, T47 in `28cf40c`. T06 incepe in `71b5c3c` pe 12 de
 
 Cele 12 taskuri neincepute din nucleu sunt T19, T21, T22, T27, T28, T32–T35, T38, T45 si T46. T45 si T46 includ deja 5–9 zile pentru candidat si decizie. Cele cinci extensii conditionale T24–T25 si T40–T42 ar adauga 17–30 zile daca se cere suportul integral. T48–T52 si T56 raman in afara estimarii pentru lansare.
 
-**Urmatoarea reestimare.** Dupa C4, T11, T16 si prima restaurare T17, verifica daca avem suficiente proiecte si esecuri istorice pentru experimente, daca pastram T35 si daca putem rula matricea Windows, Linux si macOS. Estimarea presupune acces la aceste medii si la datele de evaluare. Asteptarea accesului, refacerea majora dupa un experiment nereusit si publicarea ulterioara deciziei T46 raman in afara intervalului.
+**Urmatoarea reestimare.** Dupa C4, T11 si T16, verifica daca avem suficiente proiecte si esecuri istorice pentru experimente, daca pastram T35 si daca putem rula matricea Windows, Linux si macOS. Estimarea presupune acces la aceste medii si la datele de evaluare. Asteptarea accesului, refacerea majora dupa un experiment nereusit si publicarea ulterioara deciziei T46 raman in afara intervalului.
 
 ## Prioritati
 
-Ordinea reflecta valoarea urmarita. [Backlog-ul](13-implementation-backlog.md) stabileste ce putem incepe. T17 poate avansa in paralel cu C4. Ordinea de mai jos nu schimba statutul taskurilor.
+Ordinea reflecta valoarea urmarita. [Backlog-ul](13-implementation-backlog.md) stabileste ce putem incepe. Ordinea de mai jos nu schimba statutul taskurilor.
 
 | Prioritate | Investitie | Proba care decide continuarea |
 |---|---|---|
@@ -86,7 +84,7 @@ Ordinea reflecta valoarea urmarita. [Backlog-ul](13-implementation-backlog.md) s
 | 1a | T54 · finalizat · 3–5 zile estimate | [Comparatorul](../../scripts/evaluation/mcp_schema.md) a verificat cele trei profiluri la integrare. Referinta recurenta este `3fecffd` cu exportul T05 din `e3a5966`. |
 | 1b | T53 · nume MCP → cod · 4–7 zile | Dupa T05, T10 si T12, fixeaza [reperul pe 19 operatii](05-retrieval-engine.md#c4-si-numele-publice-mcp). Tinta este 17/19 pe primul loc la cereri de implementare, fara legaturi certe in cazurile ambigue. |
 | 2 | T16 · valoarea contextului dupa T11 si T15 | Compara A4 cu A3. Cere minimum 10% economie de tokeni de intrare fara pierdere de succes sau regresii suplimentare. Raporteaza separat costul cu cache si timpul. |
-| 3 | T17 · prima lucrare de infrastructura | Pe copii izolate, intrerupe fiecare pas si verifica reluarea si restaurarea 0.2.103 cu permisiunile si continutul intacte. |
+| 3 | T17 · finalizat | [Reluarea dupa intrerupere si restaurarea](12-migration-strategy.md#t17--restaurare-verificata-pe-windows) au trecut. Repeta proba pe fiecare pachet candidat. |
 | 4–5 | T19 · identitate stabila, apoi T18 · izolare per worktree | Ambele necesita T11 si T17. Verifica redenumiri ambigue si doua checkout-uri cu acelasi HEAD si schimbari opuse. |
 | 6 | T27–T28 · actualitatea memoriei | Limiteaza T26 la istoricul necesar. Dupa T18, T19, T26 si T47, leaga faptele de sursa si opreste injectarea celor neverificabile sau expirate. |
 | 7 | T31–T34 · impact si teste | Dupa dependintele C9, explica selectia si compara cu suita completa. Pastreaza CI complet chiar daca pilotul trece pragul. |
@@ -120,7 +118,7 @@ C1 ([T47](06-evidence-memory.md)) si C2 (T06/T07) au trecut testele locale pe Wi
 
 **Windows si Linux verificate la `a8abf4c`.** [GitHub Actions](https://github.com/catalinux/docdex/actions/runs/52129515545) a produs rapoartele [Linux](evidence/t11-a8abf4c/linux.json) si [Windows](evidence/t11-a8abf4c/windows.json). Arhivele corespund sumelor SHA-256 publicate de GitHub. Fiecare raport are patru generatii independente si cinci etape. Stergerea si redeschiderea pastreaza aceeasi generatie. [Proba WSL](../../scripts/evaluation/README.md#reproduce-the-missing-wsl-leg-for-s1) ramane deschisa.
 
-**[Reverificare la `bc7352e`](https://github.com/catalinux/docdex/actions/runs/52134978769).** [Manifestul](evidence/t11-bc7352e/manifest.json) leaga rapoartele [Linux](evidence/t11-bc7352e/linux.json) si [Windows](evidence/t11-bc7352e/windows.json) de revizia completa si de SHA-256 pentru fiecare fisier. Cele opt generatii sunt distincte. Pentru verificarea individuala foloseste `--single --linux linux.json --revision-manifest manifest.json` din directorul probelor, respectiv `--windows windows.json`. Pentru verificarea comuna adauga in copia manifestului raportul WSL produs la aceeasi revizie si ruleaza validatorul cu toate cele trei platforme, fara `--single`. Pastreaza separat probele de la `a8abf4c`.
+**[Reverificare la `bc7352e`](https://github.com/catalinux/docdex/actions/runs/52134978769).** [Manifestul](evidence/t11-bc7352e/manifest.json) leaga rapoartele [Linux](evidence/t11-bc7352e/linux.json) si [Windows](evidence/t11-bc7352e/windows.json) de revizia completa si de SHA-256 pentru fiecare fisier. Cele opt generatii sunt distincte. Pentru proba lipsa ruleaza [scriptul WSL](../../scripts/evaluation/t11_wsl_runner.py) conform exemplului din antet, pe un kernel WSL real. Scriptul exporta revizia exacta si valideaza cele trei rapoarte inainte de publicarea manifestului local. Pastreaza separat rezultatele din alte revizii.
 
 [Testul](../../src/index/content.rs#L468) modifica `one.rs` de doua ori pastrand dimensiunea si data. Dupa stergere verifica lipsa continutului, simbolurilor si arborelui sintactic, apoi inchide si redeschide indexul de pe disc fara reindexare. Tabelul rularii locale initiale pe Windows arata prefixele identificatorilor si toate rezultatele pentru `alpha`, `bravo` si `gamma`.
 
@@ -146,7 +144,7 @@ C1 ([T47](06-evidence-memory.md)) si C2 (T06/T07) au trecut testele locale pe Wi
 
 ## Dependinte pentru consolidare
 
-Grupurile pastreaza dependintele din 13. Prima parte din C8, T17, poate incepe inainte de decizia T16.
+Grupurile pastreaza dependintele din 13. Prima parte din C8, T17, este finalizata.
 
 | Grup si responsabil propus | Ordine | Criteriu de iesire |
 |---|---|---|

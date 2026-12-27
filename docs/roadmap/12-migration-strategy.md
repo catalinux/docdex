@@ -4,7 +4,22 @@
 
 T17 si T43–T46. Prima migrare se repeta pe copii izolate. Nu folosi starea activa pentru exercitii de revenire. Versiunea npm singura nu identifica fork-ul. Compara build_id al artefactului cu /v1/build-info, conform [documentatiei fork-ului](../vue-fork.md).
 
-**[Proba S1 pe Linux si Windows](https://github.com/catalinux/docdex/actions/runs/52134978769) la `bc7352e`.** [Procedura offline](../ops/offline-state-migration.md) din `007d8ca` foloseste o copie inghetata si un director privat separat. [Testele CLI](../../tests/migrate_state.rs) verifica restaurarea inaintea unei scrieri si refuzul dupa modificarea bazei. Chiar si un fisier nou, de exemplu `config.toml` creat de daemon, poate bloca revenirea automata. Pastreaza ambele generatii pentru reconciliere. Testul cu doua worktree-uri la acelasi HEAD a pastrat datele, registrul si permisiunile. Matricea RC cere separat verificarea pachetelor instalate. Conversia inversa a scrierilor noi ramane indisponibila.
+**[Proba S1 pe Linux si Windows](https://github.com/catalinux/docdex/actions/runs/52134978769) la `bc7352e`.** [Procedura offline](../ops/offline-state-migration.md) din `007d8ca` foloseste o copie inghetata si un director privat separat. [Testele CLI](../../tests/migrate_state.rs) verifica restaurarea inaintea unei scrieri si refuzul dupa modificarea bazei. Chiar si un fisier nou, de exemplu `config.toml` creat de daemon, poate bloca revenirea automata. Pastreaza ambele generatii pentru reconciliere. Testul cu doua worktree-uri la acelasi HEAD a pastrat datele, registrul si permisiunile. Conversia inversa a scrierilor noi ramane indisponibila.
+
+## T17 · Restaurare verificata pe Windows
+
+Am instalat in acelasi prefix npm temporar pachetele pregatite din tagul [v0.2.103](https://github.com/bekirdag/docdex/releases/tag/v0.2.103) si din `9384b10`, apoi am reinstalat versiunea initiala. Am folosit instalatorul local cu binare verificate si am dezactivat scripturile automate si configurarea serviciului. Ambele pachete afiseaza `0.2.103`. Pentru fork, `/v1/build-info` a confirmat commitul si identificatorul `b146776a-1d5a-4a83-85a5-8631063ee607` din [artefactul Windows](https://github.com/catalinux/docdex/actions/runs/52138666007/artifacts/17988282446).
+
+| Executabil Windows x64 | SHA-256 |
+|---|---|
+| Original 0.2.103 | `ee14935b944dc146ccbea0c854bce573099fbf02062cef30d27e2223408286de` |
+| Fork la `9384b10` | `a946086b1ea6350a3a78aa3f027532e592f55ccfc5fa20b3e7314b85414f3c19` |
+
+1. Daemonul original a scris cate o memorie Unicode in doua repo-uri temporare cu acelasi nume, cu un serviciu local simulat pentru embeddings. Dupa oprire am copiat bazele si metadatele si am verificat doua migrari independente.
+2. **Revenire curata.** Jurnalul a trecut din `Active` in `Restored`. Dupa reinstalare, daemonul original a recitit prin HTTP exact memoria fiecarui proiect, cu aceleasi ID-uri si schema v1. Cele noua fisiere sursa au pastrat aceleasi sume SHA-256.
+3. **Revenire dupa scrieri.** Fork-ul a citit datele vechi fara sa le atribuie o valabilitate inventata. A scris si a regasit cate o memorie noua cu interval explicit. Revenirea s-a oprit la fisierul suplimentar `config.toml`, iar jurnalul a ramas `Active`. SQLite a confirmat schema v2 si ambele randuri in fiecare proiect. Separat, [proba CLI](../../scripts/evaluation/t17_migration_blackbox.py) a demonstrat refuzul la modificarea bazei fara acest fisier.
+
+Aceasta proba acopera migrarea offline T17. Instalarea completa cu serviciu si celelalte platforme raman in matricea candidatului.
 
 ## Ordinea schimbarii
 

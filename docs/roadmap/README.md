@@ -4,15 +4,15 @@
 
 ## Ce avem si ce urmeaza
 
-**[C4 · calitatea cautarii](05-retrieval-engine.md#c4-trafic-mcp-si-concurenta)** a recuperat cele 12 ratari pe ruta individuala. `focused` gaseste 114/114 tinte istorice in Top 10 si pastreaza 222/222 tinte de regresie Docdex si Tokio. Pastram `off` implicit pana la verificarea controalelor negative reale si a latentei sub sarcina. T54 este integrat. T17 continua cu validarile restaurarii. T11 a trecut pe Linux si Windows. Mai trebuie proba WSL. Dupa T11 si reverificarea T15, T16 decide daca extindem contextul automat. Vezi [prioritatile](16-consolidation-plan.md#prioritati).
+**[C4 · calitatea cautarii](05-retrieval-engine.md#c4-trafic-mcp-si-concurenta)** a recuperat cele 12 ratari pe ruta individuala. `focused` gaseste 114/114 tinte istorice in Top 10 si pastreaza 222/222 tinte de regresie Docdex si Tokio. Pastram `off` implicit pana la verificarea controalelor negative reale si a latentei sub sarcina. T54, [T17](12-migration-strategy.md#t17--restaurare-verificata-pe-windows) si T26 sunt finalizate. T11 a trecut pe Linux si Windows. Mai trebuie proba WSL. T15 a fost reverificat. Dupa T11, T16 decide daca extindem contextul automat. Vezi [prioritatile](16-consolidation-plan.md#prioritati).
 
 **Tinta cu trei sesiuni Codex este 28 februarie 2027 pentru decizia 1.0**, cu o saptamana de rezerva pana pe 7 martie. [Planul saptamanal](18-weekly-plan.md) incepe pe 28 decembrie cu trei lucrari independente. Pe 10 ianuarie verificam daca ritmul real sustine calendarul accelerat.
 
 La ritmul observat pana acum, estimam 10–14 saptamani, cu reperul central in a doua jumatate a lui martie 2027. [Prognoza dupa ritmul din Git](16-consolidation-plan.md#prognoza-dupa-ritmul-din-git) foloseste livrabilele incheiate in ultima saptamana si include T54, T53 si T55. Ritmul poate varia la migrare si la validarile pe mai multe platforme.
 
-[Efortul ramas](16-consolidation-plan.md#efort-ramas-pana-la-10) este de 77–142 zile-inginer dupa inchiderea T54 sau 69–129 pentru nucleu. Estimarea anterioara de 7–8 luni presupunea 15 zile efective pe luna, fara calibrare dupa livrarile din Git.
+[Efortul ramas](16-consolidation-plan.md#efort-ramas-pana-la-10) este de 73–134 zile-inginer dupa inchiderea T54, T17 si T26 sau 65–121 pentru nucleu. Estimarea anterioara de 7–8 luni presupunea 15 zile efective pe luna, fara calibrare dupa livrarile din Git.
 
-**56 de taskuri in backlog.** 16 finalizate, 15 partiale, 15 neincepute si 10 amanate. Cele [patru extensii](13-implementation-backlog.md#estimarea-extensiilor) adauga **17–28 zile-inginer**, incluse in etapele de mai jos. Cele 27 de taskuri deschise din nucleul initial raman separate de extensii.
+**56 de taskuri in backlog.** 18 finalizate, 13 partiale, 15 neincepute si 10 amanate. Cele [patru extensii](13-implementation-backlog.md#estimarea-extensiilor) adauga **17–28 zile-inginer**, incluse in etapele de mai jos. Cele 25 de taskuri deschise din nucleul initial raman separate de extensii.
 
 - [15 · Audit si masuratori](15-current-state-audit.md) documenteaza fiecare T01–T52, probele si limitele verificarii. [13 · Backlog](13-implementation-backlog.md) pastreaza criteriile de acceptare si dependintele.
 - [16 · Plan de consolidare](16-consolidation-plan.md) a inceput cu [T47](06-evidence-memory.md). Testele confirma recuperarea versiunii curente la k=1 si k=5. T06 acopera izolarea surselor si revocarea accesului la livrare. [T11](16-consolidation-plan.md#t11-reconciliere-fara-watcher) a trecut pe Windows si Linux. Ramane de verificat WSL.
@@ -67,7 +67,7 @@ flowchart TD
   G -.-> I["E7 · Alte experimente optionale"]
 ```
 
-Etapele sunt puncte de control. Dependintele tehnice exacte sunt in backlog. Schema temporala poate incepe dupa T17. Intreruperea pilotului impune replanificarea T35 si T38 si a criteriilor pentru release, fara a declara taskurile dependente finalizate.
+Etapele sunt puncte de control. Dependintele tehnice exacte sunt in backlog. Restaurarea T17 si schema temporala T26 au trecut verificarile din S1. Intreruperea pilotului impune replanificarea T35 si T38 si a criteriilor pentru release, fara a declara taskurile dependente finalizate.
 
 ## Documente de referinta
 
