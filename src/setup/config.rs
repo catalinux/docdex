@@ -726,7 +726,7 @@ fn load_config_no_browser(path: &std::path::Path) -> Result<AppConfig> {
 mod tests {
     use super::*;
     use crate::setup::test_support::ENV_LOCK;
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Write};
     use std::net::{SocketAddr, TcpListener};
     use std::sync::mpsc;
     use std::thread;
@@ -737,6 +737,38 @@ mod tests {
         addr: SocketAddr,
         shutdown: Option<mpsc::Sender<()>>,
         join: Option<thread::JoinHandle<()>>,
+    }
+
+    // The consent client sends fixed-length JSON. Closing the socket with an
+    // unread request body can reset the connection before the response arrives.
+    fn drain_consent_request(mut input: impl BufRead) -> Result<()> {
+        let mut length = 0u64;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            anyhow::ensure!(input.read_line(&mut line)? > 0, "missing request headers");
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse()?;
+                }
+            }
+        }
+        let read = std::io::copy(&mut input.take(length), &mut std::io::sink())?;
+        anyhow::ensure!(read == length, "incomplete consent request");
+        Ok(())
+    }
+
+    #[test]
+    fn consent_mock_consumes_the_body_across_reads() -> Result<()> {
+        let request = b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}";
+        let mut input = BufReader::with_capacity(3, &request[..]);
+        drain_consent_request(&mut input)?;
+        assert!(input.fill_buf()?.is_empty());
+        assert!(drain_consent_request(&request[..request.len() - 1]).is_err());
+        Ok(())
     }
 
     impl MockMswarmServer {
@@ -753,28 +785,10 @@ mod tests {
                     }
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            stream.set_nonblocking(false).unwrap();
                             let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                             let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-                            let mut buffer = Vec::new();
-                            let mut chunk = [0u8; 1024];
-                            loop {
-                                match stream.read(&mut chunk) {
-                                    Ok(0) => break,
-                                    Ok(read) => {
-                                        buffer.extend_from_slice(&chunk[..read]);
-                                        if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
-                                            break;
-                                        }
-                                    }
-                                    Err(err)
-                                        if err.kind() == std::io::ErrorKind::WouldBlock
-                                            || err.kind() == std::io::ErrorKind::TimedOut =>
-                                    {
-                                        break;
-                                    }
-                                    Err(_) => break,
-                                }
-                            }
+                            drain_consent_request(BufReader::new(&stream)).unwrap();
 
                             let response = format!(
                                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
