@@ -22,9 +22,37 @@ Cele trei sesiuni au pornit de la `3fecffd`. Rezultatele de mai jos includ verif
 
 | Sesiune | Dovezi disponibile | Ce ramane pentru inchidere |
 |---|---|---|
-| A · C4 si T11 | [C4 la opt clienti](05-retrieval-engine.md#c4-la-opt-clienti-dupa-gruparea-scrierilor-dag) a pastrat 548/548 pagini si 114/114 tinte istorice in Top 10. [T11 finalizat](16-consolidation-plan.md#t11-reconciliere-fara-watcher) la `f2fb0cf` pe Windows, Linux si WSL 2. | Pastreaza `off` implicit. Repeta masurarea pe o masina dedicata cu [negative confirmate](../../scripts/evaluation/c4_negatives.md). Cele 196 de cereri fara eticheta raman separate. |
+| A · C4 si T11 | [C4 la opt clienti](05-retrieval-engine.md#c4-la-opt-clienti-dupa-gruparea-scrierilor-dag) a pastrat 548/548 pagini si 114/114 tinte istorice in Top 10. [T11 finalizat](16-consolidation-plan.md#t11-reconciliere-fara-watcher) la `f2fb0cf` pe Windows, Linux si WSL 2. | Pastreaza `off` implicit. Repeta masurarea pe o masina dedicata cu [negative confirmate](../../scripts/evaluation/c4_negatives.md). [Auditul celor 196 de cereri fara verdict](evidence/c4-negative-audit.json) pastreaza toate etichetele. |
 | B · T17 si T26 | Finalizate. [T17](12-migration-strategy.md#t17--restaurare-verificata-pe-windows) a pastrat datele si separarea proiectelor dupa reinstalarea 0.2.103. [T26](../http_api.md#repo-memory) a trecut pe Linux si Windows pentru corectii retroactive, limitele de valabilitate, izolarea si istoricul grafului. | La T45 repeta proba pe pachetele candidatului. T27 mai depinde de T18 si T19. |
-| C · T54 | Finalizat prin `3250429` si `30cf172`. [Cele trei profiluri](../../scripts/evaluation/mcp_schema.md) exportate pe `catalinux` sunt compatibile cu referinta `3fecffd` (113 instrumente fiecare). Comparatia legacy fata de `173f64e` trece de la 107 la 113 fara incompatibilitati detectate. | Repeta verificarea la schimbarea catalogului. Cele sapte cazuri A3/A4 sunt pregatite pentru T16. Cele sase probe T15 au trecut pe Windows. Pilotul poate incepe. |
+| C · T54 | Finalizat prin `3250429` si `30cf172`. [Cele trei profiluri](../../scripts/evaluation/mcp_schema.md) exportate pe `catalinux` sunt compatibile cu referinta `3fecffd` (113 instrumente fiecare). Comparatia legacy fata de `173f64e` trece de la 107 la 113 fara incompatibilitati detectate. | Repeta verificarea la schimbarea catalogului. Cele sapte cazuri A3/A4 sunt pregatite pentru T16. Cele sase probe T15 au trecut pe Windows. Vezi rezultatele din S2. |
+
+## Progres in saptamana 2
+
+T16, T18 si T19 au pornit in paralel de la `b6b564e`, pe worktree-uri separate. Toate trei raman partiale.
+
+**Verificare locala Windows la `c20ee98`.** Au trecut 1.011 teste Rust de biblioteca si 192 de teste Python. Cele trei probe Rust de performanta au ramas ignorate. Rust a folosit sursele integrate. Testele Python care cer un executabil au folosit binarul Windows de la `b6b564e`. Testul pentru numele de director cu backslash literal ruleaza doar pe Unix.
+
+**T16 · pastram contextul la cerere.** [Pilotul local](../../scripts/evaluation/t16_pilot.md) a folosit sapte cazuri sintetice, trei repetari cu ordine randomizata si acelasi model local `qwen3.5:4b` la cald. [Raportul agregat](evidence/t16-pilot.json) include toate cele 42 de rulari, inclusiv esecurile. Cele trei castiguri A4 provin din acelasi caz. Nu s-au observat regresii pereche.
+
+| Masura | A3 | A4 |
+|---|---:|---:|
+| Probe reusite | 18/21 | 21/21 |
+| Primul fisier corect | 15/18 | 18/18 |
+| Primul simbol corect | 12/18 | 18/18 |
+| Tokeni de prompt evaluati | 105.388 | 50.504 |
+| Apeluri de instrumente, inclusiv MCP | 47 | 43 |
+| Apeluri MCP | 21 | 25 |
+| Timp cumulat | 126,0 s | 64,3 s |
+
+Diferenta de 52,1% priveste doar tokenii de prompt evaluati. Ollama nu a raportat intrarea reutilizata din cache. Cele trei repetari nu cresc numarul de cazuri independente. Pentru decizie mai trebuie masurata intrarea totala, repetate probele la rece si pe proiecte diferite, verificate regresiile si izolate contributiile filtrelor, bugetului, simbolurilor si grafului.
+
+**T18 · izolarea modificarilor.** [Overlay-ul in memorie](../../src/repo_manager/overlay.rs) pastreaza separat amprentele fisierelor modificate si stergerile. Baza imutabila verifica revizia si lista explicita de radacini autorizate de apelant. Doua worktree-uri Git la acelasi HEAD pot partaja baza. O revizie gresita sau un worktree neautorizat sunt refuzate. Mai trebuie conectat la index si verificat prin cautari dupa schimbarea reviziei si inchiderea unui worktree.
+
+**T19 · identitatea simbolurilor.** [Comparatia explicita](../../src/symbols.rs) cere o semnatura normalizata unica pe fiecare parte si acelasi context nenul furnizat de apelant. Testul cu parserul Rust pastreaza identitatea logica dupa mutare, redenumire si inserare de linii, cu identificatori fizici distincti. Raman extragerea contextului, integrarea in index, validarea pe Vue si istoricul aliasurilor.
+
+**C4 · controale negative.** [Auditul corpusului fix](evidence/c4-negative-audit.json) a identificat 20 de cereri cu un singur identificator printre cele 196 fara verdict. Trei nu au potrivire literala si doua nu au potrivire nici dupa normalizare. Absenta textului nu exclude rezultate relevante. Nu am schimbat etichetele. Mai trebuie confirmarea manuala a negativelor reale si masurarea pe o masina dedicata.
+
+**C4 · latenta.** [Reutilizarea scorurilor pe aceeasi generatie](05-retrieval-engine.md#c4-si-evaluarea-candidatilor-lexicali) a pastrat 548/548 pagini. Dupa incalzire, la opt clienti, p95 a coborat de la 906,1 la 690,3 ms pe Tokio si de la 626,8 la 515,4 ms pe istoricul Docdex. Masina a rulat concomitent compilari Rust. Pastram `off` implicit.
 
 ## Calendar
 
@@ -46,7 +74,7 @@ Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in 
 ## Cum pornim cele trei sesiuni
 
 1. **A · cautare si index.** Pastreaza fix setul C4 din `d1f6216`. Foloseste `--require-confirmed-negatives` pentru noul set etichetat. Repeta masurarea latentei pe o masina dedicata. La schimbarea reconcilierii repeta [T11](16-consolidation-plan.md#t11-reconciliere-fara-watcher) pe aceeasi revizie in toate cele trei medii.
-2. **B · restaurare.** Pastreaza [proba T17](../../scripts/evaluation/t17_migration_blackbox.py) in verificarea executabilului Windows. La fiecare candidat verifica si citirea datelor restaurate cu versiunea originala. T18 si T19 pot incepe in paralel.
+2. **B · restaurare.** Pastreaza [proba T17](../../scripts/evaluation/t17_migration_blackbox.py) in verificarea executabilului Windows. La fiecare candidat verifica si citirea datelor restaurate cu versiunea originala. T18 si T19 au pornit in paralel.
 3. **C · contracte si evaluare.** La modificarile MCP, repeta [comparatia cu referinta T54](../../scripts/evaluation/mcp_schema.md). Pastreaza cazurile A3/A4 separat de corpusul C4.
 
 ## Unde trebuie coordonata integrarea
