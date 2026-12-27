@@ -58,11 +58,11 @@ T14 si T15 apar in `4d00743`, T47 in `28cf40c`. T06 incepe in `71b5c3c` pe 12 de
 |---|---:|---|
 | T11 | 1–2 | Reconcilierea fara watcher a trecut pe Windows si Linux. Repeta testul in WSL la aceeasi revizie si valideaza cele trei rapoarte impreuna. |
 | T16 | 3–6 | Exista simulatorul si pilotul local. Revalideaza T15, compara A3/A4 cu agenti reali, izoleaza contributiile si ia decizia. Pregatirea corpusului poate depasi estimarea initiala. |
-| T17 | 2–4 | [Migrarea offline](../ops/offline-state-migration.md) are jurnal, verificare de spatiu, reluare si restaurare pe Windows. Repeta testele de izolare si permisiuni pe celelalte platforme. |
+| T17 | 2–4 | [Migrarea offline](../ops/offline-state-migration.md) a trecut pe Windows si Linux. Repeta pe Linux testul de restaurare cu doua worktree-uri verificat local pe Windows. |
 | T18 | 4–7 | Identitatea worktree-ului exista. Mai trebuie izolarea modificarilor si stergerilor pe aceeasi baza, inclusiv la schimbare si curatare. |
 | T20 | 2–4 | Porneste de la graful v2. Adauga relatiile tipizate, provenienta, migrarea si paritatea cu versiunile vechi. |
 | T23 | 1–3 | Exista cache pentru graf. Masoara adiacenta, reutilizarea pe generatie, memoria si evacuarea. |
-| T26 | 2–4 | Memoria repo si graful accepta corectii retroactive in Rust. Mai trebuie expunerea si verificarea interogarilor temporale prin interfetele publice. |
+| T26 | 2–4 | [Interogarea HTTP](../http_api.md#repo-memory) acopera corectia retroactiva a unei memorii. Repeta in CI si verifica prin HTTP istoricul faptelor din graf. |
 | T29 | 2–3 | Exista inlocuirea faptelor. Verifica atomicitatea, conflictele concurente, reluarea si revenirea. |
 | T30 | 1–3 | Exista operatii pe straturile de memorie. Verifica retragerea deciziilor din toate proiectiile, cache-urile si exporturile. |
 | T31 | 3–5 | Exista diff si traversare. Completeaza traseele intre simboluri si valideaza impactul pe ambele revizii. |
