@@ -29,7 +29,8 @@ impl McpServer {
                 "tool": "memory_store",
                 "text_len": text.len(),
             }),
-        );
+        )
+        .await;
         let started = Instant::now();
         let embedding = self.embed_memory_text(&memory, text, false).await?;
 
@@ -57,7 +58,8 @@ impl McpServer {
                 "id": stored.0.to_string(),
                 "latency_ms": started.elapsed().as_millis(),
             }),
-        );
+        )
+        .await;
         debug!(
             repo = %self.repo_root.display(),
             latency_ms = started.elapsed().as_millis(),
@@ -100,7 +102,8 @@ impl McpServer {
                 "top_k": top_k,
                 "query_len": query.len(),
             }),
-        );
+        )
+        .await;
         let started = Instant::now();
         let embedding = self.embed_memory_text(&memory, query, true).await?;
 
@@ -119,7 +122,8 @@ impl McpServer {
                 "partial": page.partial,
                 "latency_ms": started.elapsed().as_millis(),
             }),
-        );
+        )
+        .await;
         debug!(
             repo = %self.repo_root.display(),
             top_k,

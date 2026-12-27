@@ -5,10 +5,26 @@ from threading import Barrier, Event
 import unittest
 from unittest.mock import patch
 
-from c4_sustained import distribution, run_block, summarize
+from c4_sustained import compare, distribution, run_block, summarize
 
 
 class SustainedTests(unittest.TestCase):
+    def test_selected_level_balances_pairs_and_counts_changed_pages(self):
+        samples = [{"query": "example", "kind": "description", "expected": "file"}]
+        clients = {"before": ["old"], "after": ["new"]}
+        with patch("c4_sustained.search", side_effect=lambda c, s: ((1, 1, c), 0, 1)), patch(
+                "c4_sustained.run_block", return_value=([(0, 0, 10**9)], 0)) as run, patch("builtins.print"):
+            result = compare(clients, {"test": samples}, 1, levels=(1,), rounds=4)
+        self.assertEqual(list(result["levels"]), ["1"])
+        self.assertEqual(result["quality"]["test"]["changed_pages"], 1)
+        self.assertEqual(result["quality"]["test"]["lost_rank"], 0)
+        self.assertEqual([call.args[0][0] for call in run.call_args_list],
+                         ["old", "new", "new", "old"] * 2)
+        self.assertEqual([call.args[-1] for call in run.call_args_list],
+                         [60, 60, 61, 61, 62, 62, 63, 63])
+        with self.assertRaisesRegex(ValueError, "even"):
+            compare(clients, {"test": samples}, 1, rounds=3)
+
     def test_fast_client_continues_before_slow_response(self):
         started = Barrier(2, timeout=5)
         continued = Event()
@@ -80,31 +96,58 @@ class EvidenceTests(unittest.TestCase):
                     self.assertEqual(quality["cleared_false_positives"], 0)
                 sizes[label] = sum(v["n"] for v in quality["after"].values())
 
-            self.assertGreaterEqual(run["minimum_block_seconds"], 60)
-            self.assertEqual(set(run["levels"]), {"1", "4", "8"})
-            for width, builds in run["levels"].items():
-                self.assertEqual(set(builds), {"before", "after"})
-                for stats in builds.values():
-                    blocks = stats["blocks"]
-                    self.assertEqual([b["seed"] for b in blocks], [60, 61])
-                    for block in blocks:
-                        self.assertGreaterEqual(block["seconds"], run["minimum_block_seconds"])
-                        self.assertGreater(block["passes"], 0)
-                        calls = block["passes"] * sum(sizes.values())
-                        self.assertAlmostEqual(block["requests_s"], calls / block["seconds"], delta=.01)
-                        self.assertGreater(block["mean_in_flight"], int(width) * .8)
-                        self.assertLessEqual(block["mean_in_flight"], int(width))
-                        self.assertEqual(len(block["p95_by_third_ms"]), 3)
-                        self.assertTrue(all(x > 0 for x in block["p95_by_third_ms"]))
-                        self.assertEqual(set(block["latency"]), set(labels))
-                        for label in labels:
-                            self.assertEqual(block["latency"][label]["n"], sizes[label] * block["passes"])
-                    self.assertEqual(set(stats["pooled"]), set(labels))
-                    for label, pooled in stats["pooled"].items():
-                        parts = [b["latency"][label] for b in blocks]
-                        self.assertEqual(pooled["n"], sum(p["n"] for p in parts))
-                        for key in ("p50_ms", "p95_ms", "p99_ms"):
-                            self.assertLessEqual(min(p[key] for p in parts), pooled[key])
-                            self.assertLessEqual(pooled[key], max(p[key] for p in parts))
-                        for p in parts + [pooled]:
-                            self.assertTrue(0 < p["p50_ms"] <= p["p95_ms"] <= p["p99_ms"])
+            self.check_blocks(run, sizes, {"1", "4", "8"}, 2)
+
+    def test_eight_client_replay_preserves_reference_pages(self):
+        evidence = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence"
+        prior = json.loads((evidence / "c4-sustained.json").read_text(encoding="utf8"))
+        runs = json.loads((evidence / "c4-tokio-load.json").read_text(encoding="utf8"))
+        self.assertEqual(set(runs), set(prior))
+        self.assertEqual(runs["docdex"]["binary_sha256"], runs["tokio"]["binary_sha256"])
+        for corpus, run in runs.items():
+            ref = prior[corpus]
+            self.assertEqual(run["binary_sha256"]["before"], ref["binary_sha256"]["after"])
+            self.assertNotEqual(run["binary_sha256"]["after"], run["binary_sha256"]["before"])
+            for key in ("corpus", "paths_digest", "workload_digest", "mode", "cutoff"):
+                self.assertEqual(run.get(key), ref.get(key))
+            self.assertEqual(set(run["quality"]), set(ref["quality"]))
+            sizes = {}
+            for label, quality in run["quality"].items():
+                expected = ref["quality"][label]["after"]
+                self.assertEqual(quality["before"], expected)
+                self.assertEqual(quality["after"], expected)
+                for key in ("lost_rank", "lost_top10", "gained_top10", "changed_pages"):
+                    self.assertEqual(quality[key], 0)
+                sizes[label] = sum(v["n"] for v in expected.values())
+            self.check_blocks(run, sizes, {"8"}, 4 if corpus == "tokio" else 2)
+
+    def check_blocks(self, run, sizes, widths, rounds):
+        labels = sizes.keys()
+        self.assertGreaterEqual(run["minimum_block_seconds"], 60)
+        self.assertEqual(set(run["levels"]), widths)
+        for width, builds in run["levels"].items():
+            self.assertEqual(set(builds), {"before", "after"})
+            for stats in builds.values():
+                blocks = stats["blocks"]
+                self.assertEqual([b["seed"] for b in blocks], list(range(60, 60 + rounds)))
+                for block in blocks:
+                    self.assertGreaterEqual(block["seconds"], run["minimum_block_seconds"])
+                    self.assertGreater(block["passes"], 0)
+                    calls = block["passes"] * sum(sizes.values())
+                    self.assertAlmostEqual(block["requests_s"], calls / block["seconds"], delta=.01)
+                    self.assertGreater(block["mean_in_flight"], int(width) * .8)
+                    self.assertLessEqual(block["mean_in_flight"], int(width))
+                    self.assertEqual(len(block["p95_by_third_ms"]), 3)
+                    self.assertTrue(all(x > 0 for x in block["p95_by_third_ms"]))
+                    self.assertEqual(set(block["latency"]), set(labels))
+                    for label in labels:
+                        self.assertEqual(block["latency"][label]["n"], sizes[label] * block["passes"])
+                self.assertEqual(set(stats["pooled"]), set(labels))
+                for label, pooled in stats["pooled"].items():
+                    parts = [b["latency"][label] for b in blocks]
+                    self.assertEqual(pooled["n"], sum(p["n"] for p in parts))
+                    for key in ("p50_ms", "p95_ms", "p99_ms"):
+                        self.assertLessEqual(min(p[key] for p in parts), pooled[key])
+                        self.assertLessEqual(pooled[key], max(p[key] for p in parts))
+                    for p in parts + [pooled]:
+                        self.assertTrue(0 < p["p50_ms"] <= p["p95_ms"] <= p["p99_ms"])

@@ -1,6 +1,6 @@
 use crate::capabilities::{self, BATCH_SEARCH_MAX_QUERIES, RERANK_MAX_CANDIDATES};
 use crate::config;
-use crate::dag::logging as dag_logging;
+use crate::dag::logging::queue_dag_log;
 use crate::delegation_telemetry;
 use crate::diff;
 use crate::embeddings::{self, EmbeddingTargetHints, DEFAULT_PROFILE_EMBEDDING_MODEL};
@@ -7936,34 +7936,4 @@ fn resolve_tree_root(repo_root: &Path, path: Option<&str>) -> Result<PathBuf> {
         return Err(PathOutsideRepoError.into());
     }
     Ok(canonical)
-}
-
-fn queue_dag_log(
-    repo_state_root: &Path,
-    session_id: &str,
-    node_type: &'static str,
-    payload: serde_json::Value,
-) {
-    let repo_state_root = repo_state_root.to_path_buf();
-    let session_id = session_id.to_string();
-    tokio::spawn(async move {
-        let session_id_log = session_id.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            dag_logging::log_node(&repo_state_root, &session_id, node_type, &payload)
-        })
-        .await;
-        if let Err(err) = result {
-            warn!(
-                session_id = %session_id_log,
-                error = %err,
-                "docdex mcp: dag log task failed"
-            );
-        } else if let Ok(Err(err)) = result {
-            warn!(
-                session_id = %session_id_log,
-                error = %err,
-                "docdex mcp: dag log failed"
-            );
-        }
-    });
 }

@@ -1,0 +1,547 @@
+{
+  "docdex": {
+    "binary_sha256": {
+      "before": "956165801fa93209e9b54509255dd5d3b44f33de31dc8395dedf3cee94963bc0",
+      "after": "5767bf6d6e52746feec601bccccd6c5c41df2992e8cf06f0a5f25033a7f9b973"
+    },
+    "corpus": "4d00743df22cea4461c76e51b3266c90397e1d6c",
+    "minimum_block_seconds": 60,
+    "mode": "focused",
+    "cutoff": 10,
+    "paths_digest": "e2e379286ea0508db1bd7cfb8d2e788eec89c60e5cbe1b55a6fc8d7833781a47",
+    "workload_digest": "a1367a994f80709d33687a8d5d742c21278909177fc3d3382f56416324c4e546",
+    "quality": {
+      "history": {
+        "before": {
+          "description": {
+            "n": 21,
+            "top1": 9,
+            "top10": 21
+          },
+          "identifier": {
+            "n": 62,
+            "top1": 38,
+            "top10": 62
+          },
+          "terms": {
+            "n": 31,
+            "top1": 10,
+            "top10": 31
+          },
+          "unjudged": {
+            "n": 196
+          }
+        },
+        "after": {
+          "description": {
+            "n": 21,
+            "top1": 9,
+            "top10": 21
+          },
+          "identifier": {
+            "n": 62,
+            "top1": 38,
+            "top10": 62
+          },
+          "terms": {
+            "n": 31,
+            "top1": 10,
+            "top10": 31
+          },
+          "unjudged": {
+            "n": 196
+          }
+        },
+        "changed_pages": 0,
+        "lost_rank": 0,
+        "gained_top10": 0,
+        "lost_top10": 0
+      },
+      "docdex": {
+        "before": {
+          "absent": {
+            "n": 8,
+            "false_positives": 0
+          },
+          "description": {
+            "n": 60,
+            "top1": 59,
+            "top10": 60
+          },
+          "natural": {
+            "n": 24,
+            "top1": 19,
+            "top10": 24
+          },
+          "partial_trace": {
+            "n": 4,
+            "top1": 2,
+            "top10": 4
+          },
+          "path": {
+            "n": 30,
+            "top1": 30,
+            "top10": 30
+          },
+          "phrase": {
+            "n": 8,
+            "top1": 8,
+            "top10": 8
+          },
+          "symbol": {
+            "n": 30,
+            "top1": 30,
+            "top10": 30
+          },
+          "trace": {
+            "n": 30,
+            "top1": 30,
+            "top10": 30
+          }
+        },
+        "after": {
+          "absent": {
+            "n": 8,
+            "false_positives": 0
+          },
+          "description": {
+            "n": 60,
+            "top1": 59,
+            "top10": 60
+          },
+          "natural": {
+            "n": 24,
+            "top1": 19,
+            "top10": 24
+          },
+          "partial_trace": {
+            "n": 4,
+            "top1": 2,
+            "top10": 4
+          },
+          "path": {
+            "n": 30,
+            "top1": 30,
+            "top10": 30
+          },
+          "phrase": {
+            "n": 8,
+            "top1": 8,
+            "top10": 8
+          },
+          "symbol": {
+            "n": 30,
+            "top1": 30,
+            "top10": 30
+          },
+          "trace": {
+            "n": 30,
+            "top1": 30,
+            "top10": 30
+          }
+        },
+        "changed_pages": 0,
+        "lost_rank": 0,
+        "gained_top10": 0,
+        "lost_top10": 0,
+        "new_false_positives": 0,
+        "cleared_false_positives": 0
+      }
+    },
+    "levels": {
+      "8": {
+        "before": {
+          "blocks": [
+            {
+              "passes": 2,
+              "seconds": 90.804,
+              "requests_s": 11.1,
+              "mean_in_flight": 7.951,
+              "p95_by_third_ms": [
+                1667.52,
+                5505.478,
+                1691.918
+              ],
+              "seed": 60,
+              "latency": {
+                "history": {
+                  "n": 620,
+                  "p50_ms": 463.812,
+                  "p95_ms": 2090.589,
+                  "p99_ms": 5585.577
+                },
+                "docdex": {
+                  "n": 388,
+                  "p50_ms": 433.251,
+                  "p95_ms": 1959.01,
+                  "p99_ms": 5678.133
+                }
+              }
+            },
+            {
+              "passes": 2,
+              "seconds": 68.199,
+              "requests_s": 14.78,
+              "mean_in_flight": 7.963,
+              "p95_by_third_ms": [
+                857.462,
+                2640.16,
+                3601.764
+              ],
+              "seed": 61,
+              "latency": {
+                "history": {
+                  "n": 620,
+                  "p50_ms": 314.4,
+                  "p95_ms": 1301.625,
+                  "p99_ms": 3581.031
+                },
+                "docdex": {
+                  "n": 388,
+                  "p50_ms": 309.939,
+                  "p95_ms": 1152.297,
+                  "p99_ms": 10988.204
+                }
+              }
+            }
+          ],
+          "pooled": {
+            "history": {
+              "n": 1240,
+              "p50_ms": 381.837,
+              "p95_ms": 1936.476,
+              "p99_ms": 4826.904
+            },
+            "docdex": {
+              "n": 776,
+              "p50_ms": 364.929,
+              "p95_ms": 1802.541,
+              "p99_ms": 5678.133
+            }
+          }
+        },
+        "after": {
+          "blocks": [
+            {
+              "passes": 7,
+              "seconds": 60.49,
+              "requests_s": 58.32,
+              "mean_in_flight": 7.99,
+              "p95_by_third_ms": [
+                356.488,
+                710.368,
+                537.983
+              ],
+              "seed": 60,
+              "latency": {
+                "history": {
+                  "n": 2170,
+                  "p50_ms": 67.166,
+                  "p95_ms": 515.729,
+                  "p99_ms": 1169.512
+                },
+                "docdex": {
+                  "n": 1358,
+                  "p50_ms": 73.657,
+                  "p95_ms": 431.356,
+                  "p99_ms": 1054.689
+                }
+              }
+            },
+            {
+              "passes": 9,
+              "seconds": 64.63,
+              "requests_s": 70.18,
+              "mean_in_flight": 7.985,
+              "p95_by_third_ms": [
+                232.564,
+                465.937,
+                380.19
+              ],
+              "seed": 61,
+              "latency": {
+                "history": {
+                  "n": 2790,
+                  "p50_ms": 57.317,
+                  "p95_ms": 364.056,
+                  "p99_ms": 1084.498
+                },
+                "docdex": {
+                  "n": 1746,
+                  "p50_ms": 63.422,
+                  "p95_ms": 349.57,
+                  "p99_ms": 973.832
+                }
+              }
+            }
+          ],
+          "pooled": {
+            "history": {
+              "n": 4960,
+              "p50_ms": 61.313,
+              "p95_ms": 438.001,
+              "p99_ms": 1097.186
+            },
+            "docdex": {
+              "n": 3104,
+              "p50_ms": 66.624,
+              "p95_ms": 394.372,
+              "p99_ms": 973.832
+            }
+          }
+        }
+      }
+    }
+  },
+  "tokio": {
+    "binary_sha256": {
+      "before": "956165801fa93209e9b54509255dd5d3b44f33de31dc8395dedf3cee94963bc0",
+      "after": "5767bf6d6e52746feec601bccccd6c5c41df2992e8cf06f0a5f25033a7f9b973"
+    },
+    "corpus": "27ad5e34374e03cfffefc301becb44e9dc3c17584f414349ebe29ed26661822d",
+    "minimum_block_seconds": 60,
+    "mode": "focused",
+    "cutoff": 10,
+    "paths_digest": "c334052fe66d7594194cd4e4901133279d5d0a183e69b8915de88427781f753a",
+    "quality": {
+      "tokio": {
+        "before": {
+          "absent": {
+            "n": 8,
+            "false_positives": 0
+          },
+          "exact": {
+            "n": 4,
+            "top1": 4,
+            "top10": 4
+          },
+          "natural": {
+            "n": 24,
+            "top1": 18,
+            "top10": 24
+          },
+          "single": {
+            "n": 8,
+            "top1": 7,
+            "top10": 8
+          }
+        },
+        "after": {
+          "absent": {
+            "n": 8,
+            "false_positives": 0
+          },
+          "exact": {
+            "n": 4,
+            "top1": 4,
+            "top10": 4
+          },
+          "natural": {
+            "n": 24,
+            "top1": 18,
+            "top10": 24
+          },
+          "single": {
+            "n": 8,
+            "top1": 7,
+            "top10": 8
+          }
+        },
+        "changed_pages": 0,
+        "lost_rank": 0,
+        "gained_top10": 0,
+        "lost_top10": 0,
+        "new_false_positives": 0,
+        "cleared_false_positives": 0
+      }
+    },
+    "levels": {
+      "8": {
+        "before": {
+          "blocks": [
+            {
+              "passes": 39,
+              "seconds": 61.314,
+              "requests_s": 27.99,
+              "mean_in_flight": 7.985,
+              "p95_by_third_ms": [
+                597.492,
+                847.577,
+                614.998
+              ],
+              "seed": 60,
+              "latency": {
+                "tokio": {
+                  "n": 1716,
+                  "p50_ms": 242.204,
+                  "p95_ms": 744.697,
+                  "p99_ms": 1137.725
+                }
+              }
+            },
+            {
+              "passes": 35,
+              "seconds": 61.066,
+              "requests_s": 25.22,
+              "mean_in_flight": 7.984,
+              "p95_by_third_ms": [
+                448.235,
+                860.556,
+                900.311
+              ],
+              "seed": 61,
+              "latency": {
+                "tokio": {
+                  "n": 1540,
+                  "p50_ms": 234.584,
+                  "p95_ms": 847.233,
+                  "p99_ms": 2791.519
+                }
+              }
+            },
+            {
+              "passes": 30,
+              "seconds": 60.915,
+              "requests_s": 21.67,
+              "mean_in_flight": 7.985,
+              "p95_by_third_ms": [
+                1970.963,
+                978.043,
+                683.184
+              ],
+              "seed": 62,
+              "latency": {
+                "tokio": {
+                  "n": 1320,
+                  "p50_ms": 237.541,
+                  "p95_ms": 784.569,
+                  "p99_ms": 4507.793
+                }
+              }
+            },
+            {
+              "passes": 32,
+              "seconds": 61.717,
+              "requests_s": 22.81,
+              "mean_in_flight": 7.983,
+              "p95_by_third_ms": [
+                852.21,
+                1879.277,
+                515.189
+              ],
+              "seed": 63,
+              "latency": {
+                "tokio": {
+                  "n": 1408,
+                  "p50_ms": 239.661,
+                  "p95_ms": 785.725,
+                  "p99_ms": 2920.372
+                }
+              }
+            }
+          ],
+          "pooled": {
+            "tokio": {
+              "n": 5984,
+              "p50_ms": 238.66,
+              "p95_ms": 784.607,
+              "p99_ms": 2854.39
+            }
+          }
+        },
+        "after": {
+          "blocks": [
+            {
+              "passes": 87,
+              "seconds": 60.446,
+              "requests_s": 63.33,
+              "mean_in_flight": 7.977,
+              "p95_by_third_ms": [
+                440.092,
+                439.077,
+                344.292
+              ],
+              "seed": 60,
+              "latency": {
+                "tokio": {
+                  "n": 3828,
+                  "p50_ms": 73.389,
+                  "p95_ms": 405.338,
+                  "p99_ms": 809.22
+                }
+              }
+            },
+            {
+              "passes": 102,
+              "seconds": 60.57,
+              "requests_s": 74.1,
+              "mean_in_flight": 7.988,
+              "p95_by_third_ms": [
+                366.977,
+                289.988,
+                310.151
+              ],
+              "seed": 61,
+              "latency": {
+                "tokio": {
+                  "n": 4488,
+                  "p50_ms": 69.236,
+                  "p95_ms": 318.872,
+                  "p99_ms": 662.401
+                }
+              }
+            },
+            {
+              "passes": 106,
+              "seconds": 61.659,
+              "requests_s": 75.64,
+              "mean_in_flight": 7.989,
+              "p95_by_third_ms": [
+                519.313,
+                191.905,
+                251.444
+              ],
+              "seed": 62,
+              "latency": {
+                "tokio": {
+                  "n": 4664,
+                  "p50_ms": 59.094,
+                  "p95_ms": 267.221,
+                  "p99_ms": 1085.012
+                }
+              }
+            },
+            {
+              "passes": 104,
+              "seconds": 61.151,
+              "requests_s": 74.83,
+              "mean_in_flight": 7.971,
+              "p95_by_third_ms": [
+                251.287,
+                260.744,
+                689.787
+              ],
+              "seed": 63,
+              "latency": {
+                "tokio": {
+                  "n": 4576,
+                  "p50_ms": 53.648,
+                  "p95_ms": 340.965,
+                  "p99_ms": 1096.827
+                }
+              }
+            }
+          ],
+          "pooled": {
+            "tokio": {
+              "n": 17556,
+              "p50_ms": 62.81,
+              "p95_ms": 333.648,
+              "p99_ms": 907.878
+            }
+          }
+        }
+      }
+    }
+  }
+}

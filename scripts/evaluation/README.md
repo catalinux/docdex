@@ -354,6 +354,17 @@ two aggregate reports under `docdex` and `tokio`. Keep private inputs outside Gi
 Run `python -B -m unittest discover -s scripts/evaluation -p test_c4_sustained.py`
 to check scheduling, coverage and consistency with the prior evidence offline.
 
+For the eight-client DAG write comparison use the **after** executable from
+`c4-sustained.json` as BEFORE and the new release as AFTER. Append
+`--clients 8 --rounds 4` to the Tokio command and `--clients 8 --rounds 2` to
+the Docdex command. Use separate output paths. Each even pair of rounds
+reverses build order. The first seed is 60 and each round increments it by one.
+Compare pooled p95 and divide total calls by total block seconds for throughput.
+Inspect individual pairs for reversals. In addition to target ranks,
+`quality.<group>.changed_pages` counts differences between the builds' serial
+reference pages, including changes to unjudged or negative results. Expect zero
+for an optimization that only affects logging.
+
 ### T11 watcher-free report validation
 
 Run the [reconciliation test](../../docs/roadmap/16-consolidation-plan.md#t11-reconciliere-fara-watcher) in WSL and native Linux at the same revision. Use a fresh directory per platform and keep the revision with the evidence. The test detects WSL from the kernel release. A native Linux CI artifact for the same SHA can supply the Linux report.

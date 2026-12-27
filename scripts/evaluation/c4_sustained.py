@@ -95,7 +95,9 @@ def summarize(rows, start, size, width):
                 p95_by_third_ms=[round(percentile(ms, .95), 3) if ms else None for ms in thirds])
 
 
-def compare(clients, groups, seconds):
+def compare(clients, groups, seconds, *, levels=LEVELS, rounds=2):
+    if rounds < 2 or rounds % 2:
+        raise ValueError("use an even number of rounds to balance build order")
     samples = [s for group in groups.values() for s in group]
     if len({s["query"] for s in samples}) != len(samples):
         raise ValueError("overlapping query sets")
@@ -108,16 +110,18 @@ def compare(clients, groups, seconds):
         before, after = (pages[k][offset:len(labels)] for k in ("before", "after"))
         result["quality"][label] = dict(
             before=quality(group, before), after=quality(group, after),
+            changed_pages=sum(a != b for a, b in zip(before, after, strict=True)),
             lost_rank=sum(a > 0 and (b == 0 or b > a)
                           for (a, _, _), (b, _, _) in zip(before, after, strict=True)),
             **compare_pages(group, before, after))
 
-    for width in LEVELS:
+    for width in levels:
         result["levels"][str(width)] = {k: dict(blocks=[]) for k in clients}
-    for repeat, widths in enumerate((LEVELS, LEVELS[::-1])):
+    for repeat in range(rounds):
+        widths = levels[::-1] if repeat % 2 else levels
+        order = ("after", "before") if repeat % 2 else ("before", "after")
         for width in widths:
             seed = 60 + repeat
-            order = ("before", "after") if repeat == 0 else ("after", "before")
             for build in order:
                 rows, start = run_block(clients[build][:width], samples, pages[build], seconds, seed)
                 block = summarize(rows, start, len(samples), width)
@@ -138,7 +142,7 @@ def compare(clients, groups, seconds):
     return result
 
 
-def evaluate(binaries, repo, history, seconds):
+def evaluate(binaries, repo, history, seconds, *, levels=LEVELS, rounds=2):
     hashes = {k: binary_digest(b) for k, b in binaries.items()}
     if len(set(hashes.values())) != 2:
         raise ValueError("expected two distinct builds")
@@ -154,7 +158,7 @@ def evaluate(binaries, repo, history, seconds):
             fingerprint = digest(sorted(paths))
             if report.setdefault("paths_digest", fingerprint) != fingerprint:
                 raise ValueError("indexed files changed between builds")
-            clients[k] = connect_workers(first, max(LEVELS))
+            clients[k] = connect_workers(first, max(levels))
             print(k, "ready", flush=True)
         if history:
             if any(s["expected"] and s["expected"] not in paths for s in history):
@@ -164,7 +168,7 @@ def evaluate(binaries, repo, history, seconds):
             report["workload_digest"] = digest(history)
         else:
             groups = dict(tokio=tokio_samples(paths) + tokio_samples(paths, followup=True))
-        report.update(compare(clients, groups, seconds))
+        report.update(compare(clients, groups, seconds, levels=levels, rounds=rounds))
     if any(binary_digest(b) != hashes[k] for k, b in binaries.items()):
         raise ValueError("binary changed during comparison")
     return report
@@ -179,8 +183,13 @@ def main():
     corpus.add_argument("--tokio-crate", type=Path)
     parser.add_argument("--queries", help="Private JSONL file or - for stdin")
     parser.add_argument("--seconds", type=int, default=60, help="Minimum seconds per block")
+    parser.add_argument("--clients", type=int, choices=LEVELS, help="Run only this concurrency level")
+    parser.add_argument("--rounds", type=int, default=2, help="Even number of rounds per level")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.rounds < 2 or args.rounds % 2:
+        parser.error("--rounds must be positive and even")
+    levels = (args.clients,) if args.clients else LEVELS
     if args.out.exists() or args.seconds < 1 or bool(args.repo) != bool(args.queries):
         parser.error("use a new report path, positive seconds and --queries only with --repo")
     binaries = dict(before=args.before.resolve(strict=True), after=args.after.resolve(strict=True))
@@ -191,7 +200,7 @@ def main():
             raise ValueError("use a clean checkout")
         with (nullcontext(sys.stdin) if args.queries == "-" else open(args.queries, encoding="utf8")) as lines:
             history = load_requests(lines)
-        result = evaluate(binaries, repo, history, args.seconds)
+        result = evaluate(binaries, repo, history, args.seconds, levels=levels, rounds=args.rounds)
     else:
         data = args.tokio_crate.read_bytes()
         if hashlib.sha256(data).hexdigest() != CRATE_SHA256:
@@ -199,7 +208,8 @@ def main():
         with tempfile.TemporaryDirectory() as root:
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
                 archive.extractall(root, filter="data")
-            result = evaluate(binaries, Path(root) / TOKIO, None, args.seconds)
+            result = evaluate(binaries, Path(root) / TOKIO, None, args.seconds,
+                              levels=levels, rounds=args.rounds)
     with args.out.open("x", encoding="utf8") as file:
         json.dump(result, file, indent=2)
         file.write("\n")

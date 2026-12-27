@@ -129,7 +129,8 @@ impl McpServer {
                 "project_root": project_root_path.clone(),
                 "diff": diff.as_ref().map(|opts| json!(opts)),
             }),
-        );
+        )
+        .await;
         let web_gate = {
             let _gate = search::timing::phase("web_gate_setup");
             WebGateConfig::from_env()
@@ -187,7 +188,8 @@ impl McpServer {
                 "top_score": waterfall.search_response.top_score,
                 "web_status": waterfall.tier2.status.status,
             }),
-        );
+        )
+        .await;
         let mut response = waterfall.search_response;
         if check_worktree {
             if let Some(query) = response.meta.as_mut().and_then(|meta| meta.query.as_mut()) {
@@ -804,7 +806,8 @@ impl McpServer {
                 "disable_web_cache": disable_web_cache,
                 "project_root": project_root_path.clone(),
             }),
-        );
+        )
+        .await;
         let response = run_web_research(
             request_id_ref,
             self.indexer.as_ref(),
@@ -831,7 +834,8 @@ impl McpServer {
                 "top_score": response.top_score,
                 "web_status": response.web_discovery.status,
             }),
-        );
+        )
+        .await;
         let mut payload = serde_json::to_value(&response)?;
         if let Some(obj) = payload.as_object_mut() {
             obj.insert(

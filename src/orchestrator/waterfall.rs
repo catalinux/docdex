@@ -9,7 +9,7 @@ use tracing::{info, warn};
 
 use super::budget::{MemoryBudget, ProfileBudget};
 use super::plan::WaterfallPlan;
-use crate::dag::logging as dag_logging;
+use crate::dag::logging::queue_dag_log;
 use crate::diff;
 use crate::error::{
     AppError, ERR_EMBEDDING_FAILED, ERR_EMBEDDING_MODEL_NOT_FOUND, ERR_EMBEDDING_TIMEOUT,
@@ -259,7 +259,8 @@ async fn run_waterfall_inner(
             "force_web": effective_force_web,
             "should_run_tier2": should_run_tier2,
         }),
-    );
+    )
+    .await;
     let metrics = metrics::global();
     if should_run_tier2 {
         metrics.inc_waterfall_tier2_attempt();
@@ -392,7 +393,8 @@ async fn run_waterfall_inner(
                 "tool": "profile_recall",
                 "status": "skipped_by_memory_route",
             }),
-        );
+        )
+        .await;
     }
     let profile_context = if should_collect_profile_context {
         if let (Some(profile_state), Some(agent_id)) =
@@ -409,7 +411,8 @@ async fn run_waterfall_inner(
                     "max_items": request.plan.profile_budget.max_items,
                     "budget_tokens": request.plan.profile_budget.token_budget,
                 }),
-            );
+            )
+            .await;
             let started = Instant::now();
             let context = collect_profile_context(
                 profile_state,
@@ -479,7 +482,8 @@ async fn run_waterfall_inner(
                         "truncated": truncated,
                         "latency_ms": latency_ms,
                     }),
-                );
+                )
+                .await;
             }
             context
         } else {
@@ -504,7 +508,8 @@ async fn run_waterfall_inner(
                 "tool": "memory_recall",
                 "status": "skipped_by_memory_route",
             }),
-        );
+        )
+        .await;
     }
     let memory_context = if should_collect_memory_context {
         if let Some(memory) = request.memory {
@@ -518,7 +523,8 @@ async fn run_waterfall_inner(
                     "max_items": request.plan.memory_budget.max_items,
                     "budget_tokens": request.plan.memory_budget.token_budget,
                 }),
-            );
+            )
+            .await;
             let started = Instant::now();
             let context =
                 collect_memory_context(memory, request.query, &request.plan.memory_budget).await?;
@@ -571,7 +577,8 @@ async fn run_waterfall_inner(
                         "truncated": truncated,
                         "latency_ms": started.elapsed().as_millis(),
                     }),
-                );
+                )
+                .await;
             }
             context
         } else {
@@ -712,7 +719,8 @@ async fn run_tier2(
             "skip_local_search": request.skip_local_search,
             "disable_web_cache": request.disable_web_cache,
         }),
-    );
+    )
+    .await;
     let run_result = tier2::run_with_fallback(
         request.request_id,
         request.plan.tier2_config.clone(),
@@ -776,7 +784,8 @@ async fn run_tier2(
             "hits": run_result.value.as_ref().map(|value| value.hits.len()),
             "top_score": run_result.value.as_ref().and_then(|value| value.top_score),
         }),
-    );
+    )
+    .await;
 
     Ok(Tier2Outcome {
         response: run_result.value,
@@ -809,38 +818,6 @@ fn build_tier2_unavailable_status(
             force_web,
         ),
     }
-}
-
-fn queue_dag_log(
-    repo_state_root: &Path,
-    session_id: &str,
-    node_type: &'static str,
-    payload: serde_json::Value,
-) {
-    let repo_state_root = repo_state_root.to_path_buf();
-    let session_id = session_id.to_string();
-    tokio::spawn(async move {
-        let session_id_log = session_id.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            dag_logging::log_node(&repo_state_root, &session_id, node_type, &payload)
-        })
-        .await;
-        match result {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => warn!(
-                target: "docdexd",
-                session_id = %session_id_log,
-                error = ?err,
-                "dag log failed"
-            ),
-            Err(err) => warn!(
-                target: "docdexd",
-                session_id = %session_id_log,
-                error = ?err,
-                "dag log task failed"
-            ),
-        }
-    });
 }
 
 async fn collect_memory_context(

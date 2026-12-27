@@ -12,6 +12,91 @@ use crate::dag::repo as dag_repo;
 const DAG_META_SCHEMA_VERSION: &str = "schema_version";
 const DAG_SCHEMA_VERSION: u32 = 1;
 
+const MAX_PENDING_NODES: usize = 128;
+
+struct PendingNode {
+    session_id: String,
+    node_type: &'static str,
+    payload: Value,
+    created_at: i64,
+}
+
+struct PendingWrites {
+    nodes: Vec<PendingNode>,
+    room: tokio::sync::watch::Sender<()>,
+}
+
+// One blocking writer per active repository. Keep the registry lock out of
+// filesystem and SQLite work, including waits for another process's DAG lock.
+static WRITES: once_cell::sync::Lazy<
+    parking_lot::Mutex<std::collections::HashMap<PathBuf, PendingWrites>>,
+> = once_cell::sync::Lazy::new(Default::default);
+
+pub(crate) async fn queue_dag_log(
+    root: &Path,
+    session_id: &str,
+    node_type: &'static str,
+    payload: Value,
+) {
+    use std::collections::hash_map::Entry;
+    let node = PendingNode {
+        session_id: session_id.to_owned(),
+        node_type,
+        payload,
+        created_at: current_timestamp_ms(),
+    };
+    loop {
+        let mut room = {
+            let mut writes = WRITES.lock();
+            match writes.entry(root.to_owned()) {
+                Entry::Vacant(slot) => {
+                    slot.insert(PendingWrites {
+                        nodes: vec![node],
+                        room: tokio::sync::watch::channel(()).0,
+                    });
+                    let root = root.to_owned();
+                    tokio::task::spawn_blocking(move || drain_writes(root));
+                    return;
+                }
+                Entry::Occupied(mut slot) => {
+                    let pending = slot.get_mut();
+                    if pending.nodes.len() < MAX_PENDING_NODES {
+                        pending.nodes.push(node);
+                        return;
+                    }
+                    pending.room.subscribe()
+                }
+            }
+        };
+        // Apply backpressure without occupying a blocking worker or dropping
+        // a node. Retirement also wakes waiters, which start a new writer.
+        let _ = room.changed().await;
+    }
+}
+
+fn drain_writes(root: PathBuf) {
+    loop {
+        let nodes = {
+            let mut writes = WRITES.lock();
+            let pending = writes.get_mut(&root).expect("registered DAG writer");
+            if pending.nodes.is_empty() {
+                writes.remove(&root);
+                return;
+            }
+            pending.room.send_replace(());
+            std::mem::take(&mut pending.nodes)
+        };
+        if let Err(error) = append_nodes(
+            &root,
+            nodes
+                .iter()
+                .map(|n| (n.session_id.as_str(), n.node_type, &n.payload, n.created_at)),
+        ) {
+            tracing::warn!(%error, count = nodes.len(), repo = %root.display(), "DAG batch write failed");
+        }
+    }
+}
+
 /// Append a node to the repo-scoped DAG. Creates the database if needed.
 pub fn log_node(
     repo_state_dir: &Path,
@@ -19,26 +104,40 @@ pub fn log_node(
     node_type: &str,
     payload: &Value,
 ) -> Result<()> {
-    dag_repo::ensure_repo_state_dir(repo_state_dir)?;
-    let lock_path = dag_repo::dag_lock_path(repo_state_dir);
-    let lock_dir = lock_path
-        .parent()
-        .map(|dir| dir.to_path_buf())
-        .unwrap_or_else(|| repo_state_dir.join("locks"));
-    crate::state_layout::ensure_state_dir_secure(&lock_dir)?;
-    let _lock = DagLock::acquire(&lock_path)?;
-    let conn = open_connection(repo_state_dir)?;
-    conn.execute(
-        "INSERT INTO nodes (session_id, type, payload, created_at) VALUES (?1, ?2, ?3, ?4)",
-        params![
-            session_id,
-            node_type,
-            serde_json::to_string(payload).unwrap_or_default(),
-            current_timestamp_ms(),
-        ],
+    append_nodes(
+        repo_state_dir,
+        [(session_id, node_type, payload, current_timestamp_ms())],
     )
-    .context("insert dag node")?;
-    if node_type.eq_ignore_ascii_case("UserRequest") {
+}
+
+fn append_nodes<'a>(
+    repo_state_dir: &Path,
+    nodes: impl IntoIterator<Item = (&'a str, &'a str, &'a Value, i64)>,
+) -> Result<()> {
+    let _lock = lock_repo(repo_state_dir)?;
+    let mut conn = open_connection(repo_state_dir)?;
+    let tx = conn.transaction()?;
+    let mut requests = Vec::new();
+    {
+        let mut insert = tx.prepare(
+            "INSERT INTO nodes (session_id, type, payload, created_at) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for (session_id, node_type, payload, created_at) in nodes {
+            insert
+                .execute(params![
+                    session_id,
+                    node_type,
+                    serde_json::to_string(payload)?,
+                    created_at
+                ])
+                .context("insert dag node")?;
+            if node_type.eq_ignore_ascii_case("UserRequest") {
+                requests.push(session_id);
+            }
+        }
+    }
+    tx.commit()?;
+    for session_id in requests {
         info!(
             target: "docdexd",
             repo_state_dir = %repo_state_dir.display(),
@@ -50,16 +149,18 @@ pub fn log_node(
 }
 
 pub fn check_access(repo_state_dir: &Path) -> Result<()> {
-    dag_repo::ensure_repo_state_dir(repo_state_dir)?;
-    let lock_path = dag_repo::dag_lock_path(repo_state_dir);
-    let lock_dir = lock_path
-        .parent()
-        .map(|dir| dir.to_path_buf())
-        .unwrap_or_else(|| repo_state_dir.join("locks"));
-    crate::state_layout::ensure_state_dir_secure(&lock_dir)?;
-    let _lock = DagLock::acquire(&lock_path)?;
+    let _lock = lock_repo(repo_state_dir)?;
     let _conn = open_connection(repo_state_dir)?;
     Ok(())
+}
+
+fn lock_repo(repo_state_dir: &Path) -> Result<DagLock> {
+    dag_repo::ensure_repo_state_dir(repo_state_dir)?;
+    let lock_path = dag_repo::dag_lock_path(repo_state_dir);
+    crate::state_layout::ensure_state_dir_secure(&dag_repo::locks_dir_from_repo_state_root(
+        repo_state_dir,
+    ))?;
+    DagLock::acquire(&lock_path)
 }
 
 fn open_connection(repo_state_dir: &Path) -> Result<Connection> {
@@ -247,6 +348,94 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tempfile::TempDir;
+
+    async fn wait_until_drained(root: &Path) {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while WRITES.lock().contains_key(root) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("DAG writer did not retire");
+    }
+
+    #[tokio::test]
+    async fn blocked_writer_bounds_backlog_and_keeps_repos_independent() -> Result<()> {
+        let temp = TempDir::new()?;
+        let root = temp.path().join("busy");
+        let other = temp.path().join("other");
+        let lock = lock_repo(&root)?;
+        queue_dag_log(&root, "session", "UserRequest", json!(0)).await;
+        // Wait until the writer has taken the first batch and is blocked on
+        // the external lock. Fill exactly one pending batch behind it.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !WRITES.lock()[&root].nodes.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        for i in 1..=MAX_PENDING_NODES {
+            queue_dag_log(&root, "session", "Thought", json!(i)).await;
+        }
+        let last = MAX_PENDING_NODES + 1;
+        let enqueue = queue_dag_log(&root, "session", "Decision", json!(last));
+        tokio::pin!(enqueue);
+        tokio::select! {
+            biased;
+            _ = &mut enqueue => panic!("a full queue must wait for room"),
+            _ = tokio::task::yield_now() => {}
+        }
+        queue_dag_log(&other, "session", "UserRequest", json!("other")).await;
+        wait_until_drained(&other).await;
+        let conn = Connection::open(dag_repo::dag_db_path(&other))?;
+        let payload: String = conn.query_row("SELECT payload FROM nodes", [], |row| row.get(0))?;
+        assert_eq!(payload, json!("other").to_string());
+        drop(lock);
+        tokio::time::timeout(std::time::Duration::from_secs(30), enqueue).await?;
+        wait_until_drained(&root).await;
+        let conn = Connection::open(dag_repo::dag_db_path(&root))?;
+        let mut stmt = conn.prepare("SELECT payload FROM nodes ORDER BY rowid")?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(rows, (0..=last).map(|i| i.to_string()).collect::<Vec<_>>());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn concurrent_sessions_preserve_each_stream_and_restart_after_idle() -> Result<()> {
+        let temp = TempDir::new()?;
+        let root = temp.path();
+        let mut jobs = Vec::new();
+        for client in 0..8 {
+            let dir = root.to_owned();
+            jobs.push(tokio::spawn(async move {
+                let session = client.to_string();
+                for i in 0..64 {
+                    queue_dag_log(&dir, &session, "Thought", json!(i)).await;
+                }
+            }));
+        }
+        for job in jobs {
+            job.await?;
+        }
+        wait_until_drained(root).await;
+        queue_dag_log(root, "later", "Decision", json!(true)).await;
+        wait_until_drained(root).await;
+        let conn = Connection::open(dag_repo::dag_db_path(root))?;
+        let total: i64 = conn.query_row("SELECT COUNT(*) FROM nodes", [], |r| r.get(0))?;
+        assert_eq!(total, 8 * 64 + 1);
+        for client in 0..8 {
+            let mut stmt = conn.prepare(
+                "SELECT payload FROM nodes WHERE session_id = ?1 AND type = 'Thought' ORDER BY rowid",
+            )?;
+            let rows = stmt
+                .query_map([client.to_string()], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(rows, (0..64).map(|i| i.to_string()).collect::<Vec<_>>());
+        }
+        Ok(())
+    }
 
     #[test]
     fn log_node_creates_db() -> Result<()> {

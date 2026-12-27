@@ -574,6 +574,52 @@ asteptarii si a executiei, incepand cu Tokio la opt clienti.
 
 [Raport agregat](evidence/c4-sustained.json) · [Protocol](../../scripts/evaluation/README.md#sustained-c4-replay)
 
+### C4 la opt clienti dupa gruparea scrierilor DAG
+
+**Diagnostic.** Pe Tokio, in doua probe cu `DOCDEX_SEARCH_TIMINGS=1`,
+verificarea proiectului si a indexului (`bind_and_index_ready`) a ocupat
+in medie 325 si 429 ms din 415 si 493 ms pe apel. Verificarea indexului
+foloseste acelasi grup de fire Tokio ca scrierile jurnalului DAG. Fiecare
+eveniment pornea o operatie blocanta separata care astepta acelasi fisier
+de blocare si redeschidea baza SQLite a proiectului.
+
+[Jurnalul DAG](../../src/dag/logging.rs) grupeaza acum evenimentele MCP si
+waterfall intr-o tranzactie pentru fiecare lot. Un singur fir scrie loturile
+unui proiect la un moment dat. La 128 de evenimente in asteptare, urmatorul
+producator asteapta asincron pana se elibereaza loc. Testele acopera ordinea
+pe sesiune, separarea proiectelor, coada plina si reluarea dupa inactivitate.
+
+In cele doua probe de diagnostic repetate la opt clienti dupa modificare,
+media pentru `bind_and_index_ready` a scazut la 1,71 si 1,51 ms. Acum
+evaluarea candidatilor lexicali ocupa cea mai mare parte a timpului. Aceste
+probe de cate 15 secunde includ si programarea firelor de executie. Nu
+masoara separat timpul de asteptare pentru un anumit lock.
+
+**Validare release.** Am folosit ca referinta executabilul `after` din
+[proba precedenta](evidence/c4-sustained.json). L-am masurat din nou alaturi
+de versiunea optimizata, cu opt clienti si ordinea inversata intre runde.
+Tabelul foloseste cele 33.620 de apeluri noi, fara instrumentarea etapelor.
+
+| Set | Runde pereche | p95 inainte → dupa (ms) | Debit inainte → dupa (cereri/s) |
+|---|---:|---:|---:|
+| Tokio 1.50.0 | 4 | 784,6 → 333,6 | 24,42 → 72,00 |
+| Istoric Docdex | 2 | 1.936,5 → 438,0 | 12,68 → 64,45 pentru setul mixt |
+| Controale Docdex | 2 | 1.802,5 → 394,4 | inclus in setul mixt |
+
+Pe Tokio, fiecare pereche are p95 mai mic si debit mai mare dupa modificare.
+P99 agregat scade de la 2.854 la 908 ms. Pe Docdex, o alta compilare Rust
+s-a suprapus cu validarea pe masina partajata. Timpii absoluti variaza cu
+incarcarea sistemului.
+
+Toate cele 548 de pagini de referinta coincid intre executabile. Fiecare
+raspuns cronometrat respecta pagina sa de referinta. Top 10 ramane 36/36
+pe Tokio, 114/114 pe istoric si 186/186 pe controalele Docdex. Cele 16
+controale negative raman goale. Cele 196 de cereri fara eticheta confirma
+stabilitatea rezultatelor, fara sa masoare relevanta. Modul implicit ramane
+`off`.
+
+[Raport agregat](evidence/c4-tokio-load.json) · [Protocol](../../scripts/evaluation/README.md#sustained-c4-replay)
+
 ### C4 si numele publice MCP
 
 **Proba exploratorie din 27 decembrie 2026.** La `64b6b09`, am ales cele 19 operatii consecutive din [rutarea MCP](../../src/mcp_server.rs#L1533) pana la [exportul DAG](../../src/mcp_server.rs#L2190). Pentru fiecare am urmarit apelul direct si am verificat definitia cu `docdex_symbols`. Tinta este fisierul care defineste functia apelata. Cele 57 de cautari individuale au folosit aceeasi generatie de index, cu `repo_only=true`, `compact=true` si limita 5.
