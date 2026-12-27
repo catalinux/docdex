@@ -3,11 +3,13 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 from uuid import UUID
 
 
 TERMS = ("alpha", "bravo", "gamma")
 PHASES = ("initial", "reconciled", "verified_batch", "deleted", "reopened")
+REVISION = re.compile(r"[0-9a-f]{40,64}")
 
 
 def validate(report, platform):
@@ -47,6 +49,38 @@ def validate(report, platform):
     return set(generations)
 
 
+def validate_revision_manifest(path, reports):
+    """Bind selected report paths to explicit, identical Git revisions.
+
+    The report format predates revision metadata, so the manifest is kept as a
+    separate evidence file. It must name every selected platform and use the
+    exact report path supplied to this invocation.
+    """
+    try:
+        manifest = json.loads(path.read_text(encoding="utf8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"invalid revision manifest: {error}") from error
+    entries = manifest.get("reports") if isinstance(manifest, dict) else None
+    if not isinstance(entries, dict):
+        raise ValueError("revision manifest requires a reports object")
+    revisions = set()
+    manifest_root = path.parent.resolve()
+    for platform, report_path in reports.items():
+        entry = entries.get(platform)
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+            raise ValueError(f"revision manifest missing {platform} path")
+        expected_path = (manifest_root / entry["path"]).resolve()
+        if expected_path != report_path.resolve():
+            raise ValueError(f"revision manifest path mismatch for {platform}")
+        revision = entry.get("revision")
+        if not isinstance(revision, str) or not REVISION.fullmatch(revision):
+            raise ValueError(f"revision manifest has invalid {platform} revision")
+        revisions.add(revision)
+    if len(revisions) != 1:
+        raise ValueError("revision manifest reports must use one identical Git revision")
+    return next(iter(revisions))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--single", action="store_true",
@@ -54,6 +88,8 @@ def main():
     parser.add_argument("--wsl", type=Path)
     parser.add_argument("--linux", type=Path)
     parser.add_argument("--windows", type=Path)
+    parser.add_argument("--revision-manifest", type=Path,
+                        help="Bind selected reports to paths and one identical Git revision")
     args = parser.parse_args()
     reports = {key: path for key, path in (("wsl", args.wsl), ("linux", args.linux),
                                            ("windows", args.windows)) if path is not None}
@@ -62,6 +98,13 @@ def main():
             parser.error("--single requires exactly one platform report")
     elif not args.wsl or not args.linux:
         parser.error("cross-platform validation requires --wsl and --linux")
+    if args.revision_manifest:
+        try:
+            revision = validate_revision_manifest(args.revision_manifest, reports)
+        except ValueError as error:
+            parser.error(str(error))
+    else:
+        revision = None
     seen = set()
     for platform, path in reports.items():
         try:
@@ -72,7 +115,8 @@ def main():
             parser.error(f"{platform}: generation shared across reports")
         seen.update(generations)
     label = "Validated single T11 report for " if args.single else "Validated T11 reports for "
-    print(label + ", ".join(reports))
+    suffix = f" at revision {revision}" if revision else ""
+    print(label + ", ".join(reports) + suffix)
 
 
 if __name__ == "__main__":
