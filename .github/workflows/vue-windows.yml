@@ -58,8 +58,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Git diff integration tests
-        run: cargo test --locked --test diff_collect
+      - name: Git diff and offline migration integration tests
+        run: cargo test --locked --test diff_collect --test migrate_state
 
       - name: System, profile and recovery regression tests
         run: cargo test --locked --test system_index_stats --test system_reindex_job --test http_search_auto_reindex --test memory_profile_http_contracts --test profile_http_list_search --test chat_profile_budgeting
@@ -133,8 +133,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Git diff integration tests
-        run: cargo test --locked --test diff_collect
+      - name: Git diff and offline migration integration tests
+        run: cargo test --locked --test diff_collect --test migrate_state
 
   windows:
     runs-on: windows-latest
