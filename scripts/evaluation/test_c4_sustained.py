@@ -129,9 +129,15 @@ class EvidenceTests(unittest.TestCase):
             self.check_blocks(run, sizes, {"1", "4", "8"}, 2)
 
     def test_eight_client_replay_preserves_reference_pages(self):
+        self.check_replay("c4-sustained.json", "c4-tokio-load.json")
+
+    def test_lexical_replay_preserves_reference_pages(self):
+        self.check_replay("c4-tokio-load.json", "c4-lexical-load.json")
+
+    def check_replay(self, reference, candidate):
         evidence = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence"
-        prior = json.loads((evidence / "c4-sustained.json").read_text(encoding="utf8"))
-        runs = json.loads((evidence / "c4-tokio-load.json").read_text(encoding="utf8"))
+        prior = json.loads((evidence / reference).read_text(encoding="utf8"))
+        runs = json.loads((evidence / candidate).read_text(encoding="utf8"))
         self.assertEqual(set(runs), set(prior))
         self.assertEqual(runs["docdex"]["binary_sha256"], runs["tokio"]["binary_sha256"])
         for corpus, run in runs.items():

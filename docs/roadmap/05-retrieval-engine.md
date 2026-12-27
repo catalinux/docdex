@@ -620,6 +620,52 @@ stabilitatea rezultatelor, fara sa masoare relevanta. Modul implicit ramane
 
 [Raport agregat](evidence/c4-tokio-load.json) · [Protocol](../../scripts/evaluation/README.md#sustained-c4-replay)
 
+### C4 si evaluarea candidatilor lexicali
+
+In modul `focused`, [evaluarea descrierilor](../../src/index/focus.rs) poate
+refolosi scorul calculat din calea, tipul si continutul documentului indexat,
+inclusiv absenta suportului lexical. Cheia combina interogarea exacta dupa
+eliminarea spatiilor exterioare, generatia cititorului Tantivy si adresa
+documentului. Fiecare index pastreaza cel mult 256 de interogari cu cate
+160 de scoruri. Candidatii peste limita sunt evaluati in continuare.
+Verificarea cuvintelor din cale se poate opri dupa confirmarea pragului de
+termeni distincti in corpul documentului si in cale.
+
+[Cautarea](../../src/index/mod.rs) recalculeaza ordinea si verifica in continuare
+eligibilitatea fisierelor si continutul curent al rezultatelor. Testele
+acopera si modificarea, reindexarea si stergerea unui fisier dupa prima cautare.
+Cache-ul ramane in memorie si se aplica doar descrierilor acceptate de
+`Focus::parse` pe indexuri necriptate. Modul implicit ramane `off`.
+
+**Validare release la opt clienti.** Am masurat din nou executabilul `after`
+din [raportul anterior](evidence/c4-tokio-load.json) langa versiunea optimizata.
+Am folosit [protocolul de sarcina sustinuta](../../scripts/evaluation/README.md#sustained-c4-replay)
+cu `--clients 8`, patru runde pereche pe Tokio si doua pe Docdex. Cele 31.936
+de apeluri cronometrate urmeaza unei treceri seriale de incalzire.
+
+| Set | p95 inainte → dupa (ms) | Debit inainte → dupa (cereri/s) |
+|---|---:|---:|
+| Tokio 1.50.0 | 906,1 → 690,3 | 33,52 → 43,58 |
+| Istoric Docdex | 626,8 → 515,4 | 45,80 → 56,26 pentru setul mixt |
+| Controale Docdex | 621,3 → 520,8 | inclus in setul mixt |
+
+P95 a scazut si debitul a crescut in fiecare pereche. Alte compilari Rust
+au rulat pe aceeasi masina. Comparatia foloseste doar masuratorile din aceasta
+serie. Beneficiul depinde de repetarea interogarilor pe aceeasi generatie.
+
+**Profilare separata pe Tokio.** Cu `DOCDEX_SEARCH_TIMINGS=1`, p95 pentru
+`lexical_candidates` a trecut de la 105,94 la 88,85 ms la prima parcurgere
+seriala a celor 44 de cazuri. O singura trecere nu stabileste performanta
+pe interogari noi. La opt clienti, in patru perechi de blocuri de minimum
+15 secunde (seminte 70–73), p95 al aceleiasi etape a scazut de la 496,4 la
+327,6 ms. Aceste durate interne includ asteptarea lucratorilor si sunt
+raportate separat de latenta completa a apelurilor MCP.
+
+[Raportul agregat](evidence/c4-lexical-load.json) confirma zero pagini
+schimbate din 548. Top 10 ramane 36/36 pe Tokio, 114/114 pe istoric si
+186/186 pe controalele Docdex. Cele 16 controale negative raman goale.
+Cele 196 de cereri fara eticheta contribuie doar la performanta si stabilitate.
+
 ### C4 si numele publice MCP
 
 **Proba exploratorie din 27 decembrie 2026.** La `64b6b09`, am ales cele 19 operatii consecutive din [rutarea MCP](../../src/mcp_server.rs#L1533) pana la [exportul DAG](../../src/mcp_server.rs#L2190). Pentru fiecare am urmarit apelul direct si am verificat definitia cu `docdex_symbols`. Tinta este fisierul care defineste functia apelata. Cele 57 de cautari individuale au folosit aceeasi generatie de index, cu `repo_only=true`, `compact=true` si limita 5.
