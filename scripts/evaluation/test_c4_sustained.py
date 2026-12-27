@@ -1,14 +1,44 @@
 """Scheduling, integrity and offline evidence checks for sustained C4 replay."""
+import io
 import json
 from pathlib import Path
+import sys
+import tempfile
 from threading import Barrier, Event
 import unittest
 from unittest.mock import patch
 
-from c4_sustained import compare, distribution, run_block, summarize
+from c4_sustained import compare, distribution, main, run_block, summarize
 
 
 class SustainedTests(unittest.TestCase):
+    def test_strict_cli_checks_labels_before_replay_and_preserves_privacy(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        out = root / "report.json"
+        args = ["c4_sustained.py", "--before", sys.executable, "--after", sys.executable,
+                "--repo", str(root), "--queries", "-", "--out", str(out), "--require-confirmed-negatives"]
+        row = dict(query="private sample", expected=None)
+        with patch("sys.argv", args), patch("c4_sustained.subprocess.run"), patch(
+                "c4_sustained.subprocess.check_output", return_value=b""), patch(
+                "c4_sustained.evaluate", return_value={}) as run:
+            for invalid in (row, dict(query="unjudged")):
+                with patch("sys.stdin", io.StringIO(json.dumps(invalid))), self.assertRaisesRegex(ValueError, "confirmed"):
+                    main()
+            run.assert_not_called()
+            self.assertFalse(out.exists())
+            with patch("sys.stdin", io.StringIO(json.dumps(dict(row, confirmed_negative=True)))):
+                main()
+        self.assertEqual(run.call_args.args[2], [dict(row, kind="absent")])
+        self.assertEqual(json.loads(out.read_bytes()), {"require_confirmed_negatives": True})
+
+    def test_strict_cli_rejects_tokio_without_reading_archive(self):
+        with patch("sys.argv", ["c4_sustained.py", "--before", "a", "--after", "b", "--tokio-crate",
+                                "unused", "--out", "unused", "--require-confirmed-negatives"]), patch(
+                "sys.stderr", new_callable=io.StringIO) as error, self.assertRaises(SystemExit) as exit_status:
+            main()
+        self.assertEqual(exit_status.exception.code, 2)
+        self.assertIn("requires --repo and --queries", error.getvalue())
+
     def test_selected_level_balances_pairs_and_counts_changed_pages(self):
         samples = [{"query": "example", "kind": "description", "expected": "file"}]
         clients = {"before": ["old"], "after": ["new"]}

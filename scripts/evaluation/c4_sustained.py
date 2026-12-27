@@ -182,11 +182,15 @@ def main():
     corpus.add_argument("--repo", type=Path)
     corpus.add_argument("--tokio-crate", type=Path)
     parser.add_argument("--queries", help="Private JSONL file or - for stdin")
+    parser.add_argument("--require-confirmed-negatives", action="store_true",
+                        help="Require a reviewed history with at least one confirmed negative control")
     parser.add_argument("--seconds", type=int, default=60, help="Minimum seconds per block")
     parser.add_argument("--clients", type=int, choices=LEVELS, help="Run only this concurrency level")
     parser.add_argument("--rounds", type=int, default=2, help="Even number of rounds per level")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.require_confirmed_negatives and not args.repo:
+        parser.error("--require-confirmed-negatives requires --repo and --queries")
     if args.rounds < 2 or args.rounds % 2:
         parser.error("--rounds must be positive and even")
     levels = (args.clients,) if args.clients else LEVELS
@@ -199,8 +203,10 @@ def main():
         if subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard"], cwd=repo):
             raise ValueError("use a clean checkout")
         with (nullcontext(sys.stdin) if args.queries == "-" else open(args.queries, encoding="utf8")) as lines:
-            history = load_requests(lines)
+            history = load_requests(lines, require_confirmed_negatives=args.require_confirmed_negatives)
         result = evaluate(binaries, repo, history, args.seconds, levels=levels, rounds=args.rounds)
+        if args.require_confirmed_negatives:
+            result["require_confirmed_negatives"] = True
     else:
         data = args.tokio_crate.read_bytes()
         if hashlib.sha256(data).hexdigest() != CRATE_SHA256:

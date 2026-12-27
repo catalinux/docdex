@@ -14,3 +14,10 @@ negative with both `"expected": null` and `"confirmed_negative": true`. Omit
 The report records `require_confirmed_negatives: true`. Check the counts in
 `modes.focused.history.quality.absent` and compare the new and cleared false
 positives with the baseline. The report omits private queries and target paths.
+
+For sustained comparisons pass the same flag to `c4_sustained.py` with
+`--repo` and `--queries`. The loader checks the labels before starting the
+daemons. Compare `quality.history.before.absent` and
+`quality.history.after.absent`, then inspect `new_false_positives` and
+`cleared_false_positives` under `quality.history`. The flag is not applicable
+to the pinned Tokio workload. Leave it off to reproduce the original replay.
