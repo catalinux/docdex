@@ -5,7 +5,9 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -208,15 +210,92 @@ def evaluate(binary, repo, corpus, out, repeats, *, check_followup=False):
     return result
 
 
+def check_history_report(report, reference):
+    """Check public focused-build aggregates against the original concurrent replay."""
+    candidate = report["binary_sha256"]["after"]
+    if not re.fullmatch(r"[0-9a-f]{64}", candidate) or candidate == reference["binary_sha256"]:
+        raise ValueError("expected a distinct candidate binary digest")
+    if (report["mode"] != "focused" or report["cutoff"] != reference["cutoff"]
+            or report["workload_digest"] != reference["workload_digest"]
+            or report["binary_sha256"]["before"] != reference["binary_sha256"]):
+        raise ValueError("history baseline mismatch")
+    timed = 0
+    recovered = {}
+    for name in ("history", "docdex", "tokio"):
+        data = report["results"][name]
+        source = reference[TOKIO] if name == "tokio" else reference
+        if any(data[key] != source[key] for key in ("corpus", "paths_digest")):
+            raise ValueError(f"{name}: corpus or indexed paths changed")
+        focused = source["modes"]["focused"]
+        if name != "tokio":
+            focused = focused["history" if name == "history" else "controls"]
+        baseline = focused["quality"]
+        size = sum(group["n"] for group in baseline.values())
+        routes = ("direct",) if name == "history" else ("direct", "batch")
+        for route in routes:
+            pair = data[route]
+            if pair["before"] != baseline or pair["after"].keys() != baseline.keys():
+                raise ValueError(f"{name}/{route}: different reference or groups")
+            gains = 0
+            for kind, old in baseline.items():
+                current = pair["after"][kind]
+                if kind in ("absent", "unjudged"):
+                    if current != old:
+                        raise ValueError(f"{name}/{route}: {kind} controls or labels changed")
+                    continue
+                if (current["n"] != old["n"] or current["top10"] != old["n"]
+                        or not old["top1"] <= current["top1"] <= old["n"]):
+                    raise ValueError(f"{name}/{route}: incomplete coverage or regression for {kind}")
+                delta = old["n"] - old["top10"]
+                gains += delta
+                if name == "history" and delta:
+                    recovered[kind] = delta
+            if pair["top10_gains"] != gains or pair["lost_rank"] != 0:
+                raise ValueError(f"{name}/{route}: inconsistent gains or rank loss")
+
+        for build in ("before", "after"):
+            if name == "history":
+                if data["first_pass_8"][build]["n"] != size:
+                    raise ValueError("incomplete first pass")
+                timed += size
+            for width in ("1", "4", "8"):
+                block = data["measurements"][build][width]
+                wave = data["paired_waves"][width][build]
+                rounds = 8 if name == "tokio" else 4
+                if (block["n"] != 4 * size or len(block["p95_per_round"]) != 4
+                        or block["full_waves"] != 4 * (size // int(width))
+                        or block["overlap"] != block["full_waves"]
+                        or wave["n"] != rounds * size or len(wave["p95_by_round"]) != rounds):
+                    raise ValueError(f"{name}/{build}/{width}: incomplete timing series")
+                timed += block["n"] + wave["n"]
+    if timed != report["protocol"]["calls_timed"]:
+        raise ValueError("timed call count mismatch")
+    return dict(recovered_top10=recovered, calls_timed=timed)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--repo", type=Path, required=True)
-    parser.add_argument("--tokio-crate", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--history-report", help="Check public c4-history.json offline (or - for stdin)")
+    parser.add_argument("--binary", type=Path)
+    parser.add_argument("--repo", type=Path)
+    parser.add_argument("--tokio-crate", type=Path)
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--check-followup", action="store_true",
                         help="Check known regressions and replay 50 extra Docdex and 16 extra Tokio cases")
     args = parser.parse_args()
+    replay = (args.binary, args.repo, args.tokio_crate, args.out)
+    if args.history_report is not None:
+        if any(replay) or args.check_followup:
+            parser.error("--history-report cannot be combined with replay options")
+        try:
+            reference = json.loads((EVIDENCE / "c4-concurrency.json").read_text(encoding="utf8"))
+            raw = sys.stdin.buffer.read() if args.history_report == "-" else Path(args.history_report).read_bytes()
+            print(json.dumps(check_history_report(json.loads(raw), reference)))
+        except (OSError, KeyError, TypeError, AttributeError, ValueError) as error:
+            parser.error(f"invalid C4 history report: {error}")
+        return
+    if not all(replay):
+        parser.error("replay requires --binary, --repo, --tokio-crate and --out")
     binary, repo = args.binary.resolve(strict=True), args.repo.resolve(strict=True)
     subprocess.run(["git", "diff", "--quiet", "HEAD"], cwd=repo, check=True)
     if subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard"], cwd=repo):

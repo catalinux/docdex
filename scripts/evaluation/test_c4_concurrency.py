@@ -1,5 +1,6 @@
 import json
 import os
+from copy import deepcopy
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,9 +10,65 @@ from unittest.mock import Mock, patch
 from c4_concurrency import (check_probe_limits, compare_pages, connect_workers, diagnose_misses,
                             evaluate, load_requests, measure, percentile, quality, replay, search)
 from daemon import serve
+from validate_c4 import EVIDENCE, TOKIO, check_history_report
 
 
 class ConcurrentSearchTests(unittest.TestCase):
+    def test_public_history_report_is_bound_to_the_baseline_and_both_control_routes(self):
+        baseline = json.loads((EVIDENCE / "c4-concurrency.json").read_text(encoding="utf8"))
+        # Older checkouts may only have the baseline. Exercise the same aggregate
+        # contract with synthetic counters in memory, without private replay data.
+        report = dict(mode="focused", cutoff=10, workload_digest=baseline["workload_digest"],
+                      binary_sha256=dict(before=baseline["binary_sha256"], after="a" * 64),
+                      results={}, protocol=dict(calls_timed=27980))
+        for name, size in (("history", 310), ("docdex", 194), ("tokio", 44)):
+            ref = baseline[TOKIO] if name == "tokio" else baseline
+            mode = ref["modes"]["focused"]
+            if name != "tokio":
+                mode = mode["history" if name == "history" else "controls"]
+            pair = dict(before=mode["quality"], after=deepcopy(mode["quality"]),
+                        top10_gains=12 if name == "history" else 0, lost_rank=0)
+            for group in pair["after"].values():
+                if "top10" in group:
+                    group["top10"] = group["n"]
+            data = report["results"][name] = dict(corpus=ref["corpus"], paths_digest=ref["paths_digest"],
+                                                  direct=pair, measurements={}, paired_waves={})
+            builds = ("before", "after")
+            if name == "history":
+                data["first_pass_8"] = {b: dict(n=size) for b in builds}
+            else:
+                data["batch"] = deepcopy(pair)
+            for width in (1, 4, 8):
+                full = 4 * (size // width)
+                rounds = 8 if name == "tokio" else 4
+                for build in builds:
+                    data["measurements"].setdefault(build, {})[str(width)] = dict(
+                        n=4 * size, p95_per_round=[1] * 4, full_waves=full, overlap=full)
+                    data["paired_waves"].setdefault(str(width), {})[build] = dict(
+                        n=rounds * size, p95_by_round=[1] * rounds)
+        expected = dict(recovered_top10=dict(description=9, terms=3), calls_timed=27980)
+        self.assertEqual(check_history_report(report, baseline), expected)
+        recorded = EVIDENCE / "c4-history.json"
+        if recorded.exists():
+            self.assertEqual(check_history_report(json.loads(recorded.read_bytes()), baseline), expected)
+        for path, value in [
+                ("binary_sha256.after", baseline["binary_sha256"]),
+                ("workload_digest", "changed"), ("results.history.paths_digest", "changed"),
+                ("results.history.direct.after.description.top10", 20),
+                ("results.history.direct.after.unjudged.n", 195),
+                ("results.history.direct.top10_gains", 11), ("results.docdex.direct.lost_rank", 1),
+                ("results.tokio.batch.after.absent.false_positives", 1),
+                ("results.history.measurements.before.8.overlap", 0),
+                ("results.tokio.paired_waves.4.after.n", 176), ("protocol.calls_timed", 27979)]:
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                changed = deepcopy(report)
+                *keys, field = path.split(".")
+                node = changed
+                for key in keys:
+                    node = node[key]
+                node[field] = value
+                check_history_report(changed, baseline)
+
     def test_nearest_rank_p95(self):
         self.assertEqual(percentile([1000, *range(19, 0, -1)], .95), 19)
         self.assertEqual(percentile([4], .95), 4)
