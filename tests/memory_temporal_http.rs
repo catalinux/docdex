@@ -1,6 +1,7 @@
 mod common;
 
 use common::{pick_free_port, wait_for_health, TestServerHarness};
+use docdexd::knowledge::{KnowledgeFactCandidate, KnowledgeStore};
 use docdexd::memory::MemoryStore;
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
@@ -16,12 +17,30 @@ fn write_repo(repo_root: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn write_memory_config(home_dir: &Path) -> Result<(), Box<dyn Error>> {
+    let config_dir = home_dir.join(".docdex");
+    fs::create_dir_all(&config_dir)?;
+    fs::write(
+        config_dir.join("config.toml"),
+        "[memory]\nenabled = true\n\n[memory.conversations]\nenabled = true\n",
+    )?;
+    Ok(())
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock before epoch")
+        .as_millis() as i64
+}
+
 #[test]
 fn temporal_memory_http_requires_time_bounds_and_reports_scope() -> Result<(), Box<dyn Error>> {
     let repo = TempDir::new()?;
     let state_root = TempDir::new()?;
     let home_dir = TempDir::new()?;
     write_repo(repo.path())?;
+    write_memory_config(home_dir.path())?;
     let key = docdexd::repo_manager::repo_fingerprint_sha256(repo.path())?;
     let state_dir = state_root.path().join("repos").join(key).join("index");
     let store = MemoryStore::new(&state_dir);
@@ -41,6 +60,24 @@ fn temporal_memory_http_requires_time_bounds_and_reports_scope() -> Result<(), B
         Some(10),
         None,
     )?;
+    let knowledge = KnowledgeStore::new(&state_dir);
+    let recorded_before = now_ms();
+    knowledge.store_candidates(
+        "temporal-http",
+        1,
+        &[KnowledgeFactCandidate {
+            subject: "endpoint".into(),
+            relation: "located_in".into(),
+            object_text: "src/api.rs".into(),
+            category: "architecture".into(),
+            confidence: "high".into(),
+            source_role: "developer".into(),
+            summary: "The endpoint is implemented in src/api.rs.".into(),
+            valid_from_ms: Some(10),
+            ..KnowledgeFactCandidate::default()
+        }],
+    )?;
+    let recorded_after = now_ms() + 1_000;
     let port = pick_free_port().ok_or("no local port for temporal memory test")?;
     let _server = TestServerHarness::spawn_with_env(
         state_root.path(),
@@ -99,6 +136,36 @@ fn temporal_memory_http_requires_time_bounds_and_reports_scope() -> Result<(), B
         .json()?;
     assert_eq!(later["memories"].as_array().map(Vec::len), Some(1));
     assert_eq!(later["memories"][0]["content"], "new endpoint");
+    assert_eq!(later["facts"].as_array().map(Vec::len), Some(0));
+
+    let before: Value = client
+        .post(&url)
+        .json(&json!({
+            "valid_at_ms": 10,
+            "known_at_ms": recorded_before.saturating_sub(1),
+            "query": "endpoint",
+            "relation": "located_in"
+        }))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    assert!(before["facts"].as_array().is_some_and(Vec::is_empty));
+
+    let known: Value = client
+        .post(&url)
+        .json(&json!({
+            "valid_at_ms": 10,
+            "known_at_ms": recorded_after,
+            "query": "endpoint",
+            "relation": "located_in"
+        }))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let facts = known["facts"].as_array().ok_or("missing facts")?;
+    assert_eq!(facts.len(), 1);
+    assert_eq!(facts[0]["relation"], "located_in");
+    assert_eq!(facts[0]["object_text"], "src/api.rs");
     Ok(())
 }
 
