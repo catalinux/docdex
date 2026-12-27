@@ -36,16 +36,29 @@ fn file_uri(path: &Path) -> String {
         .to_string()
 }
 
+fn isolated_command(state_root: &Path) -> Command {
+    let home = state_root.join("home");
+    let mut command = Command::new(docdex_bin());
+    command
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("APPDATA", home.join("AppData/Roaming"))
+        .env("LOCALAPPDATA", home.join("AppData/Local"))
+        .env("DOCDEX_DISABLE_MCODA_CLI", "1")
+        .env("DOCDEX_WEB_ENABLED", "0")
+        .env("DOCDEX_ENABLE_MCP", "0")
+        .env("DOCDEX_STATE_DIR", state_root);
+    command
+}
+
 fn run_docdex_ok<I, S>(state_root: &Path, args: I) -> Result<(), Box<dyn Error>>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let output = Command::new(docdex_bin())
-        .env("DOCDEX_WEB_ENABLED", "0")
+    let output = isolated_command(state_root)
         .env("DOCDEX_ENABLE_MEMORY", "0")
-        .env("DOCDEX_STATE_DIR", state_root)
-        .env("DOCDEX_ENABLE_MCP", "0")
         .args(args)
         .output()?;
     if !output.status.success() {
@@ -66,10 +79,7 @@ fn start_daemon(
     lock_path: &Path,
     ollama_base_url: &str,
 ) -> Result<Daemon, Box<dyn Error>> {
-    let child = Command::new(docdex_bin())
-        .env("DOCDEX_WEB_ENABLED", "0")
-        .env("DOCDEX_STATE_DIR", state_root)
-        .env("DOCDEX_ENABLE_MCP", "0")
+    let child = isolated_command(state_root)
         .env("DOCDEX_DAEMON_LOCK_PATH", lock_path)
         .args([
             "daemon",
@@ -120,11 +130,10 @@ fn memory_isolation_multi_repo_requires_repo_id() -> Result<(), Box<dyn Error>> 
     write_repo(repo_one.path(), "alpha")?;
     write_repo(repo_two.path(), "bravo")?;
 
-    let Some(mock) = MockOllama::spawn()? else {
-        return Ok(());
-    };
+    let mock = MockOllama::spawn()?.ok_or("no local port for embedding fixture")?;
 
     let state_dir = TempDir::new()?;
+    common::write_basic_config(&state_dir.path().join("home"), state_dir.path())?;
     run_docdex_ok(
         state_dir.path(),
         ["index", "--repo", repo_one.path().to_str().unwrap()],
@@ -134,10 +143,7 @@ fn memory_isolation_multi_repo_requires_repo_id() -> Result<(), Box<dyn Error>> 
         ["index", "--repo", repo_two.path().to_str().unwrap()],
     )?;
 
-    let port = match pick_free_port() {
-        Some(port) => port,
-        None => return Ok(()),
-    };
+    let port = pick_free_port().ok_or("no local port for isolation test")?;
     let lock_path = state_dir.path().join("daemon.lock");
     let _daemon = start_daemon(
         state_dir.path(),
@@ -161,11 +167,23 @@ fn memory_isolation_multi_repo_requires_repo_id() -> Result<(), Box<dyn Error>> 
         .send()?;
     assert_eq!(missing_store.status(), reqwest::StatusCode::BAD_REQUEST);
 
+    for start in [None, Some(20), Some(21)] {
+        let invalid = client
+            .post(&store_url)
+            .header("x-docdex-repo-id", &repo_one_id)
+            .json(&json!({"text": "invalid", "valid_from_ms": start, "valid_to_ms": 20}))
+            .send()?;
+        assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
+    }
+
     let store_one: serde_json::Value = client
         .post(&store_url)
         .header("x-docdex-repo-id", repo_one_id.clone())
-        .json(&json!({ "text": "alpha memory" }))
+        .json(&json!({
+            "text": "alpha memory", "valid_from_ms": 10, "valid_to_ms": 20, "recorded_at_ms": 1
+        }))
         .send()?
+        .error_for_status()?
         .json()?;
     let memory_one_id = store_one
         .get("id")
@@ -178,6 +196,34 @@ fn memory_isolation_multi_repo_requires_repo_id() -> Result<(), Box<dyn Error>> 
         .json(&json!({ "text": "bravo memory" }))
         .send()?;
     assert!(store_two.status().is_success());
+
+    let recorded = store_one["created_at"]
+        .as_i64()
+        .ok_or("no recording time")?;
+    assert!(recorded > 1);
+    let temporal_url = format!("http://127.0.0.1:{port}/v1/memory/temporal");
+    for (repo, valid, known, expected) in [
+        (&repo_one_id, 10, recorded - 1, 0),
+        (&repo_one_id, 9, recorded, 0),
+        (&repo_one_id, 10, recorded, 1),
+        (&repo_one_id, 19, recorded, 1),
+        (&repo_one_id, 20, recorded, 0),
+        (&repo_two_id, 10, i64::MAX, 0),
+    ] {
+        let snapshot: serde_json::Value = client
+            .post(&temporal_url)
+            .header("x-docdex-repo-id", repo)
+            .json(&json!({"valid_at_ms": valid, "known_at_ms": known}))
+            .send()?
+            .error_for_status()?
+            .json()?;
+        let rows = snapshot["memories"].as_array().ok_or("missing memories")?;
+        assert_eq!(rows.len(), expected, "snapshot: {snapshot}");
+        if expected == 1 {
+            assert_eq!(rows[0]["id"], memory_one_id);
+            assert_eq!(rows[0]["recorded_at_ms"], recorded);
+        }
+    }
 
     let recall_one: serde_json::Value = client
         .post(&recall_url)

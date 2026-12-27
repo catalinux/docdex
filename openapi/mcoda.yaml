@@ -1000,12 +1000,22 @@ paths:
               additionalProperties: false
               required:
                 - text
+              dependentRequired:
+                valid_to_ms: [valid_from_ms]
               properties:
                 repo_id: *a1
                 repo_path: *a6
                 text:
                   type: string
                   minLength: 1
+                valid_from_ms:
+                  type: integer
+                  format: int64
+                  description: Inclusive validity start in Unix milliseconds. Omit for unknown validity.
+                valid_to_ms:
+                  type: integer
+                  format: int64
+                  description: Exclusive end in Unix milliseconds, strictly later than valid_from_ms.
                 metadata:
                   type: object
                   additionalProperties: true
@@ -1042,7 +1052,7 @@ paths:
             application/json:
               schema: *a3
         "409":
-          description: Memory disabled
+          description: Memory disabled or explicit validity requested on a legacy store
           content:
             application/json:
               schema: *a3

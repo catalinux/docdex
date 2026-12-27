@@ -904,6 +904,8 @@ Each accepts `sources_path` and optional `repo_id`.
 
 - `POST /v1/memory/store`
   - Body: `{ "text": "...", "metadata": { ... } }`
+  - To include the memory in historical queries, supply an inclusive start and optionally an exclusive end in Unix milliseconds, e.g. `{ "text": "API moved", "valid_from_ms": 1700000000000, "valid_to_ms": 1700000100000 }`. An end without an earlier start returns HTTP 400. The server assigns the recording time and returns it as `created_at`.
+  - Omitting both fields keeps validity unknown. Ordinary recall still works. Explicit validity on a legacy store requires [offline migration](ops/offline-state-migration.md) and returns HTTP 409 (`repo_state_mismatch`) until then.
 - `POST /v1/memory/recall`
   - Example body `{ "query": "...", "top_k": 5, "current_only": true }`
   - The response contains `results` and `partial`. Each result has `content`, `score` and `metadata`.

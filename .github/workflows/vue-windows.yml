@@ -59,7 +59,7 @@ jobs:
           retention-days: 30
 
       - name: Git diff, migration and temporal memory integration tests
-        run: cargo test --locked --test diff_collect --test migrate_state --test memory_temporal_http
+        run: cargo test --locked --test diff_collect --test migrate_state --test memory_temporal_http --test memory_multi_repo_isolation
 
       - name: System, profile and recovery regression tests
         run: cargo test --locked --test system_index_stats --test system_reindex_job --test http_search_auto_reindex --test memory_profile_http_contracts --test profile_http_list_search --test chat_profile_budgeting
@@ -134,7 +134,7 @@ jobs:
           retention-days: 30
 
       - name: Git diff, migration and temporal memory integration tests
-        run: cargo test --locked --test diff_collect --test migrate_state --test memory_temporal_http
+        run: cargo test --locked --test diff_collect --test migrate_state --test memory_temporal_http --test memory_multi_repo_isolation
 
   windows:
     runs-on: windows-latest

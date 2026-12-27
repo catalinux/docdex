@@ -135,7 +135,10 @@ impl MemoryStore {
         let temporal = load_schema_version(&tx)? == Some(MEMORY_SCHEMA_VERSION);
         anyhow::ensure!(
             temporal || (valid_from_ms.is_none() && valid_to_ms.is_none()),
-            "explicit validity requires migration of this memory store"
+            crate::error::AppError::new(
+                crate::error::ERR_REPO_STATE_MISMATCH,
+                "explicit validity requires migration of this memory store",
+            )
         );
         tx.execute(
             "INSERT INTO memories (id, content, embedding, created_at, metadata)

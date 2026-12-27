@@ -1192,6 +1192,8 @@ pub(crate) struct RepoIdQuery {
 #[derive(Deserialize)]
 pub(crate) struct MemoryStoreRequest {
     text: String,
+    valid_from_ms: Option<i64>,
+    valid_to_ms: Option<i64>,
     #[serde(default)]
     metadata: Option<serde_json::Value>,
     #[serde(default)]
@@ -1280,13 +1282,6 @@ pub(crate) async fn memory_store_handler(
         Ok(repo) => repo,
         Err(err) => return repo_error_response(err),
     };
-    if repo.memory.is_none() {
-        return json_error(
-            StatusCode::CONFLICT,
-            ERR_MEMORY_DISABLED,
-            "memory is disabled; start the daemon with --enable-memory=true",
-        );
-    }
     let Some(memory) = repo.memory.clone() else {
         return json_error(
             StatusCode::CONFLICT,
@@ -1302,6 +1297,15 @@ pub(crate) async fn memory_store_handler(
             ERR_INVALID_ARGUMENT,
             "text must not be empty",
         );
+    }
+    if let Some(end) = req.valid_to_ms {
+        if !req.valid_from_ms.is_some_and(|start| start < end) {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                ERR_INVALID_ARGUMENT,
+                "valid_to_ms requires an earlier valid_from_ms",
+            );
+        }
     }
 
     let started = Instant::now();
@@ -1348,7 +1352,14 @@ pub(crate) async fn memory_store_handler(
     let text_owned = text.to_string();
 
     let write = tokio::task::spawn_blocking(move || {
-        store.store(&text_owned, &embedding, metadata, created_at)
+        store.store_with_validity(
+            &text_owned,
+            &embedding,
+            metadata,
+            created_at,
+            req.valid_from_ms,
+            req.valid_to_ms,
+        )
     })
     .await;
     match write {
@@ -1368,6 +1379,11 @@ pub(crate) async fn memory_store_handler(
         }
         Ok(Err(err)) => {
             state.metrics.inc_error();
+            if let Some(app) = err.downcast_ref::<AppError>() {
+                if app.code == crate::error::ERR_REPO_STATE_MISMATCH {
+                    return json_error(StatusCode::CONFLICT, app.code, app.message.clone());
+                }
+            }
             warn!(
                 target: "docdexd",
                 request_id = %request_id.0,

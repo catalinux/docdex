@@ -163,9 +163,23 @@ fn temporal_memory_http_requires_time_bounds_and_reports_scope() -> Result<(), B
         .error_for_status()?
         .json()?;
     let facts = known["facts"].as_array().ok_or("missing facts")?;
+    assert_eq!(known["knowledge_available"], true);
     assert_eq!(facts.len(), 1);
     assert_eq!(facts[0]["relation"], "located_in");
     assert_eq!(facts[0]["object_text"], "src/api.rs");
+
+    let unrelated: Value = client
+        .post(&url)
+        .json(&json!({
+            "valid_at_ms": 10,
+            "known_at_ms": recorded_after,
+            "query": "endpoint",
+            "relation": "depends_on"
+        }))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    assert!(unrelated["facts"].as_array().is_some_and(Vec::is_empty));
     Ok(())
 }
 
