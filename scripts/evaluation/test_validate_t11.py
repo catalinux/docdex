@@ -30,6 +30,16 @@ def fixture(platform):
 
 
 class ReconciliationReportTests(unittest.TestCase):
+    def test_wsl_and_native_reports_match_run_52151949676_manifest(self):
+        evidence = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence/t11-f2fb0cf"
+        paths = {name: evidence / f"{name}.json" for name in ("linux", "windows", "wsl")}
+        revision, raw = validate_revision_manifest(evidence / "manifest.json", paths)
+        self.assertEqual(revision, "f2fb0cf1aa43c671938986e782fba4fd3ee2e77b")
+        generations = set()
+        for platform, data in raw.items():
+            generations.update(validate(json.loads(data), platform))
+        self.assertEqual(len(generations), 12)
+
     def test_native_reports_match_run_52134978769_manifest(self):
         evidence = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence/t11-bc7352e"
         paths = {os: evidence / f"{os}.json" for os in ("linux", "windows")}

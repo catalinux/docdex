@@ -22,9 +22,9 @@ Cele trei sesiuni au pornit de la `3fecffd`. Rezultatele de mai jos includ verif
 
 | Sesiune | Dovezi disponibile | Ce ramane pentru inchidere |
 |---|---|---|
-| A · C4 si T11 | Integrate prin `4028d07` si `c50ecaa`. [Raportul C4 din d1f6216](evidence/c4-history.json) a trecut verificarea offline pentru 27.980 de apeluri. In modul `focused`, ruta individuala a trecut de la 102 la 114 din 114 tinte Top 10. [CI la `bc7352e`](https://github.com/catalinux/docdex/actions/runs/52134978769) a confirmat cele cinci etape T11 pe [Windows](evidence/t11-bc7352e/windows.json) si [Linux](evidence/t11-bc7352e/linux.json). | Pastreaza `off` implicit. Repeta [proba sub sarcina](05-retrieval-engine.md#c4-sub-sarcina-sustinuta) pe o masina dedicata, incepand cu Tokio la opt clienti. O rulare locala s-a suprapus cu o compilare Rust. Repeta C4 cu [exemple negative confirmate](../../scripts/evaluation/c4_negatives.md), separat de cele 196 de cereri neetichetate. Pentru T11 lipseste [proba WSL](../../scripts/evaluation/t11_wsl_runner.py). |
+| A · C4 si T11 | [C4 la opt clienti](05-retrieval-engine.md#c4-la-opt-clienti-dupa-gruparea-scrierilor-dag) a pastrat 548/548 pagini si 114/114 tinte istorice in Top 10. [T11 finalizat](16-consolidation-plan.md#t11-reconciliere-fara-watcher) la `f2fb0cf` pe Windows, Linux si WSL 2. | Pastreaza `off` implicit. Repeta masurarea pe o masina dedicata cu [negative confirmate](../../scripts/evaluation/c4_negatives.md). Cele 196 de cereri fara eticheta raman separate. |
 | B · T17 si T26 | Finalizate. [T17](12-migration-strategy.md#t17--restaurare-verificata-pe-windows) a pastrat datele si separarea proiectelor dupa reinstalarea 0.2.103. [T26](../http_api.md#repo-memory) a trecut pe Linux si Windows pentru corectii retroactive, limitele de valabilitate, izolarea si istoricul grafului. | La T45 repeta proba pe pachetele candidatului. T27 mai depinde de T18 si T19. |
-| C · T54 | Finalizat prin `3250429` si `30cf172`. [Cele trei profiluri](../../scripts/evaluation/mcp_schema.md) exportate pe `catalinux` sunt compatibile cu referinta `3fecffd` (113 instrumente fiecare). Comparatia legacy fata de `173f64e` trece de la 107 la 113 fara incompatibilitati detectate. | Repeta verificarea la schimbarea catalogului. Cele sapte cazuri A3/A4 sunt pregatite pentru T16. Cele sase probe T15 au trecut pe Windows. Comparatia asteapta proba WSL din T11. |
+| C · T54 | Finalizat prin `3250429` si `30cf172`. [Cele trei profiluri](../../scripts/evaluation/mcp_schema.md) exportate pe `catalinux` sunt compatibile cu referinta `3fecffd` (113 instrumente fiecare). Comparatia legacy fata de `173f64e` trece de la 107 la 113 fara incompatibilitati detectate. | Repeta verificarea la schimbarea catalogului. Cele sapte cazuri A3/A4 sunt pregatite pentru T16. Cele sase probe T15 au trecut pe Windows. Pilotul poate incepe. |
 
 ## Calendar
 
@@ -32,7 +32,7 @@ Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in 
 
 | Saptamana | Codex A | Codex B | Codex C | Ce verificam la integrare |
 |---|---|---|---|---|
-| S1 · 28 dec – 3 ian | C4 · cautare → T11 · WSL si Linux | T17 · restaurare → T26 · istoric temporal (finalizate) | T54 · compatibilitatea schemelor MCP (finalizat) | Rapoarte T11 pe toate mediile, restaurare 0.2.103 cu date si permisiuni intacte, set C4 fixat. Verificam accesul la proiectele pilot si la mediile de lansare. |
+| S1 · 28 dec – 3 ian | C4 · cautare → T11 · trei medii (finalizat) | T17 · restaurare → T26 · istoric temporal (finalizate) | T54 · compatibilitatea schemelor MCP (finalizat) | Rapoarte T11 pe toate mediile, restaurare 0.2.103 cu date si permisiuni intacte, set C4 fixat. Verificam accesul la proiectele pilot si la mediile de lansare. |
 | S2 · 4–10 ian | T19 · identitate dupa redenumire | T18 · izolare intre worktree-uri | T16 · pilot A3/A4 | Doua checkout-uri cu schimbari opuse raman separate. Numele ambigue nu unesc istorii. Pilotul cere T11 si T15. Documentam decizia asupra contextului automat. |
 | S3 · 11–17 ian | T20 · graf v3 → T23 · adiacenta | T27 · legarea faptelor de surse | T53 · nume MCP → implementare | Migrari v1/v2 cu rezultate compatibile. T53 se masoara pe aceleasi cereri cu si fara legaturi, separat de C4. |
 | S4 · 18–24 ian | T22 · pachete si dependinte de build | T28 · reverificarea memoriei la citire | T21 · dependinte Vue | Un exemplu Vue cu alias de pachet ajunge la fisierul corect. Dupa modificare, memoria retrage dovada veche chiar daca watcher-ul lipseste. |
@@ -45,8 +45,8 @@ Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in 
 
 ## Cum pornim cele trei sesiuni
 
-1. **A · cautare si index.** Pastreaza fix setul C4 din `d1f6216`. Verifica separat controalele negative si latenta sub sarcina. Pentru T11 completeaza [proba WSL](16-consolidation-plan.md#t11-reconciliere-fara-watcher). Rezultatele Windows si Linux sunt verificate la `a8abf4c`, `bc7352e` si `9384b10`. Pentru scriptul WSL foloseste manifestul inclus la `bc7352e`. Nu combina rapoarte din revizii diferite.
-2. **B · restaurare.** Pastreaza [proba T17](../../scripts/evaluation/t17_migration_blackbox.py) in verificarea executabilului Windows. La fiecare candidat verifica si citirea datelor restaurate cu versiunea originala. T18 si T19 asteapta T11.
+1. **A · cautare si index.** Pastreaza fix setul C4 din `d1f6216`. Foloseste `--require-confirmed-negatives` pentru noul set etichetat. Repeta masurarea latentei pe o masina dedicata. La schimbarea reconcilierii repeta [T11](16-consolidation-plan.md#t11-reconciliere-fara-watcher) pe aceeasi revizie in toate cele trei medii.
+2. **B · restaurare.** Pastreaza [proba T17](../../scripts/evaluation/t17_migration_blackbox.py) in verificarea executabilului Windows. La fiecare candidat verifica si citirea datelor restaurate cu versiunea originala. T18 si T19 pot incepe in paralel.
 3. **C · contracte si evaluare.** La modificarile MCP, repeta [comparatia cu referinta T54](../../scripts/evaluation/mcp_schema.md). Pastreaza cazurile A3/A4 separat de corpusul C4.
 
 ## Unde trebuie coordonata integrarea

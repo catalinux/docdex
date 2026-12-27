@@ -6,7 +6,7 @@ Obiectivul imediat este ca un agent sa recupereze informatia actuala din repo-ul
 
 ## Efort ramas pana la 1.0
 
-**Dupa inchiderea T54, T17 si T26 pe `catalinux`** raman **73–134 zile-inginer**, cu mijlocul intervalului la 103,5 zile. Din cele 77–142 zile de dupa T54 am scazut 2–4 pentru [restaurarea T17](12-migration-strategy.md#t17--restaurare-verificata-pe-windows) si 2–4 pentru T26. Nucleul are 17 taskuri finalizate, 13 partiale (26–52 zile) si 12 neincepute (37–64 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 65–121 zile. T53 si T55 adauga 8–13 zile. Tabelul initial ramane reperul de la `3fecffd`.
+**Dupa inchiderea T54, T17, T26 si T11 pe `catalinux`** raman **72–132 zile-inginer**, cu mijlocul intervalului la 102 zile. Am scazut 1–2 zile pentru [T11](#t11-reconciliere-fara-watcher) din estimarea de 73–134 zile de dupa T17 si T26. Nucleul are 18 taskuri finalizate, 12 partiale (25–50 zile) si 12 neincepute (37–64 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 64–119 zile. T53 si T55 adauga 8–13 zile. Tabelul initial ramane reperul de la `3fecffd`.
 
 **27 decembrie 2026 · cod la `3fecffd` si [backlog-ul de lucru](13-implementation-backlog.md).** Estimarea ajunge pana la decizia T46, inclusiv candidatul si verificarile de lansare. Pentru ordinea initiala, cu T54, T53 si T55 inainte de 1.0, estimarea initiala a fost de **aproximativ 114 zile-inginer**. Acesta este mijlocul intervalului de 80–147 zile, rotunjit pentru planificare.
 
@@ -56,8 +56,7 @@ T14 si T15 apar in `4d00743`, T47 in `28cf40c`. T06 incepe in `71b5c3c` pe 12 de
 
 | ID | Zile ramase | Lucrare ramasa dupa probele disponibile |
 |---|---:|---|
-| T11 | 1–2 | Reconcilierea fara watcher a trecut pe Windows si Linux. Repeta testul in WSL la aceeasi revizie si valideaza cele trei rapoarte impreuna. |
-| T16 | 3–6 | Exista simulatorul si pilotul local. T15 a trecut cele sase probe. Dupa T11 compara A3/A4 cu agenti reali, izoleaza contributiile si ia decizia. Pregatirea corpusului poate depasi estimarea initiala. |
+| T16 | 3–6 | Exista simulatorul si pilotul local. T15 a trecut cele sase probe. T11 a trecut pe toate mediile. Compara A3/A4 cu agenti reali, izoleaza contributiile si ia decizia. Pregatirea corpusului poate depasi estimarea initiala. |
 | T18 | 4–7 | Identitatea worktree-ului exista. Mai trebuie izolarea modificarilor si stergerilor pe aceeasi baza, inclusiv la schimbare si curatare. |
 | T20 | 2–4 | Porneste de la graful v2. Adauga relatiile tipizate, provenienta, migrarea si paritatea cu versiunile vechi. |
 | T23 | 1–3 | Exista cache pentru graf. Masoara adiacenta, reutilizarea pe generatie, memoria si evacuarea. |
@@ -72,7 +71,7 @@ T14 si T15 apar in `4d00743`, T47 in `28cf40c`. T06 incepe in `71b5c3c` pe 12 de
 
 Cele 12 taskuri neincepute din nucleu sunt T19, T21, T22, T27, T28, T32–T35, T38, T45 si T46. T45 si T46 includ deja 5–9 zile pentru candidat si decizie. Cele cinci extensii conditionale T24–T25 si T40–T42 ar adauga 17–30 zile daca se cere suportul integral. T48–T52 si T56 raman in afara estimarii pentru lansare.
 
-**Urmatoarea reestimare.** Dupa C4, T11 si T16, verifica daca avem suficiente proiecte si esecuri istorice pentru experimente, daca pastram T35 si daca putem rula matricea Windows, Linux si macOS. Estimarea presupune acces la aceste medii si la datele de evaluare. Asteptarea accesului, refacerea majora dupa un experiment nereusit si publicarea ulterioara deciziei T46 raman in afara intervalului.
+**Urmatoarea reestimare.** Dupa C4 si T16, verifica daca avem suficiente proiecte si esecuri istorice pentru experimente, daca pastram T35 si daca putem rula matricea Windows, Linux si macOS. Estimarea presupune acces la aceste medii si la datele de evaluare. Asteptarea accesului, refacerea majora dupa un experiment nereusit si publicarea ulterioara deciziei T46 raman in afara intervalului.
 
 ## Prioritati
 
@@ -80,7 +79,7 @@ Ordinea reflecta valoarea urmarita. [Backlog-ul](13-implementation-backlog.md) s
 
 | Prioritate | Investitie | Proba care decide continuarea |
 |---|---|---|
-| 1 | [C4 · precizia cautarii](05-retrieval-engine.md#c4) | [Reverificarea](05-retrieval-engine.md#c4-trafic-mcp-si-concurenta) confirma 222/222 tinte de regresie, 16 controale negative goale si 114/114 tinte istorice pe ruta individuala. Pastreaza modul experimental pana la confirmarea negativelor reale si a latentei sub sarcina. |
+| 1 | [C4 · precizia cautarii](05-retrieval-engine.md#c4) | [Reverificarea](05-retrieval-engine.md#c4-trafic-mcp-si-concurenta) confirma 222/222 tinte de regresie, 16 controale negative goale si 114/114 tinte istorice pe ruta individuala. Pastreaza modul experimental pana la confirmarea negativelor reale si a [latentei la opt clienti](05-retrieval-engine.md#c4-la-opt-clienti-dupa-gruparea-scrierilor-dag) pe o masina dedicata. |
 | 1a | T54 · finalizat · 3–5 zile estimate | [Comparatorul](../../scripts/evaluation/mcp_schema.md) a verificat cele trei profiluri la integrare. Referinta recurenta este `3fecffd` cu exportul T05 din `e3a5966`. |
 | 1b | T53 · nume MCP → cod · 4–7 zile | Dupa T05, T10 si T12, fixeaza [reperul pe 19 operatii](05-retrieval-engine.md#c4-si-numele-publice-mcp). Tinta este 17/19 pe primul loc la cereri de implementare, fara legaturi certe in cazurile ambigue. |
 | 2 | T16 · valoarea contextului dupa T11 si T15 | Compara A4 cu A3. Cere minimum 10% economie de tokeni de intrare fara pierdere de succes sau regresii suplimentare. Raporteaza separat costul cu cache si timpul. |
@@ -103,22 +102,24 @@ T55 si T56 insumeaza **10–16 zile-inginer**. Ambele depind de T31. Prioritizam
 
 ## Sprint 1 · Corectitudine si rezultate reproductibile
 
-C1 ([T47](06-evidence-memory.md)) si C2 (T06/T07) au trecut testele locale pe Windows. C4 este activ. C3 a trecut pe Windows si Linux. Lipseste raportul WSL. Pentru inchidere atasam revizia, configuratia, testul care esua, rezultatul ulterior si modul de revenire.
+C1 ([T47](06-evidence-memory.md)) si C2 (T06/T07) au trecut testele locale pe Windows. C4 este activ. C3 a trecut pe Windows, WSL 2 si Linux. Pentru inchidere atasam revizia, configuratia, testul care esua, rezultatul ulterior si modul de revenire.
 
 | Ordine si responsabil propus | Schimbare si dependinte | Acceptare | Revenire daca apar regresii |
 |---|---|---|---|
 | C1 · Finalizat · Memorie · T47 dupa T01 | Test automat pentru F2, completare limitata si citire stricta pe MCP, HTTP, CLI si in contextul automat. | La k=1 si k=5 versiunea actuala ramane accesibila. Testeaza si mai mult de k versiuni, numai istoric, lipsa de rezultate si limita atinsa. Semnaleaza raspunsul incomplet. Verifica simularea fara modificari. | Pastreaza datele si istoricul explicit. Dezactiveaza injectia automata a faptelor neverificate daca verificarea esueaza. |
 | C2 · P0 · API · T06/T07 dupa T05 | Extinde testele A/B la cache, harta, referinte, export si operatii de context. Refoloseste manifestul existent. | Aceeasi cale relativa in doua repo-uri, revocare intre selectie si raspuns, flux si JSON. Zero continut la refuz si zero trimiteri in modul offline. | Refuza operatia compusa afectata si pastreaza clientul vechi. |
-| C3 · P0 · Index · T11 dupa T10 | Ruleaza reconcilierea cu watcher oprit pe Windows, WSL si Linux. Verifica schimbare de continut cu data si dimensiune pastrate, apoi stergere si restart. | Trei rapoarte cu digest, generatie si lista rezultatelor. Nicio dovada expirata returnata drept actuala. | Semnaleaza explicit starea partiala si solicita reconciliere. |
+| C3 · Finalizat · P0 · Index · T11 dupa T10 | Ruleaza reconcilierea cu watcher oprit pe Windows, WSL si Linux. Verifica schimbare de continut cu data si dimensiune pastrate, apoi stergere si restart. | Trei rapoarte cu digest, generatie si lista rezultatelor. Nicio dovada expirata returnata drept actuala. | Semnaleaza explicit starea partiala si solicita reconciliere. |
 | C4 · P0 · Cautare · T12 dupa T08/T09 | Rejoaca cele 9 descrieri si 2 simboluri ratate Top 1. Compara originalul, fork-ul cu optiunea oprita si fork-ul activ pe acelasi corpus. Separa efectul aliasurilor de fuziune. | Raport pe clase, ID-uri si ranguri pereche, cost si cazuri fara rezultat. Pastreaza 15/15 pe cai si 15/15 pe trace-uri, plus rezultatele corpusului initial. Pastreaza regresia existenta cu aliasuri opuse. | Revino la modul anterior de clasare. Pastreaza esecurile in setul de regresie si verifica imbunatatirile pe cazuri noi. |
 
 **Dovezi C2.** [Testele A/B](../../src/api/v1/chat_tests.rs) folosesc aceeasi cale relativa in chat JSON si streaming, acelasi ID de sesiune la export DAG si un export de conversatie cu surse din repo-uri diferite. Pentru repo-uri criptate, exportul DAG cere `open`, iar exportul conversatiei cere `admin`. [MCP](../../src/api/mcp_http.rs) reverifica permisiunile de citire la returnarea raspunsului sau a lotului si [la livrarea evenimentului SSE](../../src/mcp_proxy.rs). Testul revoca doar `open` dupa trecerea raspunsului prin ambele cozi, pastrand `search`. [Manifestul](../../src/egress.rs) verifica zero apeluri catre transportul simulat in modul offline. [Testele de protocol](../../scripts/evaluation/test_surfaces.py) verifica izolarea sesiunilor de context local. Contextul v0 ramane indisponibil pe repo-uri criptate.
 
 ### T11 reconciliere fara watcher
 
+**Finalizat la [`f2fb0cf`](https://github.com/catalinux/docdex/actions/runs/52151949676).** Aceeasi revizie a trecut proba fara watcher pe [Windows](evidence/t11-f2fb0cf/windows.json), [Linux](evidence/t11-f2fb0cf/linux.json) si [WSL 2](evidence/t11-f2fb0cf/wsl.json). [Manifestul](evidence/t11-f2fb0cf/manifest.json) fixeaza revizia si SHA-256 pentru fiecare raport din [artefactul comun](https://github.com/catalinux/docdex/actions/runs/52151949676/artifacts/17993612555). Cele 12 generatii sunt distincte intre platforme si intre schimbarile de continut. Redeschiderea pastreaza generatia stergerii. Proba WSL a rulat pe runnerul GitHub, independent de configuratia locala.
+
 **Windows si Linux verificate la `a8abf4c`.** [GitHub Actions](https://github.com/catalinux/docdex/actions/runs/52129515545) a produs rapoartele [Linux](evidence/t11-a8abf4c/linux.json) si [Windows](evidence/t11-a8abf4c/windows.json). Arhivele corespund sumelor SHA-256 publicate de GitHub. Fiecare raport are patru generatii independente si cinci etape. Stergerea si redeschiderea pastreaza aceeasi generatie. [Proba WSL](../../scripts/evaluation/README.md#reproduce-the-missing-wsl-leg-for-s1) ramane deschisa.
 
-**[Reverificare la `bc7352e`](https://github.com/catalinux/docdex/actions/runs/52134978769).** [Manifestul](evidence/t11-bc7352e/manifest.json) leaga rapoartele [Linux](evidence/t11-bc7352e/linux.json) si [Windows](evidence/t11-bc7352e/windows.json) de revizia completa si de SHA-256 pentru fiecare fisier. Cele opt generatii sunt distincte. Pentru proba lipsa ruleaza [scriptul WSL](../../scripts/evaluation/t11_wsl_runner.py) conform exemplului din antet, pe un kernel WSL real. Scriptul exporta revizia exacta si valideaza cele trei rapoarte inainte de publicarea manifestului local. Pastreaza separat rezultatele din alte revizii.
+**[Reverificare la `bc7352e`](https://github.com/catalinux/docdex/actions/runs/52134978769).** [Manifestul](evidence/t11-bc7352e/manifest.json) leaga rapoartele [Linux](evidence/t11-bc7352e/linux.json) si [Windows](evidence/t11-bc7352e/windows.json) de revizia completa si de SHA-256 pentru fiecare fisier. Cele opt generatii sunt distincte. Pentru reproducerea la aceasta revizie ruleaza [scriptul WSL](../../scripts/evaluation/t11_wsl_runner.py) conform exemplului din antet, pe un kernel WSL real. Scriptul exporta revizia exacta si valideaza cele trei rapoarte inainte de publicarea manifestului local. Pastreaza separat rezultatele din alte revizii.
 
 [Testul](../../src/index/content.rs#L468) modifica `one.rs` de doua ori pastrand dimensiunea si data. Dupa stergere verifica lipsa continutului, simbolurilor si arborelui sintactic, apoi inchide si redeschide indexul de pe disc fara reindexare. Tabelul rularii locale initiale pe Windows arata prefixele identificatorilor si toate rezultatele pentru `alpha`, `bravo` si `gamma`.
 
@@ -143,7 +144,7 @@ python3 -B "$REPO/scripts/evaluation/validate_t11.py" --wsl wsl.json --linux lin
 ## Sprint 2 · Decizia asupra contextului
 
 1. **C5 · Context · T14/T15.** Dupa T06/T07/T10/T12/T13, verifica fiecare referinta intre selectie si raspuns. Schimba generatia, sterge sursa, depaseste bugetul, introdu instructiuni ostile si testeaza repo criptat. Accepta doar dovezi din acelasi snapshot, lipsuri explicate si refuzul documentat. Pastreaza serviciul local, fara LLM sau web. Retesteaza T15 dupa modificari.
-2. **C6 · Evaluare · T16.** Dupa T11 si revalidarea T15, compara A3 cu A4 pe aceleasi taskuri, model, prompt, revizie, limite si teste ascunse. Randomizeaza ordinea, minimum trei repetari, separat la rece si la cald. Pastreaza timeout-urile si raporteaza indisponibilitatea. Elimina pe rand filtrele, bugetul, simbolurile si graful pentru a masura contributia fiecaruia.
+2. **C6 · Evaluare · T16.** T11 si T15 au trecut. Compara A3 cu A4 pe aceleasi taskuri, model, prompt, revizie, limite si teste ascunse. Randomizeaza ordinea, minimum trei repetari, separat la rece si la cald. Pastreaza timeout-urile si raporteaza indisponibilitatea. Elimina pe rand filtrele, bugetul, simbolurile si graful pentru a masura contributia fiecaruia.
 3. **C7 · Maintainer · Decizie.** Publica intern rezultatele pereche, intervalele si esecurile pe clase dupa [protocolul A](03-evaluation-framework.md). Tinta este 50–100 taskuri in 8–12 repo-uri autorizate. Cu mai putine date eticheteaza rezultatul drept pilot. Extinde numai la o reducere de cel putin 10% a tokenilor de intrare totali, fara scadere a succesului sau crestere a regresiilor. La variatie mare extinde esantionul. Daca beneficiul lipseste, pastreaza primitivele, restrange sau opreste extinderea si replanifica T35, T38 si T45.
 
 [Comparatia existenta](context-aware-simulator.md) intre varianta compacta si cea cu definitii a economisit 12,41% din tokenii de intrare pe 10 sarcini repetate de trei ori. Primul fisier corect a coborat de la 18 la 16 din 30, perechea fisier–simbol a urcat de la 0 la 7, iar p95 a crescut de la 6,82 la 8,09 s. Fara cazul CSV, costul a crescut cu 33,42%. Acest rezultat justifica o verificare suplimentara. Comparatia A3/A4 si tinta separata de reducere cu 40% fata de catalogul MCP complet raman deschise.

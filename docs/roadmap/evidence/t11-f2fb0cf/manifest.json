@@ -1,0 +1,20 @@
+{
+  "revision": "f2fb0cf1aa43c671938986e782fba4fd3ee2e77b",
+  "reports": {
+    "wsl": {
+      "path": "wsl.json",
+      "revision": "f2fb0cf1aa43c671938986e782fba4fd3ee2e77b",
+      "sha256": "2756d2a442d9213f3d42231801b48bb2d1c6b94d32cadc02c5077ad071e1bce3"
+    },
+    "linux": {
+      "path": "linux.json",
+      "revision": "f2fb0cf1aa43c671938986e782fba4fd3ee2e77b",
+      "sha256": "7c05b2ee1df22e14824556f678751275a36dc04d4f6fa25bf3719a6747431098"
+    },
+    "windows": {
+      "path": "windows.json",
+      "revision": "f2fb0cf1aa43c671938986e782fba4fd3ee2e77b",
+      "sha256": "480bcceb1ce1664ef295659f2224bca130410cb4ef0e5cba34ca0486dc6f3f8a"
+    }
+  }
+}

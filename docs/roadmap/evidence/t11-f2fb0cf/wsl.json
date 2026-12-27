@@ -1,0 +1,70 @@
+{
+  "bytes": 17,
+  "mtime_preserved": true,
+  "path": "one.rs",
+  "platform": "wsl",
+  "steps": [
+    {
+      "documents": 1,
+      "generation": "f68b192e-9360-44f5-853b-3ca4a168a798",
+      "phase": "initial",
+      "results": {
+        "alpha": [
+          "one.rs"
+        ],
+        "bravo": [],
+        "gamma": []
+      },
+      "sha256": "d60d63387e1f4cf309f180b891070bf29239cdc57438282e3d0bd5aff8ec5167"
+    },
+    {
+      "documents": 1,
+      "generation": "ffbff9c1-967d-41eb-8e9c-28e45674224c",
+      "phase": "reconciled",
+      "results": {
+        "alpha": [],
+        "bravo": [
+          "one.rs"
+        ],
+        "gamma": []
+      },
+      "sha256": "a05710d8c37fefe0cc1cdf2221d743f02dc2f5e34ad9d36715f63fbe3f08ffea"
+    },
+    {
+      "documents": 1,
+      "generation": "d83d7254-681b-4d28-8699-b8d70455655f",
+      "phase": "verified_batch",
+      "results": {
+        "alpha": [],
+        "bravo": [],
+        "gamma": [
+          "one.rs"
+        ]
+      },
+      "sha256": "a78d12ebe30c5826128c221c1e94183af50d8936bc1fe64d85a9539f0911de70"
+    },
+    {
+      "documents": 0,
+      "generation": "5d074225-a4f1-4b11-8771-fd8020ff525d",
+      "phase": "deleted",
+      "results": {
+        "alpha": [],
+        "bravo": [],
+        "gamma": []
+      },
+      "sha256": null
+    },
+    {
+      "documents": 0,
+      "generation": "5d074225-a4f1-4b11-8771-fd8020ff525d",
+      "phase": "reopened",
+      "results": {
+        "alpha": [],
+        "bravo": [],
+        "gamma": []
+      },
+      "sha256": null
+    }
+  ],
+  "watcher": false
+}
