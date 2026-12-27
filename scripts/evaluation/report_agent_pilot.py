@@ -1,11 +1,17 @@
 """Validate and summarize a local agent pilot without reading source or transcripts."""
 import json
 from collections import Counter
+import math
 from pathlib import Path
 import sys
 
+KNOWN_FAILURES = {
+    "budget", "oracle", "timeout", "turn_limit", "worker_crash",
+    "ValueError", "KeyError", "TypeError", "OSError", "RuntimeError",
+}
+KNOWN_CLASSES = {"symbol", "trace", "bug", "api", "test", "resume"}
 
-def summarize(manifest, rows):
+def summarize(manifest, rows, *, aggregate_only=False):
     if manifest.get("kind") != "local-agent-pilot" or manifest.get("schema") != 1:
         raise ValueError("unsupported agent pilot manifest")
     cases, arms, repeats = manifest.get("cases"), manifest.get("arms"), manifest.get("repeats")
@@ -20,13 +26,18 @@ def summarize(manifest, rows):
     builds = set()
     for row in rows:
         key = (row.get("case"), row.get("arm"), row.get("run"))
-        if key not in expected or key in observed or type(row.get("success")) is not bool:
+        if (key not in expected or key in observed or type(row.get("success")) is not bool
+                or type(row.get("run")) is not int):
             raise ValueError("unexpected, duplicate or invalid pilot row")
         if (row["success"] and row.get("failure") is not None) or (not row["success"] and not row.get("failure")):
             raise ValueError("inconsistent outcome")
         for field in ("input_tokens", "output_tokens", "model_calls", "tool_calls", "mcp_calls"):
             if type(row.get(field)) is not int or row[field] < 0:
                 raise ValueError("missing or invalid measurement")
+        if (aggregate_only or "wall_ms" in row) and (
+                type(row.get("wall_ms")) not in (int, float) or row["wall_ms"] < 0
+                or not math.isfinite(row["wall_ms"])):
+            raise ValueError("missing or invalid wall measurement")
         counts = row.get("tool_counts")
         if (not isinstance(counts, dict) or type(counts.get("task_context")) is not int
                 or counts["task_context"] < 0 or counts["task_context"] > row["mcp_calls"]):
@@ -48,15 +59,27 @@ def summarize(manifest, rows):
     summary = {}
     for arm in arms:
         selected = [row for row in rows if row["arm"] == arm]
-        failures = Counter((row["case"], row["failure"]) for row in selected if not row["success"])
         summary[arm] = {
             "runs": len(selected), "successes": sum(row["success"] for row in selected),
             "input_evaluated": sum(row["input_tokens"] for row in selected),
             "output_tokens": sum(row["output_tokens"] for row in selected),
             "context_calls": sum(row["tool_counts"].get("task_context", 0) for row in selected),
-            "failures": [{"case": case, "reason": reason, "count": count}
-                         for (case, reason), count in sorted(failures.items())],
         }
+        failed = [row for row in selected if not row["success"]]
+        if aggregate_only:
+            summary[arm].update(
+                wall_ms=round(sum(row["wall_ms"] for row in selected), 3),
+                tool_calls=sum(row["tool_calls"] for row in selected),
+                mcp_calls=sum(row["mcp_calls"] for row in selected),
+                failures=dict(Counter(row["failure"] if row["failure"] in KNOWN_FAILURES else "other"
+                                      for row in failed)),
+            )
+        else:
+            failures = Counter((row["case"], row["failure"]) for row in failed)
+            summary[arm]["failures"] = [
+                {"case": case, "reason": reason, "count": count}
+                for (case, reason), count in sorted(failures.items())
+            ]
         if routing:
             graded = [row for row in selected if row["first_file_correct"] is not None]
             summary[arm]["navigation"] = {
@@ -85,25 +108,48 @@ def summarize(manifest, rows):
                              "output_tokens": sum(row["output_tokens"] for row in case_rows),
                              "first_file_correct": sum(row["first_file_correct"] for row in case_rows) if spec.get("graded") else None,
                              "first_symbol_correct": sum(row["first_symbol_correct"] for row in case_rows) if spec.get("graded") else None}
-        group = by_class.setdefault(spec["category"], {"cases": 0, "A3_successes": 0, "A4_successes": 0, "runs_per_arm": 0})
+        category = spec["category"]
+        if aggregate_only and category not in KNOWN_CLASSES:
+            category = "other"
+        group = by_class.setdefault(category, {"cases": 0, "A3_successes": 0, "A4_successes": 0, "runs_per_arm": 0})
         group["cases"] += 1
         group["runs_per_arm"] += repeats
-        group["A3_successes"] += item["A3_successes"]
-        group["A4_successes"] += item["A4_successes"]
-    return {"arms": summary, "cases": len(cases), "repeats": repeats, "by_case": by_case, "by_class": by_class,
-            "cached_tokens": None, "total_input_tokens": None, "release_gate": "not_assessed",
-            "limitations": ["synthetic fixtures", "regression tests not run", "model prewarmed",
-                            "cached input unknown", "repetitions are not independent cases"]}
+        for arm in arms:
+            group[arm + "_successes"] += item[arm + "_successes"]
+            if aggregate_only and routing and spec.get("graded"):
+                nav = group.setdefault("navigation", {}).setdefault(arm, Counter())
+                nav["graded_runs"] += repeats
+                for field in ("first_file_correct", "first_symbol_correct"):
+                    nav[field] += item[arm][field]
+    result = {"arms": summary, "cases": len(cases), "repeats": repeats, "by_class": by_class,
+              "cached_tokens": None, "total_input_tokens": None, "release_gate": "not_assessed",
+              "limitations": ["synthetic fixtures", "regression tests not run", "model prewarmed",
+                              "cached input unknown", "repetitions are not independent cases"]}
+    if aggregate_only:
+        a3_input = summary["A3"]["input_evaluated"]
+        a4_input = summary["A4"]["input_evaluated"]
+        result["aggregate_only"] = {
+            "paired_runs": len(cases) * repeats,
+            "success_gains_A4": sum(item["A4_only"] for item in by_case),
+            "success_regressions_A4": sum(item["A3_only"] for item in by_case),
+            "prompt_token_delta_A4_minus_A3": a4_input - a3_input,
+            "prompt_token_savings_percent": round((a3_input - a4_input) * 100 / a3_input, 3) if a3_input else None,
+            "interpretation": "evaluated prompt tokens only, cached input is unknown",
+            "rollout_gate": "not_assessed",
+        }
+    else:
+        result["by_case"] = by_case
+    return result
 
 
-def main(directory):
+def main(directory, *, aggregate_only=False):
     directory = Path(directory)
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     rows = [json.loads(line) for line in (directory / "runs.jsonl").read_text(encoding="utf-8").splitlines()]
-    print(json.dumps(summarize(manifest, rows), indent=2, sort_keys=True))
+    print(json.dumps(summarize(manifest, rows, aggregate_only=aggregate_only), indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: report_agent_pilot.py PILOT_DIRECTORY")
-    main(sys.argv[1])
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--aggregate-only"):
+        raise SystemExit("usage: report_agent_pilot.py PILOT_DIRECTORY [--aggregate-only]")
+    main(sys.argv[1], aggregate_only=len(sys.argv) == 3)

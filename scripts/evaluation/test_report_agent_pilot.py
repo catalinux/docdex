@@ -1,4 +1,5 @@
 import copy
+import json
 import unittest
 
 from report_agent_pilot import summarize
@@ -9,7 +10,7 @@ def fixture():
                 "arms": ["A3", "A4"], "repeats": 1}
     base = {"case": "one", "run": 1, "success": True, "failure": None,
             "input_tokens": 30, "output_tokens": 4, "model_calls": 1, "tool_calls": 1,
-            "mcp_calls": 1, "cached_tokens": None, "build": {"build_id": "same"}}
+            "mcp_calls": 1, "wall_ms": 10, "cached_tokens": None, "build": {"build_id": "same"}}
     rows = [dict(base, arm="A3", tool_counts={"task_context": 0}),
             dict(base, arm="A4", tool_counts={"task_context": 1})]
     return manifest, rows
@@ -27,6 +28,55 @@ class AgentReportTests(unittest.TestCase):
         self.assertEqual(result["by_class"]["symbol"]["A4_successes"], 0)
         self.assertIsNone(result["total_input_tokens"])
         self.assertEqual(result["release_gate"], "not_assessed")
+
+    def test_aggregate_only_reports_paired_gains_without_claiming_total_tokens(self):
+        manifest, rows = fixture()
+        rows[1]["success"] = False
+        rows[1]["failure"] = "timeout"
+        result = summarize(manifest, rows, aggregate_only=True)
+        aggregate = result["aggregate_only"]
+        self.assertEqual(aggregate["paired_runs"], 1)
+        self.assertEqual(aggregate["success_regressions_A4"], 1)
+        self.assertEqual(aggregate["prompt_token_delta_A4_minus_A3"], 0)
+        self.assertIsNone(result["total_input_tokens"])
+        self.assertEqual(aggregate["rollout_gate"], "not_assessed")
+        self.assertEqual(result["arms"]["A3"]["wall_ms"], 10)
+        self.assertEqual(result["arms"]["A4"]["tool_calls"], 1)
+        self.assertEqual(result["arms"]["A4"]["mcp_calls"], 1)
+        del rows[0]["wall_ms"]
+        summarize(manifest, rows)
+        with self.assertRaises(ValueError):
+            summarize(manifest, rows, aggregate_only=True)
+
+    def test_regular_report_preserves_unknown_failure_label(self):
+        manifest, rows = fixture()
+        rows[1].update(success=False, failure="private/path/source.rs")
+        result = summarize(manifest, rows)
+        self.assertEqual(result["arms"]["A4"]["failures"][0]["reason"], "private/path/source.rs")
+
+    def test_aggregate_only_excludes_private_case_category_failure_and_key_names(self):
+        manifest, rows = fixture()
+        manifest["cases"] = {"private_case_name": {"category": "private-category"}}
+        for row in rows:
+            row["case"] = "private_case_name"
+            row["failure"] = "private/file.rs" if row["arm"] == "A4" else None
+            row["success"] = row["arm"] == "A3"
+        result = summarize(manifest, rows, aggregate_only=True)
+        encoded = json.dumps(result, sort_keys=True)
+        for sentinel in ("private_case_name", "private-category", "private/file.rs"):
+            self.assertNotIn(sentinel, encoded)
+        self.assertEqual(set(result["by_class"]), {"other"})
+        self.assertEqual(result["arms"]["A4"]["failures"], {"other": 1})
+
+    def test_rejects_non_integer_run_and_non_finite_wall_time(self):
+        manifest, rows = fixture()
+        rows[0]["run"] = True
+        with self.assertRaises(ValueError):
+            summarize(manifest, rows)
+        manifest, rows = fixture()
+        rows[0]["wall_ms"] = float("nan")
+        with self.assertRaises(ValueError):
+            summarize(manifest, rows)
 
     def test_rejects_missing_duplicate_or_mixed_runs(self):
         manifest, rows = fixture()
@@ -64,6 +114,9 @@ class AgentReportTests(unittest.TestCase):
                          {"graded_runs": 1, "first_file_correct": 1, "first_symbol_correct": 0,
                           "initial_routes": {"open": 1}})
         self.assertEqual(report["by_case"][0]["A4"]["input_evaluated"], 30)
+        aggregate = summarize(manifest, rows, aggregate_only=True)
+        self.assertEqual(aggregate["by_class"]["symbol"]["navigation"]["A4"]["first_file_correct"], 1)
+        self.assertEqual(aggregate["by_class"]["symbol"]["navigation"]["A3"]["first_symbol_correct"], 0)
         del rows[1]["first_symbol_correct"]
         with self.assertRaises(ValueError):
             summarize(manifest, rows)
