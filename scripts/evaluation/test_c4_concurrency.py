@@ -11,10 +11,32 @@ from unittest.mock import Mock, patch
 from c4_concurrency import (check_probe_limits, compare_pages, connect_workers, diagnose_misses,
                             evaluate, load_requests, main, measure, percentile, quality, replay, search)
 from daemon import serve
+from c4_negative_audit import audit
 from validate_c4 import EVIDENCE, TOKIO, check_history_report, history_latency
 
 
 class ConcurrentSearchTests(unittest.TestCase):
+    def test_candidate_audit_keeps_unjudged_rows_and_checks_aliases(self):
+        samples = load_requests(map(json.dumps, [
+            {"query": "known_target", "expected": "code.rs"},
+            {"query": "not_in_corpus", "expected": None, "confirmed_negative": True},
+            {"query": "private_identifier"},
+            {"query": "somePath"},
+            {"query": "file_name"},
+            {"query": "plain text"},
+            {"query": "cross_file"},
+        ]))
+        original = deepcopy(samples)
+        summary, lines = audit(samples, [(b"file_name.rs", b"some_path cross"),
+                                        (b"file.rs", b"other text")])
+        self.assertEqual(lines, [3, 7])
+        self.assertEqual(summary, {"files": 2, "queries": 7, "unjudged": 5, "single_identifiers": 4,
+                                   "no_literal_match": 3, "no_normalized_match": 2})
+        self.assertEqual(samples, original)
+        self.assertTrue(all(type(v) is int for v in summary.values()))
+        with self.assertRaisesRegex(ValueError, "empty corpus"):
+            audit(samples, [])
+
     def test_public_history_report_is_bound_to_the_baseline_and_both_control_routes(self):
         baseline = json.loads((EVIDENCE / "c4-concurrency.json").read_text(encoding="utf8"))
         # Older checkouts may only have the baseline. Exercise the same aggregate

@@ -1,0 +1,13 @@
+{
+  "corpus": "4d00743df22cea4461c76e51b3266c90397e1d6c",
+  "workload_digest": "a1367a994f80709d33687a8d5d742c21278909177fc3d3382f56416324c4e546",
+  "counts": {
+    "files": 790,
+    "queries": 310,
+    "unjudged": 196,
+    "single_identifiers": 20,
+    "no_literal_match": 3,
+    "no_normalized_match": 2
+  },
+  "labels_changed": 0
+}
