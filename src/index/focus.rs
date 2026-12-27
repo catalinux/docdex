@@ -5,6 +5,8 @@ pub(super) struct Focus {
     terms: Vec<String>,
     namespaces: Vec<String>,
     last_word: String,
+    pub(super) question_name: Option<String>,
+    pub(super) subject_pair: Option<String>,
     prefixes: [bool; 26 * 26],
 }
 
@@ -108,13 +110,20 @@ pub(super) fn declaration_words(line: &str) -> Option<String> {
             | "interface"
             | "type"
     ) || name.len() > 160
-        || !name.bytes().all(|b| b.is_ascii_alphanumeric())
+        || name
+            .split('_')
+            .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric()))
     {
         return None;
     }
     let mut result = String::new();
     let mut boundary = false;
     for b in name.bytes() {
+        if b == b'_' {
+            result.push(' ');
+            boundary = false;
+            continue;
+        }
         if boundary && b.is_ascii_uppercase() {
             result.push(' ');
         }
@@ -184,6 +193,7 @@ impl Focus {
         }
         let mut terms = Vec::new();
         let mut namespaces = Vec::new();
+        let mut name_words = Vec::new();
         for word in text.split_whitespace() {
             if matches!(word, "AND" | "OR" | "NOT")
                 || word
@@ -231,6 +241,9 @@ impl Focus {
             if !terms.contains(&term) {
                 terms.push(term);
             }
+            if raw.ends_with('?') {
+                name_words.push(lower);
+            }
         }
         if !(3..=10).contains(&terms.len()) {
             return None;
@@ -239,9 +252,31 @@ impl Focus {
         for term in &terms {
             prefixes[prefix(term)] = true;
         }
+        // A trailing verb can hide a two-word subject. Require both words
+        // intact: stemming a plural into a generic noun introduces noise.
+        // In longer questions try the qualifier immediately before an acronym.
+        let subject_pair = match name_words.as_slice() {
+            [first, second, _] if first == &terms[0] && second == &terms[1] => {
+                Some(format!("{first} AND {second}"))
+            }
+            [_, _, _, _, ..] => name_words.windows(3).find_map(|words| {
+                namespaces
+                    .iter()
+                    .any(|ns| ns.strip_suffix("::") == Some(words[1].as_str()))
+                    .then(|| words[..2].join(" AND "))
+            }),
+            _ => None,
+        };
         Some(Self {
             prefixes,
             namespaces,
+            subject_pair,
+            // Probe one trailing four-word phrase. A declaration requires
+            // the actual spelling and order, including repeated words.
+            question_name: name_words
+                .len()
+                .checked_sub(4)
+                .map(|i| name_words[i..].join(" ")),
             last_word: text.split_whitespace().next_back()?.to_ascii_lowercase(),
             terms,
         })
@@ -250,6 +285,37 @@ impl Focus {
     // Only lowercase ASCII words can reach the parser. Never broaden explicit query syntax.
     pub(super) fn pair(&self) -> String {
         self.terms[self.terms.len() - 2..].join(" AND ")
+    }
+
+    // Require a complete function name followed by a distinct, quoted
+    // acronym nearby. A mention or a distant literal is insufficient.
+    fn declares_format(&self, body: &str) -> bool {
+        self.namespaces.iter().any(|ns| {
+            let acronym = ns.trim_end_matches("::");
+            let literal = format!("\"{acronym}\"");
+            if !body.contains(&literal) {
+                return false;
+            }
+            let mut lines = body.lines();
+            while let Some(line) = lines.next() {
+                if let Some(("fn" | "def" | "function", name)) = declaration(line) {
+                    if name != acronym
+                        && self.terms.iter().any(|term| term == name)
+                        && lines
+                            .clone()
+                            .take(4)
+                            .take_while(|line| {
+                                declaration(line)
+                                    .is_none_or(|(kw, _)| !matches!(kw, "fn" | "def" | "function"))
+                            })
+                            .any(|line| line.contains(&literal))
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        })
     }
 
     fn term_index(&self, word: &str) -> Option<usize> {
@@ -339,7 +405,13 @@ impl Focus {
         } else {
             local_triple || compound || (nearby && distinct >= 4)
         };
-        if !supported {
+        if !supported
+            && !(kind == DocumentKind::Code
+                && definition
+                && distinct >= 2
+                && self.question_name.is_some()
+                && self.declares_format(body))
+        {
             return None;
         }
         let mut score = 0.0;
@@ -538,10 +610,98 @@ mod tests {
         assert_eq!(declaration_line("const carPet = 1;", "carp et"), None);
         assert_eq!(declaration_line("// const carPet = 1;", "car pet"), None);
         assert_eq!(declaration_line("return carPet;", "car pet"), None);
+        assert_eq!(declaration_line("fn run_job() {}", "run job"), Some(0));
+        assert_eq!(
+            declaration_line("const MAX_ROW_SIZE: u32 = 8;", "max row size"),
+            Some(0)
+        );
+        for line in [
+            "fn run__job()",
+            "fn _run_job()",
+            "fn run_job_()",
+            "fn run_job_now()",
+            "// fn run_job()",
+        ] {
+            assert_eq!(declaration_line(line, "run job"), None, "{line}");
+        }
         assert_eq!(
             declaration_line(&format!("const carPet = {}", "x".repeat(500)), "car pet"),
             None
         );
+    }
+
+    #[test]
+    fn question_evidence_requires_a_local_literal_or_a_complete_name() {
+        let plan = Focus::parse("What selects the codec for a WAV stream?").unwrap();
+        assert_eq!(plan.subject_pair.as_deref(), Some("codec AND wav"));
+        let score = |body: &str| plan.score("audio.rs", body, DocumentKind::Code);
+        assert!(score("fn codec() {\n match ext {\n \"wav\" => 1,\n }\n}").is_some());
+        for body in [
+            "fn codec() {\n let wav = true;",
+            "fn codec() {}\nfn other() {\n \"wav\"",
+            "fn codec_old() {\n \"wav\"",
+            "fn codec() {\n\n\n\n\n \"wav\"",
+        ] {
+            assert!(score(body).is_none(), "{body}");
+        }
+        let plan = Focus::parse("Where is the object checksum calculated?").unwrap();
+        assert_eq!(plan.subject_pair.as_deref(), Some("object AND checksum"));
+        assert!(Focus::parse("How are request headers counted?")
+            .unwrap()
+            .subject_pair
+            .is_none());
+        let plan = Focus::parse("How does the server locate a shared data folder?").unwrap();
+        let phrase = plan.question_name.unwrap();
+        assert_eq!(
+            declaration_line("function locateSharedDataFolder() {}", &phrase),
+            Some(0)
+        );
+        assert_eq!(
+            declaration_line("function locateSharedDataFolderPath() {}", &phrase),
+            None
+        );
+    }
+
+    #[test]
+    fn phrase_candidates_recover_names_beyond_the_bm25_window() -> anyhow::Result<()> {
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        for i in 0..48 {
+            std::fs::write(
+                repo.path().join(format!("noise{i}.rs")),
+                "fn upload() { send(); }",
+            )?;
+        }
+        std::fs::write(
+            repo.path().join("worker.rs"),
+            format!("{}\nfn send_upload() {{}}", "padding ".repeat(600)),
+        )?;
+        std::fs::write(
+            repo.path().join("client.js"),
+            "function locateSharedDataFolder() {}",
+        )?;
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_owned()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(repo.path().to_owned(), config)?;
+        index.reindex_all_blocking()?;
+        for (query, expected) in [
+            ("send upload", "worker.rs"),
+            (
+                "How does the server locate a shared data folder?",
+                "client.js",
+            ),
+        ] {
+            let (hits, _) = index.search_with_mode(query, 10, Mode::Focused)?;
+            assert!(!hits.is_empty(), "{query}");
+            assert_eq!(hits[0].rel_path, expected);
+            assert!(hits[0].matched_declaration_words().is_some());
+        }
+        Ok(())
     }
 
     #[test]

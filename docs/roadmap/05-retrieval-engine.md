@@ -422,4 +422,29 @@ Pe noul set, Top 10 creste de la 28 la 38 din 46 de tinte. Nicio tinta nu pierde
 
 **Ce ramane.** Pastram valoarea implicita `off`. Cele opt ratari noi existau si in versiunea anterioara. Cinci vizeaza `run_graph`, `embedding_for`, `parse_report`, `CONVERSATION_SCHEMA_VERSION` si `run_single`. Celelalte trei intrebari privesc delimitatorul TSV, identificarea radacinii locale la instalare si calculul amprentei proiectului. Acest set devine referinta pentru regresii. Urmeaza verificarea pe cereri noi de la utilizatori si investigarea costului la p95.
 
+### C4 acoperire si p95
+
+[Raport release](evidence/c4-coverage-p95.json) · [Referinta](evidence/c4-descriptions.json) · [Protocol](../../scripts/evaluation/README.md#release-comparison-on-docdex-and-tokio)
+
+**Rezultat.** In `focused`, toate cele opt ratari de mai sus ajung pe primul loc. Nicio tinta nu pierde pozitii. Pe Docdex, Top 1 creste de la 129 la 133 din 140 pe setul initial si de la 32 la 45 din 46 pe cel suplimentar. Pe Tokio raman 29 din 36 pe primul loc, cu aceleasi pagini de rezultate. Toate cele 222 de tinte sunt in Top 10. Toate cele 16 controale negative raman goale. Cele 714 pagini din modul `on` coincid cu referinta la trei repetari. Verificarea `--check-followup` cere acum acoperire completa pentru fiecare cerere.
+
+**Modificari.** [Selectia candidatilor](../../src/index/mod.rs) cauta atat termenul reunit, cat si cuvintele consecutive din corpul indexat. Pentru a promova o declaratie, [analiza lexicala](../../src/index/focus.rs) verifica numele complet, inclusiv limitele marcate prin underscore. Pentru intrebari scurte poate cauta si prima pereche de termeni daca ambele cuvinte isi pastreaza forma. Pentru cele mai lungi verifica o pereche cu acronim si o posibila declaratie formata din ultimele patru cuvinte semnificative. In cazul TSV, functia numita in intrebare si literalul din apropiere sustin impreuna rezultatul.
+
+Pe index necriptat, pentru cel putin 16 candidati, `focused` poate distribui evaluarea pe cel mult patru fire partajate intre proiecte. Reunirea rezultatelor respecta ordinea initiala. Verificarile de eligibilitate si de actualitate a continutului raman active.
+
+| Cereri in modul `focused` | Masuratori pe versiune | p50 anterior / nou (ms) | p95 anterior / nou (ms) |
+|---|---:|---:|---:|
+| Docdex initial | 5.760 | 21,58 / 19,79 | 50,40 / 41,87 |
+| Docdex suplimentar | 2.000 | 28,14 / 22,43 | 71,64 / 63,73 |
+| Docdex total | 7.760 | 23,02 / 20,42 | 52,96 / 44,09 |
+| Tokio total | 1.760 | 34,23 / 24,03 | 54,73 / 48,05 |
+
+**Masurare.** Am comparat executabilele release Windows pentru `8d29536` si modificarile locale peste acel commit, pe Docdex `4d00743` si Tokio 1.50.0. Fiecare bloc a inceput cu o incalzire. Am amestecat cererile si am alternat ordinea executabilelor de la o runda la alta. In primele opt runde, p95 pe Tokio a crescut de la 66,01 la 77,43 ms. Am extins ambele comparatii cu 32 de runde. Tabelul foloseste toate observatiile din cele 40 de runde, inclusiv varfurile. Raportul pastreaza separat rezultatele celor doua blocuri si timpii din rularile independente de precizie. Variatia intre rulari ramane vizibila.
+
+**Verificare suplimentara.** Dupa implementare am extras urmatoarele 30 de descrieri din generatorul determinist, pozitiile 61–90 pentru acest tip de cerere. Am verificat ca sunt distincte de cele 194 de cereri Docdex. In trei repetari, Top 10 creste de la 26 la 30 din 30, iar Top 1 de la 22 la 30. Aceste cereri sunt separate de comparatia alternata.
+
+**Apeluri individuale.** Tabelul si rezultatele C4 folosesc `docdex_batch_search`, cate o cerere pe apel. Am verificat separat aceleasi 194 de cereri Docdex prin `docdex_search`, cu `repo_only=true` si limita 10. Cele opt tinte ajung si aici pe primul loc. Top 10 creste de la 174 la 182 din 186, fara pierderi de pozitie sau rezultate la cele opt controale negative. Patru ratari anterioare persista doar pe acest traseu. Urmeaza analiza filtrului de relevanta pentru `reuse snippets from the search index`, `panic in prune_stale_artifacts`, `withRepoGate` si `simple_thread_preserves_all_source_records`.
+
+**Decizie.** Valoarea implicita ramane `off`. Inainte de extindere mai trebuie verificate cererile reale si cautarile simultane.
+
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)

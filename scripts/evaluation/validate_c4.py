@@ -119,14 +119,19 @@ def check_tokio(samples, extra, rows):
         if not 1 <= rank <= cutoff:
             raise ValueError(f"Tokio {label} rank regressed: {rank}")
         ranks[f"focused_{label}_rank"] = rank
-    for sample in extra:
+    check_coverage(extra, rows)
+    return ranks
+
+
+def check_coverage(samples, rows):
+    """Every positive needs its own top-ten hit, every negative an empty page."""
+    for sample in samples:
         result = rows[sample["id"]]
         if sample["kind"] == "absent":
             if result["hits"]:
                 raise ValueError(f'unexpected hits for {sample["id"]}')
         elif not 1 <= result["rank"] <= 10:
             raise ValueError(f'target rank regressed for {sample["id"]}')
-    return ranks
 
 
 def evaluate(binary, repo, corpus, out, repeats, *, check_followup=False):
@@ -167,8 +172,7 @@ def evaluate(binary, repo, corpus, out, repeats, *, check_followup=False):
     result = dict(report, page_digest=pages, **paired(samples, rows, repeats))
     if check_followup:
         focused = {r["id"]: r for r in rows + extra_rows if r["variant"] == "focused"}
-        if result["groups"]["all"]["focused"]["false_positives"]:
-            raise ValueError(f"unexpected focused hits for {name} negative controls")
+        check_coverage(samples, focused)
         is_docdex = corpus == REVISION
         result["followup"] = dict(questions=DOCDEX_FOLLOWUP if is_docdex else FOLLOWUP,
                                   **paired(extra, extra_rows, repeats))
@@ -178,8 +182,7 @@ def evaluate(binary, repo, corpus, out, repeats, *, check_followup=False):
         if is_docdex:
             result["focused_csv_rank"] = check_csv(samples, focused)
             check_descriptions(samples, focused)
-            if result["followup"]["groups"]["all"]["focused"]["false_positives"]:
-                raise ValueError("unexpected focused hits for Docdex follow-up negative controls")
+            check_coverage(extra, focused)
         else:
             result.update(check_tokio(samples, extra, focused))
     return result

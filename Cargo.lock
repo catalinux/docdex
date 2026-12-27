@@ -812,6 +812,7 @@ dependencies = [
  "parking_lot",
  "proptest",
  "ratatui",
+ "rayon",
  "readability",
  "regex",
  "reqwest",

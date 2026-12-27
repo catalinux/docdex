@@ -255,9 +255,9 @@ The Docdex follow-up takes the next 30 descriptions from the deterministic gener
 The check requires the following results in `focused` mode.
 
 - The CSV reader description must rank `src/index/table.rs` in the first four results. The partial trace for the same file is a separate case.
-- The original host resolution question must rank `src/net/lookup_host.rs` in the first six results. All extra positive targets must rank in the top ten.
+- The original host resolution question must rank `src/net/lookup_host.rs` in the first six results.
 - The question about distinguishing a panic from cancellation must return `src/runtime/task/error.rs` first. The exact `TcpListener` query must return `src/net/tcp/listener.rs` first. The natural question about accepting connections has the same target and is scored separately.
-- Each of the 30 original generated Docdex descriptions must return its target in the top ten. The new positive cases are measured separately.
+- All 222 positive requests must return their target in the top ten. This includes each of the 46 extra Docdex targets and the 12 extra Tokio targets. The runner checks each case individually so a gain on one request cannot hide a miss on another.
 - All 16 negative controls across both projects must return zero hits.
 
 The runner writes individual extra rows to `docdex-followup.json` for Docdex and `followup.json` for Tokio. In `c4-release.json`, each project has separate `followup` metrics. Docdex reports `focused_csv_rank` and Tokio reports `focused_host_rank`, `focused_join_error_rank` and `focused_tcp_listener_rank`.

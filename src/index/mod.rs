@@ -692,6 +692,24 @@ enum LexicalPass<'a> {
     Refill(&'a HashMap<DocAddress, usize>),
 }
 
+// Bound parallelism across all repositories. Small windows and hosts without
+// spare workers can still use the same evaluator on the calling thread.
+fn candidate_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let workers = std::thread::available_parallelism().ok()?.get().min(4);
+        if workers < 2 {
+            return None;
+        }
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .thread_name(|i| format!("docdex-rank-{i}"))
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SearchQueryMeta {
     pub intent: &'static str,
@@ -2045,32 +2063,48 @@ impl Indexer {
         };
         let original_len = top_docs.len();
         if let Some(plan) = &focus {
-            let pair = parser.parse_query(&plan.pair())?;
             let mut seen: std::collections::HashSet<_> =
                 top_docs.iter().map(|(_, addr)| *addr).collect();
-            for (_, addr) in searcher.search(&pair, &TopDocs::with_limit(32))? {
-                if seen.insert(addr) {
-                    // Scores from a second query are not on the original BM25 scale.
-                    top_docs.push((0.0, addr));
+            let pair = plan.pair();
+            for terms in std::iter::once(&pair).chain(plan.subject_pair.as_ref()) {
+                let pair = parser.parse_query(terms)?;
+                for (_, addr) in searcher.search(&pair, &TopDocs::with_limit(32))? {
+                    if seen.insert(addr) {
+                        // Scores from a second query are not on the original BM25 scale.
+                        top_docs.push((0.0, addr));
+                    }
                 }
             }
         }
         let compact_start = top_docs.len();
         let mut compact_docs = std::collections::HashSet::new();
+        let phrase = focus
+            .as_ref()
+            .and_then(|plan| plan.question_name.as_deref())
+            .unwrap_or(raw);
         if focused
             && matches!(kind, "description" | "error")
             && matches!(query_meta.rewrite, QueryRewrite::None)
             && !is_conjunction
         {
-            if let Some(name) = focus::compact_term(raw) {
+            if let Some(name) = focus::compact_term(phrase) {
                 let lookup = tantivy::query::TermQuery::new(
                     Term::from_field_text(self.body_field, &name),
                     tantivy::schema::IndexRecordOption::Basic,
                 );
-                for (_, addr) in searcher.search(&lookup, &TopDocs::with_limit(16))? {
-                    compact_docs.insert(addr);
-                    if !top_docs.iter().any(|(_, doc)| *doc == addr) {
-                        top_docs.push((0.0, addr));
+                // The default tokenizer splits underscores. Adjacency nominates
+                // candidates only, the stored declaration must still match.
+                let tokens = phrase
+                    .split_ascii_whitespace()
+                    .map(|w| Term::from_field_text(self.body_field, &w.to_ascii_lowercase()))
+                    .collect();
+                let adjacent = tantivy::query::PhraseQuery::new(tokens);
+                for query in [&lookup as &dyn tantivy::query::Query, &adjacent] {
+                    for (_, addr) in searcher.search(query, &TopDocs::with_limit(16))? {
+                        compact_docs.insert(addr);
+                        if !top_docs.iter().any(|(_, doc)| *doc == addr) {
+                            top_docs.push((0.0, addr));
+                        }
                     }
                 }
             }
@@ -2103,85 +2137,87 @@ impl Indexer {
         let mut addresses = HashMap::new();
         let encrypted = self.config.repo_encryption().is_enabled();
         let mut results = Vec::with_capacity(top_docs.len());
-        for (position, (mut score, addr)) in top_docs.into_iter().enumerate() {
-            if let LexicalPass::Refill(rejected) = &pass {
-                if let Some(&bytes) = rejected.get(&addr) {
-                    candidate_bytes = candidate_bytes.saturating_add(bytes);
-                    query_meta.omit("insufficient_term_support", 1);
-                    continue;
+        enum Candidate {
+            Skip(usize),
+            Ineligible,
+            Unsupported(usize),
+            Match(Hit, Option<generated::Evidence>, usize, Option<usize>),
+        }
+        let rejected = match &pass {
+            LexicalPass::Refill(rejected) => Some(*rejected),
+            _ => None,
+        };
+        let evaluate =
+            |(position, &(mut score, addr)): (usize, &(f32, DocAddress))| -> Result<Candidate> {
+                if let Some(&bytes) = rejected.and_then(|map| map.get(&addr)) {
+                    return Ok(Candidate::Unsupported(bytes));
                 }
-            }
-            let retrieved = match searcher.doc(addr) {
-                Ok(doc) => doc,
-                Err(err) => {
-                    warn!(
+                let retrieved = match searcher.doc(addr) {
+                    Ok(doc) => doc,
+                    Err(err) => {
+                        warn!(
+                            target: "docdexd",
+                            error = ?err,
+                            ?addr,
+                            "failed to load search hit; skipping"
+                        );
+                        return Ok(Candidate::Skip(0));
+                    }
+                };
+                let doc_id = retrieved
+                    .get_first(self.doc_id_field)
+                    .and_then(|v| v.as_text().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                let rel_path = retrieved
+                    .get_first(self.path_field)
+                    .and_then(|v| v.as_text().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                if !self.search_hit_allowed(&rel_path) {
+                    debug!(
                         target: "docdexd",
-                        error = ?err,
-                        ?addr,
-                        "failed to load search hit; skipping"
+                        %rel_path,
+                        "skipping missing or excluded search hit"
                     );
-                    continue;
+                    return Ok(Candidate::Ineligible);
                 }
-            };
-            let doc_id = retrieved
-                .get_first(self.doc_id_field)
-                .and_then(|v| v.as_text().map(|s| s.to_string()))
-                .unwrap_or_default();
-            let rel_path = retrieved
-                .get_first(self.path_field)
-                .and_then(|v| v.as_text().map(|s| s.to_string()))
-                .unwrap_or_default();
-            if !self.search_hit_allowed(&rel_path) {
-                query_meta.omit("ineligible", 1);
-                debug!(
-                    target: "docdexd",
-                    %rel_path,
-                    "skipping missing or excluded search hit"
-                );
-                continue;
-            }
-            let path = rel_path.clone();
-            let kind = self.document_kind_from_doc(&retrieved, &rel_path);
-            let mut type_match = false;
-            let mut declaration_line = None;
-            if rerank {
-                let body_text = self.document_body_text(&retrieved, &rel_path)?;
-                candidate_bytes = candidate_bytes.saturating_add(body_text.len());
-                if compact_docs.contains(&addr) {
-                    if kind == DocumentKind::Code {
-                        declaration_line = focus::declaration_line(&body_text, raw);
-                    }
-                    if position >= compact_start && declaration_line.is_none() {
-                        continue;
-                    }
-                }
-                if let Some(plan) = &focus {
-                    if let Some(weight) = plan.score(&rel_path, &body_text, kind) {
-                        score = weight * 3.0 + score * 0.1;
-                    } else if declaration_line.is_none() {
-                        if let LexicalPass::Initial(rejected) = &mut pass {
-                            rejected.insert(addr, body_text.len());
+                let path = rel_path.clone();
+                let kind = self.document_kind_from_doc(&retrieved, &rel_path);
+                let mut type_match = false;
+                let mut declaration_line = None;
+                let mut bytes = 0;
+                let mut info = None;
+                if rerank {
+                    let body_text = self.document_body_text(&retrieved, &rel_path)?;
+                    bytes = body_text.len();
+                    if compact_docs.contains(&addr) {
+                        if kind == DocumentKind::Code {
+                            declaration_line = focus::declaration_line(&body_text, phrase);
                         }
-                        query_meta.omit("insufficient_term_support", 1);
-                        continue;
+                        if position >= compact_start && declaration_line.is_none() {
+                            return Ok(Candidate::Skip(bytes));
+                        }
                     }
-                } else if kind == DocumentKind::Code
-                    && type_hint
-                        .as_deref()
-                        .is_some_and(|name| focus::declares_type(&body_text, name))
-                {
-                    // Lift definitions above uses on this query's own BM25
-                    // scale, retaining lexical order among definitions.
-                    score += top_score;
-                    type_match = true;
-                }
-                if declaration_line.is_some() {
-                    // A standalone compact lookup can have no original BM25 hit.
-                    score += top_score + 1.0;
-                }
-                evidence.insert(
-                    doc_id.clone(),
-                    generated::Evidence::new(
+                    if let Some(plan) = &focus {
+                        if let Some(weight) = plan.score(&rel_path, &body_text, kind) {
+                            score = weight * 3.0 + score * 0.1;
+                        } else if declaration_line.is_none() {
+                            return Ok(Candidate::Unsupported(bytes));
+                        }
+                    } else if kind == DocumentKind::Code
+                        && type_hint
+                            .as_deref()
+                            .is_some_and(|name| focus::declares_type(&body_text, name))
+                    {
+                        // Lift definitions above uses on this query's own BM25
+                        // scale, retaining lexical order among definitions.
+                        score += top_score;
+                        type_match = true;
+                    }
+                    if declaration_line.is_some() {
+                        // A standalone compact lookup can have no original BM25 hit.
+                        score += top_score + 1.0;
+                    }
+                    info = Some(generated::Evidence::new(
                         &rel_path,
                         &body_text,
                         // A file digest cannot identify the contents of a single row.
@@ -2189,60 +2225,104 @@ impl Indexer {
                             .then(|| self.indexed_stamp(&rel_path))
                             .flatten()
                             .and_then(|s| s.digest),
-                    ),
-                );
-            }
-            let summary = if shadow_verified.is_some() {
-                String::new()
-            } else {
-                self.document_summary_text(&retrieved, &rel_path)?
+                    ));
+                }
+                let summary = if shadow_verified.is_some() {
+                    String::new()
+                } else {
+                    self.document_summary_text(&retrieved, &rel_path)?
+                };
+                let doc_type = document_type_for_path(&rel_path, kind);
+                let token_estimate = retrieved
+                    .get_first(self.token_field)
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let score_breakdown = Some(build_hit_score_breakdown(score, 0.0, 0.0));
+                let provenance = Some(build_hit_provenance(&doc_id, &rel_path, &path, None, None));
+                let mut signals = vec!["bm25_query_match".to_string()];
+                if declaration_line.is_some() {
+                    if position >= compact_start {
+                        signals.clear();
+                    }
+                    signals.push(COMPACT_DECLARATION.into());
+                }
+                if type_match {
+                    signals.push("lexical_type_declaration".into());
+                }
+                if focus.is_some() {
+                    if (original_len..compact_start).contains(&position) {
+                        signals[0] = "normalized_pair_match".into();
+                    }
+                    signals.push("focused_query_match".into());
+                }
+                let retrieval_explanation =
+                    Some(build_retrieval_explanation(String::new(), signals));
+                let hit = Hit {
+                    content_verification: ContentVerification::default(),
+                    doc_id,
+                    rel_path,
+                    path,
+                    kind,
+                    doc_type,
+                    score,
+                    summary,
+                    snippet: String::new(),
+                    token_estimate,
+                    snippet_origin: None,
+                    snippet_truncated: None,
+                    line_start: None,
+                    line_end: None,
+                    score_breakdown,
+                    provenance,
+                    retrieval_explanation,
+                };
+                Ok(Candidate::Match(hit, info, bytes, declaration_line))
             };
-            let doc_type = document_type_for_path(&rel_path, kind);
-            let token_estimate = retrieved
-                .get_first(self.token_field)
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            let score_breakdown = Some(build_hit_score_breakdown(score, 0.0, 0.0));
-            let provenance = Some(build_hit_provenance(&doc_id, &rel_path, &path, None, None));
-            let mut signals = vec!["bm25_query_match".to_string()];
-            if declaration_line.is_some() {
-                if position >= compact_start {
-                    signals.clear();
-                }
-                signals.push(COMPACT_DECLARATION.into());
-            }
-            if type_match {
-                signals.push("lexical_type_declaration".into());
-            }
-            if focus.is_some() {
-                if (original_len..compact_start).contains(&position) {
-                    signals[0] = "normalized_pair_match".into();
-                }
-                signals.push("focused_query_match".into());
-            }
-            let retrieval_explanation = Some(build_retrieval_explanation(String::new(), signals));
-            if shadow_verified.is_none() {
-                addresses.insert(doc_id.clone(), (addr, declaration_line));
-            }
-            results.push(Hit {
-                content_verification: ContentVerification::default(),
-                doc_id,
-                rel_path,
-                path,
-                kind,
-                doc_type,
-                score,
-                summary,
-                snippet: String::new(),
-                token_estimate,
-                snippet_origin: None,
-                snippet_truncated: None,
-                line_start: None,
-                line_end: None,
-                score_breakdown,
-                provenance,
-                retrieval_explanation,
+        // Indexed parallel iteration preserves the lexical order. Merge only
+        // lightweight results here, never retain a window of stored bodies.
+        let evaluated: Box<dyn Iterator<Item = Result<Candidate>> + '_> = if let Some(pool) =
+            (focused && top_docs.len() >= 16)
+                .then(candidate_pool)
+                .flatten()
+        {
+            use rayon::prelude::*;
+            let items = pool.install(|| {
+                top_docs
+                    .par_iter()
+                    .enumerate()
+                    .map(evaluate)
+                    .collect::<Vec<_>>()
             });
+            Box::new(items.into_iter())
+        } else {
+            Box::new(top_docs.iter().enumerate().map(evaluate))
+        };
+        for (&(_, addr), item) in top_docs.iter().zip(evaluated) {
+            let bytes = match item? {
+                Candidate::Skip(bytes) => bytes,
+                Candidate::Ineligible => {
+                    query_meta.omit("ineligible", 1);
+                    continue;
+                }
+                Candidate::Unsupported(bytes) => {
+                    if let LexicalPass::Initial(rejected) = &mut pass {
+                        rejected.insert(addr, bytes);
+                    }
+                    query_meta.omit("insufficient_term_support", 1);
+                    bytes
+                }
+                Candidate::Match(hit, info, bytes, line) => {
+                    if let Some(info) = info {
+                        evidence.insert(hit.doc_id.clone(), info);
+                    }
+                    if shadow_verified.is_none() {
+                        addresses.insert(hit.doc_id.clone(), (addr, line));
+                    }
+                    results.push(hit);
+                    bytes
+                }
+            };
+            candidate_bytes = candidate_bytes.saturating_add(bytes);
         }
         sort_hits_deterministically(&mut results);
         annotate_hits(&mut results);

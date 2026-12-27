@@ -10,10 +10,24 @@ from checkout import (KINDS, batch_hits, cases, digest, identifier_trial, measur
                       study_identifiers, summarize, validate_pairs, words)
 from compare_identifiers import EVIDENCE, REVISION, VARIANTS, check_pages, compare, load_samples, retrieve, summary
 from daemon import build_info, serve
-from validate_c4 import check_csv, check_descriptions, check_tokio, docdex_followup, paired, tokio_samples
+from validate_c4 import (check_coverage, check_csv, check_descriptions, check_tokio, docdex_followup,
+                         paired, tokio_samples)
 
 
 class CheckoutTests(unittest.TestCase):
+    def test_coverage_requires_each_target_and_empty_negative_controls(self):
+        samples = [dict(id=i, kind=kind) for i, kind in enumerate(
+            ("description", "phrase", "natural", "absent"))]
+        rows = {i: dict(rank=10, hits=10) for i in range(3)}
+        rows[3] = dict(rank=0, hits=0)
+        check_coverage(samples, rows)
+        for i in range(3):
+            for miss in (0, 11):
+                with self.assertRaisesRegex(ValueError, f"rank regressed for {i}"):
+                    check_coverage(samples, {**rows, i: dict(rank=miss, hits=10)})
+        with self.assertRaisesRegex(ValueError, "unexpected hits for 3"):
+            check_coverage(samples, {**rows, 3: dict(rank=0, hits=1)})
+
     def test_description_guard_checks_each_original_target(self):
         samples = [dict(id=i, kind="description") for i in range(30)]
         rows = {s["id"]: dict(rank=10) for s in samples}
