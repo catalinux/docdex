@@ -20,6 +20,10 @@ Noduri pentru fisier, simbol, pachet, tinta de build, test si contract. O relati
 | LSP | TS si Rust la cerere | Deadline, anulare, raspuns intarziat si cleanup pe Windows |
 | Framework | Extindere Vue template, Angular, PHP si C# dupa masurare | Publica nivelul efectiv pentru fiecare limbaj |
 
+## Navigare intre simboluri
+
+T20 distinge definitia, referinta, implementarea si apelul. T35 foloseste aceste relatii pentru navigare. Pentru o selectie ambigua afiseaza candidatii cu ID, cale, semnatura si interval. Incarca la cerere doar corpul ales, dupa reverificarea accesului si a generatiei. T25 completeaza datele sintactice unde serverul de limbaj poate confirma implementarea. Verifica doua tipuri cu aceeasi metoda si o interfata cu mai multe implementari. [Serena](https://github.com/oraios/serena/blob/main/src/serena/tools/symbol_tools.py#L73) ofera un exemplu de selectie si extindere la cerere.
+
 ## Ordinea integrarii
 
 Incarca v1 prin migratorul existent, citeste v2, genereaza v3 separat, compara proiectia veche pe aceleasi radacini. Campurile de provenienta necunoscute nu primesc incredere artificiala. Foloseste adaptor semantic numai daca este activ, autorizat si la acelasi snapshot. Daca un resolver lipseste, conserva dovezile sintactice si declara lipsa. Cache-ul de adiacenta foloseste repo, overlay si generatie, cu evictie la revocare si hibernare.

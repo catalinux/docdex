@@ -522,4 +522,28 @@ Pe istoric, diferenta p95 dintre moduri isi schimba semnul intre cele doua serii
 
 **Decizie.** Pastram `off` implicit. Verificam relevanta tintelor cu utilizatori, incepand cu pierderea de pe locul 5, si adaugam cazuri negative reale confirmate. Pentru latenta, masuram separat timpul de asteptare si executia cautarii pe o masina cu sarcina controlata inainte de a modifica paralelismul.
 
+**Actualizare la `d1f6216`.** [Raportul public](evidence/c4-history.json) compara doua versiuni `focused` pe aceleasi cereri. Dupa modificari, ruta individuala recupereaza toate cele noua descrieri si trei cautari cu mai multi termeni. Rezultatul Top 10 trece de la 102 la 114 din 114. Cele 196 de cereri neetichetate raman in afara calculului. Raportul agregat nu dovedeste rangurile istorice pe ruta batch.
+
+| Clienti | p95 in blocuri, inainte → dupa (ms) | p95 in valuri pereche, inainte → dupa (ms) |
+|---:|---:|---:|
+| 1 | 134,5 → 155,1 | 79,2 → 41,8 |
+| 4 | 506,0 → 467,7 | 444,9 → 67,0 |
+| 8 | 772,8 → 1.192,6 | 870,7 → 96,1 |
+
+[Validarea offline](../../scripts/evaluation/validate_c4.py) verifica acoperirea si cele 27.980 de apeluri cronometrate. La unul si opt clienti, metodele indica evolutii opuse. Repetam blocurile sub sarcina controlata si verificam cazuri negative reale inainte de o schimbare a modului implicit.
+
+### C4 si numele publice MCP
+
+**Proba exploratorie din 27 decembrie 2026.** La `64b6b09`, am ales cele 19 operatii consecutive din [rutarea MCP](../../src/mcp_server.rs#L1533) pana la [exportul DAG](../../src/mcp_server.rs#L2190). Pentru fiecare am urmarit apelul direct si am verificat definitia cu `docdex_symbols`. Tinta este fisierul care defineste functia apelata. Cele 57 de cautari individuale au folosit aceeasi generatie de index, cu `repo_only=true`, `compact=true` si limita 5.
+
+| Cerere pentru fiecare operatie | Fisier pe primul loc | Fisier in Top 5 |
+|---|---:|---:|
+| Numele public | 0/19 | 0/19 |
+| `where is <nume public> implemented` | 0/19 | 0/19 |
+| Numele intern al functiei, control cu raspuns cunoscut | 16/19 | 18/19 |
+
+Setul acopera patru fisiere dintr-un singur proiect. Modul de clasare al daemonului nu a fost stabilit. Pastram proba separat de cele 114 cereri istorice si de comparatia `off` cu `focused`.
+
+**Urmatoarea masurare.** In C4, eticheteaza separat intentia de a gasi implementarea si intentia de a citi documentatia. Daca reapare o ratare, identifica etapa la care dispare tinta. Pentru [T53](13-implementation-backlog.md#estimarea-extensiilor), repeta proba cu si fara legaturile verificate pe aceeasi revizie. Raporteaza separat rangul fisierului, definitia corecta cu linie, citirile suplimentare si p95. Verifica si alte operatii, inclusiv nume interne fara prefix previzibil, aliasuri, omonime si rute dinamice. O cerere despre utilizare trebuie sa pastreze documentatia relevanta.
+
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)

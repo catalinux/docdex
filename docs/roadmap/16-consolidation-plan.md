@@ -1,10 +1,80 @@
 # 16 · Plan de consolidare dupa Sprint 0
 
-**26 decembrie 2026 · Propunere pe baza [auditului](15-current-state-audit.md)**
+**27 decembrie 2026 · Propunere pe baza [auditului](15-current-state-audit.md)**
 
 Obiectivul imediat este ca un agent sa recupereze informatia actuala din repo-ul potrivit, sa poata vedea cand lipsesc dovezi si sa consume mai putini tokeni la aceeasi calitate. Pastram contextul la cerere pana la decizia T16.
 
-Din cele 42 de taskuri de baza, 15 au probe locale suficiente, 15 sunt partiale si 12 neincepute. Celelalte 10 sunt cele cinci extensii conditionale si cinci experimente. Estimarea preliminara de **28–48 zile-inginer** privea consolidarea unui scop restrans. Nu o folosim ca termen pentru cele 27 de taskuri de baza deschise. Reestimam dupa masurarea T16 si alegerea platformelor. [13](13-implementation-backlog.md) pastreaza criteriile si estimarile originale.
+## Efort ramas pana la 1.0
+
+**Dupa integrarea T54 pe `catalinux`** raman **77–142 zile-inginer**, cu mijlocul intervalului la 109,5 zile. Am scazut doar cele 3–5 zile pentru T54. Pastram rezerva pentru taskurile partiale pana la verificarea criteriilor lor de acceptare. [Starea S1](18-weekly-plan.md#starea-primei-saptamani) separa validarile locale de restante.
+
+**27 decembrie 2026 · cod la `3fecffd` si [backlog-ul de lucru](13-implementation-backlog.md).** Estimarea ajunge pana la decizia T46, inclusiv candidatul si verificarile de lansare. Pentru ordinea initiala, cu T54, T53 si T55 inainte de 1.0, estimarea initiala a fost de **aproximativ 114 zile-inginer**. Acesta este mijlocul intervalului de 80–147 zile, rotunjit pentru planificare.
+
+| Ce mai avem de facut | Zile-inginer ramase |
+|---|---:|
+| 15 taskuri finalizate din nucleul de 42 | 0 |
+| 15 taskuri partiale, evaluate individual mai jos | 30–60 |
+| 12 taskuri neincepute din nucleu, la estimarile din backlog | 37–64 |
+| Inchiderea investigatiei C4 | 2–5 |
+| **Nucleul 1.0 inclusiv T45 si T46** | **69–129** |
+| T54, T53 si T55, daca pastram ordinea actuala | +11–18 |
+| **Planul la `3fecffd` pana la T46** | **80–147** |
+
+La 15 zile efective pe luna pentru un inginer, nucleul ocupa aproximativ 4,6–8,6 luni, iar planul cu extensii 5,3–9,8 luni. Cele 28–48 zile din estimarea preliminara acopereau doar o consolidare restransa.
+
+Am folosit [auditul initial](15-current-state-audit.md), actualizarile din Sprint 1 si [matricea de lansare](17-release-readiness.md). T06 si T47 sunt inchise. Verificarile de integrare raman in taskurile care le cer. T12 este implementat. Pentru [C4](05-retrieval-engine.md#c4-trafic-mcp-si-concurenta) am rezervat separat analiza celor 12 ratari, controalele negative si masurarea latentei. Pastram optiunea de a lasa `focused` dezactivat. Implementarea T53 este bugetata separat.
+
+### Calendar cu trei sesiuni Codex
+
+[Planul saptamanal](18-weekly-plan.md) incepe pe 28 decembrie 2026 cu C4 si T11, restaurarea T17 si comparatia schemelor T54. Tinta accelerata pentru T46 este 28 februarie 2027, cu rezerva pana pe 7 martie. Verificam pe 10 ianuarie daca ritmul de integrare sustine aceasta tinta. Calendarul pastreaza ponderile initiale pentru masurarea ritmului.
+
+### Prognoza dupa ritmul din Git
+
+**Reper de planificare cu Codex la 27 decembrie 2026.** Daca ritmul ultimei saptamani se mentine, estimam **10–14 saptamani pana la decizia T46**, cu un reper central in a doua jumatate a lui martie 2027. Includem T54, T53 si T55. Masuram ritmul intregului proiect. Git nu identifica sigur contributia Codex, numarul sesiunilor sau orele lucrate.
+
+| Interval local inclusiv | Revizii pe ramura catalinux | Commituri fara merge | Zile cu commituri |
+|---|---|---:|---:|
+| 12–27 decembrie | `8233ba4..3fecffd` | 77 | 10 |
+| 21–27 decembrie | `7fe1d4a..3fecffd` | 21 | 4 |
+| 25–27 decembrie | `eab7076..3fecffd` | 20 | 3 |
+
+Intervalele se suprapun. Am folosit data comiterii in ora locala si toate ramurile integrate pana la `3fecffd`, fara modificarile din directorul de lucru. Pe ultimele sapte zile, diferenta intre capetele intervalului acopera 37 de fisiere in `src` si 25 in `tests` si `scripts/evaluation`. Din ultimele 20 de commituri, 13 au domeniul `search`. [C4](05-retrieval-engine.md#c4-trafic-mcp-si-concurenta) si verificarile T11 au avansat, dar raman deschise.
+
+**Cum transformam efortul in calendar.** Pentru fiecare task finalizat folosim mijlocul estimarii originale din [backlog](13-implementation-backlog.md). Suma exprima volumul planificat al livrabilelor, fara a presupune ca acele zile au fost efectiv lucrate. Impartim efortul central ramas, 113,5 zile-inginer, la volumul livrat pe saptamana calendaristica.
+
+| Scenariu | Volum estimat livrat pe saptamana | Durata la efortul central |
+|---|---:|---:|
+| Ritmul de la inceputul planului, 15 taskuri finalizate | 46 × 7 / 16 = 20,1 | 5,6 saptamani |
+| Ultimele 7 zile, cu tot efortul T06 atribuit inchiderii | 4 pentru T14 + 1,5 pentru T15 + 2,5 pentru T47 + 3 pentru T06 = 11 | 10,3 saptamani |
+| Aceeasi saptamana, fara credit pentru T06 | 8 | 14,2 saptamani |
+
+T14 si T15 apar in `4d00743`, T47 in `28cf40c`. T06 incepe in `71b5c3c` pe 12 decembrie si se inchide prin `b4b5068` si `5ff1114` pe 25 decembrie. Cele doua variante recente arata cat depinde rezultatul de atribuirea acestui task. Nu extrapolam ritmul initial, care include multe livrabile mici. Un singur commit poate cumula munca mai multor zile.
+
+**Incertitudine.** Cele 10–14 saptamani tin fix efortul central. Daca variaza si efortul intre 80 si 147 de zile, aceleasi ritmuri dau aproximativ 7–18 saptamani. Aceste scenarii nu sunt intervale statistice. Recalculeaza dupa T16 si restaurarea T17, cand putem masura si timpul pentru validare pe mai multe platforme.
+
+### Ce lipseste la taskurile partiale
+
+| ID | Zile ramase | Lucrare ramasa dupa probele disponibile |
+|---|---:|---|
+| T11 | 1–2 | Reconcilierea fara watcher a trecut pe Windows. Mai trebuie rapoartele WSL si Linux, inclusiv dupa redeschidere. |
+| T16 | 3–6 | Exista simulatorul si pilotul local. Revalideaza T15, compara A3/A4 cu agenti reali, izoleaza contributiile si ia decizia. Pregatirea corpusului poate depasi estimarea initiala. |
+| T17 | 2–4 | [Migrarea offline](../ops/offline-state-migration.md) are jurnal, verificare de spatiu, reluare si restaurare pe Windows. Repeta testele de izolare si permisiuni pe celelalte platforme. |
+| T18 | 4–7 | Identitatea worktree-ului exista. Mai trebuie izolarea modificarilor si stergerilor pe aceeasi baza, inclusiv la schimbare si curatare. |
+| T20 | 2–4 | Porneste de la graful v2. Adauga relatiile tipizate, provenienta, migrarea si paritatea cu versiunile vechi. |
+| T23 | 1–3 | Exista cache pentru graf. Masoara adiacenta, reutilizarea pe generatie, memoria si evacuarea. |
+| T26 | 2–4 | Memoria repo si graful accepta corectii retroactive in Rust. Mai trebuie expunerea si verificarea interogarilor temporale prin interfetele publice. |
+| T29 | 2–3 | Exista inlocuirea faptelor. Verifica atomicitatea, conflictele concurente, reluarea si revenirea. |
+| T30 | 1–3 | Exista operatii pe straturile de memorie. Verifica retragerea deciziilor din toate proiectiile, cache-urile si exporturile. |
+| T31 | 3–5 | Exista diff si traversare. Completeaza traseele intre simboluri si valideaza impactul pe ambele revizii. |
+| T36 | 1–3 | Exista istoricul de sesiune. Leaga eroarea de cauza, modificare si test, inclusiv pentru solutii expirate. |
+| T37 | 2–4 | Exista sincronizare si explicatii. Mai trebuie capsula portabila, reluarea progresiva si revocarea intre doi clienti. |
+| T39 | 2–4 | Exista capabilitati si context v0. Verifica negocierea, paritatea intre transporturi, erorile si anularea. |
+| T43 | 2–4 | Exista controlul resurselor. Masoara profilurile de 10k si 100k fisiere si recuperarea dupa intrerupere. |
+| T44 | 2–4 | Refoloseste probele T06 si T07. Verifica integrat izolarea, logurile, exporturile si pachetul instalat. |
+
+Cele 12 taskuri neincepute din nucleu sunt T19, T21, T22, T27, T28, T32–T35, T38, T45 si T46. T45 si T46 includ deja 5–9 zile pentru candidat si decizie. Cele cinci extensii conditionale T24–T25 si T40–T42 ar adauga 17–30 zile daca se cere suportul integral. T48–T52 si T56 raman in afara estimarii pentru lansare.
+
+**Urmatoarea reestimare.** Dupa C4, T11, T16 si prima restaurare T17, verifica daca avem suficiente proiecte si esecuri istorice pentru experimente, daca pastram T35 si daca putem rula matricea Windows, Linux si macOS. Estimarea presupune acces la aceste medii si la datele de evaluare. Asteptarea accesului, refacerea majora dupa un experiment nereusit si publicarea ulterioara deciziei T46 raman in afara intervalului.
 
 ## Prioritati
 
@@ -12,14 +82,24 @@ Ordinea reflecta valoarea urmarita. [Backlog-ul](13-implementation-backlog.md) s
 
 | Prioritate | Investitie | Proba care decide continuarea |
 |---|---|---|
-| 1 | [C4 · precizia cautarii](05-retrieval-engine.md#c4) | [Validarea la 1, 4 si 8 clienti](05-retrieval-engine.md#c4-trafic-mcp-si-concurenta) confirma 222 din 222 de tinte de regresie si 16 controale negative goale. Pe istoricul MCP, `focused` recupereaza sase tinte si pierde una. Pastreaza modul experimental pana la clarificarea celor 12 ratari, a cazurilor negative reale si a latentei sub sarcina. |
+| 1 | [C4 · precizia cautarii](05-retrieval-engine.md#c4) | [Reverificarea](05-retrieval-engine.md#c4-trafic-mcp-si-concurenta) confirma 222/222 tinte de regresie, 16 controale negative goale si 114/114 tinte istorice pe ruta individuala. Pastreaza modul experimental pana la confirmarea negativelor reale si a latentei sub sarcina. |
+| 1a | T54 · finalizat · 3–5 zile estimate | [Comparatorul](../../scripts/evaluation/mcp_schema.md) a verificat cele trei profiluri la integrare. Referinta recurenta este `3fecffd` cu exportul T05 din `e3a5966`. |
+| 1b | T53 · nume MCP → cod · 4–7 zile | Dupa T05, T10 si T12, fixeaza [reperul pe 19 operatii](05-retrieval-engine.md#c4-si-numele-publice-mcp). Tinta este 17/19 pe primul loc la cereri de implementare, fara legaturi certe in cazurile ambigue. |
 | 2 | T16 · valoarea contextului dupa T11 si T15 | Compara A4 cu A3. Cere minimum 10% economie de tokeni de intrare fara pierdere de succes sau regresii suplimentare. Raporteaza separat costul cu cache si timpul. |
 | 3 | T17 · prima lucrare de infrastructura | Pe copii izolate, intrerupe fiecare pas si verifica reluarea si restaurarea 0.2.103 cu permisiunile si continutul intacte. |
 | 4–5 | T19 · identitate stabila, apoi T18 · izolare per worktree | Ambele necesita T11 si T17. Verifica redenumiri ambigue si doua checkout-uri cu acelasi HEAD si schimbari opuse. |
 | 6 | T27–T28 · actualitatea memoriei | Limiteaza T26 la istoricul necesar. Dupa T18, T19, T26 si T47, leaga faptele de sursa si opreste injectarea celor neverificabile sau expirate. |
 | 7 | T31–T34 · impact si teste | Dupa dependintele C9, explica selectia si compara cu suita completa. Pastreaza CI complet chiar daca pilotul trece pragul. |
+| 7a | T55 · documentatie afectata · 4–6 zile | Imediat ce T31 identifica simbolurile din ambele revizii, verifica mutari si stergeri in Markdown. Poate avansa in paralel cu T33. |
 | 8 | T35 · context v1, conditionat | Investeste doar dupa o decizie favorabila la T16 si indeplinirea T28, T31 si T33. |
 | Ulterior | T26 extins si experimentele T48–T52 | Cere beneficiu masurat inainte de modele noi, extinderea grafului pentru cautare sau invatare continua. |
+| Dupa 1.0 | T56 · explorare vizuala · 6–10 zile | Programeaza interfata locala dupa lansare. Verifica paritatea cu T31, limitele de afisare si retragerea accesului. |
+
+### Ordinea de implementare a extensiilor
+
+Pentru un singur inginer, ordinea initiala a fost **T54 → T53 → T55 → T56**, intercalata cu lucrarile din tabel. T54 foloseste direct catalogul existent. Pentru T53, ingheata mai intai setul C4 si masoara separat efectul legaturilor catre cod. Cele doua taskuri P0 insumeaza **7–12 zile-inginer** din estimarea initiala. T54 este inchis.
+
+T55 si T56 insumeaza **10–16 zile-inginer**. Ambele depind de T31. Prioritizam raportul asupra documentatiei pentru ca poate fi folosit direct la review. Amanarea interfetei pana dupa 1.0 este o alegere de calendar. T56 nu depinde tehnic de T55 sau T46. Niciuna dintre extensii nu conditioneaza inchiderea C4, pilotul T16 sau lansarea.
 
 **De ce masuram separat.** [Repo-Premium](https://arxiv.org/abs/2611.20455) motiveaza o baza lexicala corecta pentru cereri fara identificatori. [CodeGrep](https://aclanthology.org/2026.realm-1.80/) raporteaza economii pe probleme rezolvate, iar [Context Has a Price](https://arxiv.org/abs/2611.22238) arata ca mai putine cautari pot costa mai mult cu cache. [MemDev-Bench](https://arxiv.org/abs/2610.27524) motiveaza reverificarea istoricului. Aceste rezultate externe sustin alegerea experimentelor. Decizia de activare depinde de probele Docdex.
 
@@ -48,7 +128,7 @@ C1 ([T47](06-evidence-memory.md)) si C2 (T06/T07) au trecut testele locale pe Wi
 | Stergere si reconciliere | `7c428c75` | absent | niciunul |
 | Redeschidere | `7c428c75` | absent | niciunul |
 
-[Workflow-ul de verificare](../../.github/workflows/vue-windows.yml) salveaza raportul complet pentru Windows si Linux in artefacte separate `t11-<OS>-<revizie>`. Pentru reproducere locala, seteaza `DOCDEX_T11_REPORT` la o cale absoluta de fisier JSON intr-un director existent, apoi ruleaza `cargo test --locked --lib same_timestamp_and_size_are_verified_without_watcher`. Pentru proba WSL ruleaza testul in distributia Linux din WSL si verifica valoarea `wsl` a campului `platform` in raport.
+[Workflow-ul de verificare](../../.github/workflows/vue-windows.yml) valideaza fiecare raport cu [validatorul T11](../../scripts/evaluation/validate_t11.py) in modul `--single`, apoi salveaza raportul complet pentru Windows si Linux in artefacte separate `t11-<OS>-<revizie>`. Pentru reproducere locala, seteaza `DOCDEX_T11_REPORT` la o cale absoluta de fisier JSON intr-un director existent, apoi ruleaza `cargo test --locked --lib same_timestamp_and_size_are_verified_without_watcher`. Pentru proba WSL ruleaza testul in distributia Linux din WSL si verifica valoarea `wsl` a campului `platform` in raport. Pentru verificarea comuna foloseste `--wsl` si `--linux` impreuna, cu `--windows` pentru a include toate cele trei platforme.
 
 **Iesire din Sprint 1.** C1–C3 trec pe matricea declarata si C4 produce o comparatie reproductibila. Pentru orice tinta de cautare ratata consemnam cauza si decizia de a restrange sau continua. Pragurile din [14](14-context-intelligence.md) raman tinte de produs. T16 are criteriu separat.
 
@@ -69,10 +149,10 @@ Grupurile pastreaza dependintele din 13. Prima parte din C8, T17, poate incepe i
 | C8 · Stocare si index | T17 dupa T06/T10, apoi T19 si T18 dupa T11/T17 | Oprire la fiecare etapa si restaurare verificata. Doua worktree-uri izolate. Identitate stabila fara uniri ambigue. |
 | C9 · Graf | T20 dupa T17/T19, apoi T21, T22 si T23 | Compatibilitate v1/v2, dependinte Vue si workspace explicate, o constructie de adiacenta per snapshot cu RAM masurata. |
 | C10 · Memorie | T26 dupa T17, T27 dupa T18/T19/T26/T47, apoi T28 → T29 → T30 | Citirea reverifica sursa, conflictele sunt reproductibile, deciziile retrase dispar din proiectii. |
-| C11 · Impact si teste | T31 dupa T04/T21/T22, T32 dupa T19/T22, T33 dupa T31, apoi T34 | Recall impact ≥90%. Experiment C pe 200–500 commituri daca exista, recall teste ≥95% si economie fata de ownership. La zero esecuri recall este nedefinit. CI ramane complet. |
+| C11 · Impact si teste | T31 dupa T04/T21/T22, T32 dupa T19/T22, T33 si T55 independent dupa T31, T34 dupa T32/T33 | Recall impact ≥90%. Experiment C pe 200–500 commituri daca exista, recall teste ≥95% si economie fata de ownership. La zero esecuri recall este nedefinit. CI ramane complet. |
 | C12 · Context si sesiuni | T35 dupa T16/T28/T31/T33, T36 dupa T29/T34, T37 dupa T07/T18/T28, T38 dupa T35/T37, T39 dupa T05/T30/T31/T37 | Pentru v1 cere +5 puncte procentuale de succes sau economie ≥10% la aceeasi calitate. Verifica reluare intre clienti, reconstructie, revocare si paritate intre transporturi. |
 | C13 · Lansare | T43 dupa T18/T23/T35, T44 dupa T07/T29/T37/T39, apoi T45 dupa T34/T36/T38/T39/T43/T44 si T46 dupa T45 | [Matricea 17](17-release-readiness.md) completata cu probe si decizie separata de publicare. |
 
-**In afara scopului imediat.** T24–T25 si T40–T42 se includ doar daca se asuma explicit suportul aferent. T48 este primul experiment optional dupa T16. Cere minimum 5% castig relativ nDCG@10 pe holdout, fara pierdere pe cai exacte sau depasiri de resurse. T49–T52 raman cercetare independenta. Orice reducere a domeniului 1.0 cere actualizarea explicita a dependentelor si a matricei de release.
+**In afara scopului imediat.** T24–T25 si T40–T42 se includ doar daca se asuma explicit suportul aferent. T48 este primul experiment optional dupa T16. Cere minimum 5% castig relativ nDCG@10 pe holdout, fara pierdere pe cai exacte sau depasiri de resurse. T49–T52 raman cercetare independenta. T56 foloseste graful C11 dupa lansare. Orice reducere a domeniului 1.0 cere actualizarea explicita a dependentelor si a matricei de release.
 
 [Master plan](README.md) · [Inventar](15-current-state-audit.md) · [Criterii originale](13-implementation-backlog.md)
