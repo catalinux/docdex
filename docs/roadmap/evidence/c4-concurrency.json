@@ -1,0 +1,504 @@
+{
+  "corpus": "4d00743df22cea4461c76e51b3266c90397e1d6c",
+  "binary_sha256": "aa3aaf001d92d8867fc4e868139648e1d5e2e21ace675ee91fcc3494200b6a8f",
+  "workload_digest": "a1367a994f80709d33687a8d5d742c21278909177fc3d3382f56416324c4e546",
+  "repeats": 3,
+  "seed": 42,
+  "cutoff": 10,
+  "modes": {
+    "off": {
+      "history": {
+        "quality": {
+          "description": {
+            "n": 21,
+            "top1": 3,
+            "top10": 11
+          },
+          "identifier": {
+            "n": 62,
+            "top1": 31,
+            "top10": 58
+          },
+          "terms": {
+            "n": 31,
+            "top1": 10,
+            "top10": 28
+          },
+          "unjudged": {
+            "n": 196
+          }
+        },
+        "levels": {
+          "1": {
+            "requests": 930,
+            "p50_ms": 39.809,
+            "p95_ms": 136.352,
+            "requests_per_second": 18.3,
+            "overlapping_waves": 930,
+            "full_waves": 930
+          },
+          "4": {
+            "requests": 930,
+            "p50_ms": 115.278,
+            "p95_ms": 379.718,
+            "requests_per_second": 17.88,
+            "overlapping_waves": 231,
+            "full_waves": 231
+          },
+          "8": {
+            "requests": 930,
+            "p50_ms": 187.527,
+            "p95_ms": 702.338,
+            "requests_per_second": 17.58,
+            "overlapping_waves": 114,
+            "full_waves": 114
+          }
+        }
+      },
+      "controls": {
+        "quality": {
+          "absent": {
+            "n": 8,
+            "false_positives": 1
+          },
+          "description": {
+            "n": 60,
+            "top1": 22,
+            "top10": 42
+          },
+          "natural": {
+            "n": 24,
+            "top1": 6,
+            "top10": 16
+          },
+          "partial_trace": {
+            "n": 4,
+            "top1": 2,
+            "top10": 3
+          },
+          "path": {
+            "n": 30,
+            "top1": 8,
+            "top10": 19
+          },
+          "phrase": {
+            "n": 8,
+            "top1": 0,
+            "top10": 0
+          },
+          "symbol": {
+            "n": 30,
+            "top1": 25,
+            "top10": 27
+          },
+          "trace": {
+            "n": 30,
+            "top1": 11,
+            "top10": 23
+          }
+        },
+        "levels": {
+          "1": {
+            "requests": 582,
+            "p50_ms": 41.91,
+            "p95_ms": 102.31,
+            "requests_per_second": 19.69,
+            "overlapping_waves": 582,
+            "full_waves": 582
+          },
+          "4": {
+            "requests": 582,
+            "p50_ms": 159.843,
+            "p95_ms": 298.464,
+            "requests_per_second": 20.46,
+            "overlapping_waves": 144,
+            "full_waves": 144
+          },
+          "8": {
+            "requests": 582,
+            "p50_ms": 309.487,
+            "p95_ms": 639.788,
+            "requests_per_second": 20.76,
+            "overlapping_waves": 72,
+            "full_waves": 72
+          }
+        }
+      }
+    },
+    "focused": {
+      "history": {
+        "quality": {
+          "description": {
+            "n": 21,
+            "top1": 7,
+            "top10": 12
+          },
+          "identifier": {
+            "n": 62,
+            "top1": 38,
+            "top10": 62
+          },
+          "terms": {
+            "n": 31,
+            "top1": 10,
+            "top10": 28
+          },
+          "unjudged": {
+            "n": 196
+          }
+        },
+        "levels": {
+          "1": {
+            "requests": 930,
+            "p50_ms": 45.028,
+            "p95_ms": 174.151,
+            "requests_per_second": 15.22,
+            "overlapping_waves": 930,
+            "full_waves": 930
+          },
+          "4": {
+            "requests": 930,
+            "p50_ms": 136.109,
+            "p95_ms": 414.357,
+            "requests_per_second": 17.85,
+            "overlapping_waves": 231,
+            "full_waves": 231
+          },
+          "8": {
+            "requests": 930,
+            "p50_ms": 225.792,
+            "p95_ms": 721.255,
+            "requests_per_second": 18.76,
+            "overlapping_waves": 114,
+            "full_waves": 114
+          }
+        },
+        "gained_top10": 6,
+        "lost_top10": 1
+      },
+      "controls": {
+        "quality": {
+          "absent": {
+            "n": 8,
+            "false_positives": 0
+          },
+          "description": {
+            "n": 60,
+            "top1": 59,
+            "top10": 60
+          },
+          "natural": {
+            "n": 24,
+            "top1": 19,
+            "top10": 24
+          },
+          "partial_trace": {
+            "n": 4,
+            "top1": 2,
+            "top10": 4
+          },
+          "path": {
+            "n": 30,
+            "top1": 30,
+            "top10": 30
+          },
+          "phrase": {
+            "n": 8,
+            "top1": 8,
+            "top10": 8
+          },
+          "symbol": {
+            "n": 30,
+            "top1": 30,
+            "top10": 30
+          },
+          "trace": {
+            "n": 30,
+            "top1": 30,
+            "top10": 30
+          }
+        },
+        "levels": {
+          "1": {
+            "requests": 582,
+            "p50_ms": 37.679,
+            "p95_ms": 119.144,
+            "requests_per_second": 19.62,
+            "overlapping_waves": 582,
+            "full_waves": 582
+          },
+          "4": {
+            "requests": 582,
+            "p50_ms": 160.16,
+            "p95_ms": 616.821,
+            "requests_per_second": 15.44,
+            "overlapping_waves": 144,
+            "full_waves": 144
+          },
+          "8": {
+            "requests": 582,
+            "p50_ms": 312.871,
+            "p95_ms": 795.856,
+            "requests_per_second": 18.49,
+            "overlapping_waves": 72,
+            "full_waves": 72
+          }
+        },
+        "gained_top10": 56,
+        "lost_top10": 0
+      }
+    }
+  },
+  "paths_digest": "e2e379286ea0508db1bd7cfb8d2e788eec89c60e5cbe1b55a6fc8d7833781a47",
+  "tokio-1.50.0": {
+    "corpus": "27ad5e34374e03cfffefc301becb44e9dc3c17584f414349ebe29ed26661822d",
+    "paths_digest": "c334052fe66d7594194cd4e4901133279d5d0a183e69b8915de88427781f753a",
+    "cases": "01ee8f8e9b141223a94a2ca8ebd51aec12d2cf4c92de1671f6804fac3fc5e690",
+    "modes": {
+      "off": {
+        "quality": {
+          "absent": {
+            "n": 8,
+            "false_positives": 6
+          },
+          "exact": {
+            "n": 4,
+            "top1": 3,
+            "top10": 3
+          },
+          "natural": {
+            "n": 24,
+            "top1": 13,
+            "top10": 22
+          },
+          "single": {
+            "n": 8,
+            "top1": 0,
+            "top10": 0
+          }
+        },
+        "levels": {
+          "1": {
+            "requests": 132,
+            "p50_ms": 55.512,
+            "p95_ms": 175.426,
+            "requests_per_second": 14.63,
+            "overlapping_waves": 132,
+            "full_waves": 132
+          },
+          "4": {
+            "requests": 132,
+            "p50_ms": 98.469,
+            "p95_ms": 197.179,
+            "requests_per_second": 25.13,
+            "overlapping_waves": 33,
+            "full_waves": 33
+          },
+          "8": {
+            "requests": 132,
+            "p50_ms": 173.4,
+            "p95_ms": 348.149,
+            "requests_per_second": 26.26,
+            "overlapping_waves": 15,
+            "full_waves": 15
+          }
+        }
+      },
+      "focused": {
+        "quality": {
+          "absent": {
+            "n": 8,
+            "false_positives": 0
+          },
+          "exact": {
+            "n": 4,
+            "top1": 4,
+            "top10": 4
+          },
+          "natural": {
+            "n": 24,
+            "top1": 18,
+            "top10": 24
+          },
+          "single": {
+            "n": 8,
+            "top1": 7,
+            "top10": 8
+          }
+        },
+        "levels": {
+          "1": {
+            "requests": 132,
+            "p50_ms": 60.387,
+            "p95_ms": 134.176,
+            "requests_per_second": 13.98,
+            "overlapping_waves": 132,
+            "full_waves": 132
+          },
+          "4": {
+            "requests": 132,
+            "p50_ms": 106.63,
+            "p95_ms": 217.462,
+            "requests_per_second": 27.18,
+            "overlapping_waves": 33,
+            "full_waves": 33
+          },
+          "8": {
+            "requests": 132,
+            "p50_ms": 154.653,
+            "p95_ms": 214.664,
+            "requests_per_second": 38.98,
+            "overlapping_waves": 15,
+            "full_waves": 15
+          }
+        },
+        "gained_top10": 11,
+        "lost_top10": 0
+      }
+    }
+  },
+  "sampling": {
+    "source": "local Docdex MCP search history",
+    "before_utc": "2026-12-27T00:00:00Z",
+    "distinct_queries": 310,
+    "judged": 114,
+    "unique_targets": 56,
+    "exact_query_overlap_with_docdex_controls": 0
+  },
+  "interleaved_history": {
+    "seeds": [
+      45,
+      46,
+      47
+    ],
+    "mcp_max_results": 40,
+    "cutoff": 10,
+    "changes": {
+      "all": {
+        "n": 114,
+        "top1_gains": 11,
+        "top1_losses": 0,
+        "top10_gains": 6,
+        "top10_losses": 1,
+        "mrr10_off": 0.566,
+        "mrr10_focused": 0.6376
+      },
+      "identifier": {
+        "n": 62,
+        "top1_gains": 7,
+        "top1_losses": 0,
+        "top10_gains": 4,
+        "top10_losses": 0,
+        "mrr10_off": 0.6809,
+        "mrr10_focused": 0.7629
+      },
+      "terms": {
+        "n": 31,
+        "top1_gains": 0,
+        "top1_losses": 0,
+        "top10_gains": 0,
+        "top10_losses": 0,
+        "mrr10_off": 0.5522,
+        "mrr10_focused": 0.5522
+      },
+      "description": {
+        "n": 21,
+        "top1_gains": 4,
+        "top1_losses": 0,
+        "top10_gains": 2,
+        "top10_losses": 1,
+        "mrr10_off": 0.247,
+        "mrr10_focused": 0.3938
+      }
+    },
+    "misses": {
+      "empty_page": 2,
+      "in_direct40": 3,
+      "in_batch10": 4
+    },
+    "modes": {
+      "off": {
+        "1": {
+          "requests": 930,
+          "p50_ms": 39.381,
+          "p95_ms": 148.224,
+          "p95_by_round_ms": [
+            79.972,
+            115.091,
+            203.043
+          ],
+          "requests_per_second": 17.97,
+          "overlapping_waves": 930,
+          "full_waves": 930
+        },
+        "4": {
+          "requests": 930,
+          "p50_ms": 98.811,
+          "p95_ms": 287.229,
+          "p95_by_round_ms": [
+            265.913,
+            341.652,
+            251.999
+          ],
+          "requests_per_second": 24.31,
+          "overlapping_waves": 231,
+          "full_waves": 231
+        },
+        "8": {
+          "requests": 930,
+          "p50_ms": 175.178,
+          "p95_ms": 710.155,
+          "p95_by_round_ms": [
+            620.931,
+            535.706,
+            772.676
+          ],
+          "requests_per_second": 20.89,
+          "overlapping_waves": 114,
+          "full_waves": 114
+        }
+      },
+      "focused": {
+        "1": {
+          "requests": 930,
+          "p50_ms": 42.731,
+          "p95_ms": 139.913,
+          "p95_by_round_ms": [
+            105.01,
+            161.815,
+            100.871
+          ],
+          "requests_per_second": 17.44,
+          "overlapping_waves": 930,
+          "full_waves": 930
+        },
+        "4": {
+          "requests": 930,
+          "p50_ms": 77.584,
+          "p95_ms": 254.175,
+          "p95_by_round_ms": [
+            262.124,
+            264.765,
+            211.411
+          ],
+          "requests_per_second": 26.28,
+          "overlapping_waves": 231,
+          "full_waves": 231
+        },
+        "8": {
+          "requests": 930,
+          "p50_ms": 273.164,
+          "p95_ms": 633.068,
+          "p95_by_round_ms": [
+            461.368,
+            890.937,
+            506.854
+          ],
+          "requests_per_second": 19.48,
+          "overlapping_waves": 114,
+          "full_waves": 114
+        }
+      }
+    }
+  }
+}

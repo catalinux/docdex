@@ -263,3 +263,30 @@ The check requires the following results in `focused` mode.
 The runner writes individual extra rows to `docdex-followup.json` for Docdex and `followup.json` for Tokio. In `c4-release.json`, each project has separate `followup` metrics. Docdex reports `focused_csv_rank` and Tokio reports `focused_host_rank`, `focused_join_error_rank` and `focused_tcp_listener_rank`.
 
 With `--check-followup` the runner also replays all 194 Docdex cases once through `docdex_search` in focused mode after the timed batch requests. This route applies an additional relevance check to the excerpts. Every one of the 186 targets must survive in the first ten hits and all eight negative controls must stay empty. The `focused_direct` field records the counts and a digest of ranked pages. These calls use `repo_only=true` and are excluded from batch latency statistics.
+
+### Concurrent C4 replay
+
+Use the release binary and pinned Docdex checkout above. Supply a private UTF-8 JSONL file or pipe it through `--queries -`. Keep the input outside the checkout and out of version control. Review it for sensitive text and assign targets before running retrieval. Provide at least eight distinct queries. For example, these records illustrate the three ways to label a query.
+
+```jsonl
+{"query":"parse a source file for imports","expected":"src/impact/parser.rs","kind":"description"}
+{"query":"nonexistent_fixture_symbol_38492","expected":null}
+{"query":"index update"}
+```
+
+An indexed file identifies a positive target. Its optional kind is `identifier`, `terms` or `description` (default). Use explicit `null` only when any result is a false positive. Omit `expected` for searches without a relevance judgment. These still contribute to timing and stability checks. The report contains aggregates and digests. Reproducing the exact history requires the same private input in the same order.
+
+```sh
+python -B scripts/evaluation/c4_concurrency.py --repo "$CORPUS" --binary target/release/docdexd --queries "$PRIVATE_JSONL" --repeats 3 --out target/c4/concurrency.json
+```
+
+The runner starts an isolated local daemon for `off` and then `focused`. It replays history and the 194 public Docdex controls separately through `docdex_search` with `repo_only=true` and limit 10. An untimed serial pass per group and mode establishes reference pages. The runner counts each target once and rejects any change in ordered document IDs, paths, scores, line bounds or snippets across repetitions and concurrency levels. Review gains and losses against `off` separately. A stable page can still miss a target.
+
+Each round shuffles queries with the same seed across modes and rotates the order of the 1, 4 and 8 client runs. Each client owns its MCP connection state. A barrier releases one wave at a time. Full waves count as overlapping if all client call intervals intersect. At least one such wave per round and level is required. This measures concurrent in-flight requests at the client. It cannot establish how many threads executed inside the daemon.
+
+Nearest-rank p50 and p95 pool individual MCP call times including local transport and decoding, excluding the barrier and result checks. Throughput includes coordination and checks. Partial final waves contribute to both metrics. Keep other builds and tests idle. Treat this as a warm burst workload with sequential mode runs. It does not model sustained arrival rates or establish the significance of small timing differences.
+
+The [recorded report](../../docs/roadmap/evidence/c4-concurrency.json) adds sampling metadata and two checks run separately with the same helpers.
+
+* For Tokio, extract the verified archive as in `validate_c4.py`. Use a fresh daemon per mode, concatenate `tokio_samples(paths)` and `tokio_samples(paths, followup=True)`, and call `replay(connect_workers(first, 8), samples, 3)`. Check the binary, file list and sample digests against [the earlier run](../../docs/roadmap/evidence/c4-direct.json).
+* For the second history run, start `focused` then `off` with separate indexes. Keep both running. Allow up to 40 hits for untimed diagnostics, retaining limit 10 for all measured calls. Recheck serial quality, then probe misses with direct limit 40 and batch limit 10. Run `measure` with round indices 3, 4 and 5, rotating widths as in `replay`. Measure both modes at each width, starting with `focused` and reversing the pair after each width. Report this series separately.

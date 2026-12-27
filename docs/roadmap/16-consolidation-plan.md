@@ -12,7 +12,7 @@ Ordinea reflecta valoarea urmarita. [Backlog-ul](13-implementation-backlog.md) s
 
 | Prioritate | Investitie | Proba care decide continuarea |
 |---|---|---|
-| 1 | [C4 · precizia cautarii](05-retrieval-engine.md#c4) | [Verificarea C4](05-retrieval-engine.md#c4-acoperire-si-p95) confirma 222 din 222 de tinte in Top 10 si 16 controale negative goale. Pastreaza `focused` experimental pana la validarea pe cereri reale si sub sarcina concurenta. |
+| 1 | [C4 · precizia cautarii](05-retrieval-engine.md#c4) | [Validarea la 1, 4 si 8 clienti](05-retrieval-engine.md#c4-trafic-mcp-si-concurenta) confirma 222 din 222 de tinte de regresie si 16 controale negative goale. Pe istoricul MCP, `focused` recupereaza sase tinte si pierde una. Pastreaza modul experimental pana la clarificarea celor 12 ratari, a cazurilor negative reale si a latentei sub sarcina. |
 | 2 | T16 · valoarea contextului dupa T11 si T15 | Compara A4 cu A3. Cere minimum 10% economie de tokeni de intrare fara pierdere de succes sau regresii suplimentare. Raporteaza separat costul cu cache si timpul. |
 | 3 | T17 · prima lucrare de infrastructura | Pe copii izolate, intrerupe fiecare pas si verifica reluarea si restaurarea 0.2.103 cu permisiunile si continutul intacte. |
 | 4–5 | T19 · identitate stabila, apoi T18 · izolare per worktree | Ambele necesita T11 si T17. Verifica redenumiri ambigue si doua checkout-uri cu acelasi HEAD si schimbari opuse. |

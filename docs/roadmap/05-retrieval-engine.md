@@ -473,4 +473,53 @@ Pe index necriptat, pentru cel putin 16 candidati, `focused` poate distribui eva
 
 Am alternat executabilele release Windows dupa incalzire, cu aceleasi cereri in ordine amestecata, cate o cerere pe apel. Am rulat 40 de runde pe fiecare proiect. Pe Tokio am repetat inca 40 cu ordinea pornirii proceselor inversata si am inclus ambele serii. Intervalele de 95% pentru diferenta p95, estimate prin 2.000 de reesantionari ale rundelor pereche, includ zero pentru toate cele patru comparatii. Masuratorile nu stabilesc o schimbare sistematica a latentei. Ramane de verificat comportamentul sub sarcina concurenta si pe trafic real.
 
+### C4 trafic MCP si concurenta
+
+[Raport agregat](evidence/c4-concurrency.json) · [Protocol](../../scripts/evaluation/README.md#concurrent-c4-replay) · [Referinta release](evidence/c4-direct.json)
+
+**Esantion.** Am extras 310 cautari distincte din cererile MCP inregistrate local pentru Docdex inainte de 27 decembrie 2026 UTC. Istoricul include activitatea agentilor si nu permite identificarea sigura a autorului. Am exclus cererile web si diff, am pastrat texte ASCII simple de 3–150 de caractere fara siruri lungi de cifre sau litere si am eliminat duplicatele exacte. Nicio cerere nu coincide textual cu cele 194 de controale Docdex. Nu publicam cautarile, fragmentele sau caile tinta din istoric.
+
+**Relevanta.** Inainte de rulare am stabilit cate o tinta pentru 114 cereri, in total 56 de fisiere distincte. Pentru 93 de cereri am cerut ca identificatorii compusi sa indice prin declaratii un singur fisier sursa din copia fixata. Am ales manual fisierele pentru alte 21 de descrieri. Masuram cat de des apare fisierul ales pe primul loc sau in primele zece rezultate. Pot exista si alte raspunsuri utile. Celelalte 196 de cereri contribuie doar la latenta si stabilitate. Nu avem verdicte umane pentru toate rezultatele sau exemple negative confirmate din istoric.
+
+| Cereri cu tinta | N | Top 1 off / focused | Top 10 off / focused |
+|---|---:|---:|---:|
+| Identificator | 62 | 31 / 38 | 58 / 62 |
+| Mai multi termeni | 31 | 10 / 10 | 28 / 28 |
+| Descriere | 21 | 3 / 7 | 11 / 12 |
+| Total istoric | 114 | 44 / 55 | 97 / 102 |
+| Regresie Docdex | 186 | 74 / 178 | 130 / 186 |
+| Regresie Tokio | 36 | 16 / 29 | 25 / 36 |
+
+Pe istoric, `focused` recupereaza sase tinte si pierde una fata de `off`. Rata Top 10 creste de la 85,1% la 89,5%. Pe controale, `focused` pastreaza toate cele 222 de tinte si lasa goale cele 16 cautari negative. In `off`, una din opt cautari negative Docdex si sase din opt pe Tokio intorc rezultate.
+
+**Sarcina.** Am folosit executabilul release Windows din verificarea anterioara, copia Docdex `4d00743` si arhiva Tokio 1.50.0 verificata prin SHA-256. Am refacut indexul pentru fiecare mod si am verificat amprentele listelor de fisiere. Am standardizat apelurile `docdex_search` la limita 10 si `repo_only=true`. Dupa incalzire am rulat trei repetari cu ordine amestecata la fiecare nivel de concurenta. Fiecare client MCP are stare proprie. In toate grupurile complete de 4 si 8 clienti, apelurile s-au suprapus in timp. Toate cele 9.864 de apeluri cronometrate au reprodus documentele, ordinea, scorurile, liniile si fragmentele observate serial in modul respectiv.
+
+| Esantion | Clienti | Apeluri pe mod | p50 off / focused (ms) | p95 off / focused (ms) | Cereri/s off / focused |
+|---|---:|---:|---:|---:|---:|
+| Istoric | 1 | 930 | 39,8 / 45,0 | 136,4 / 174,2 | 18,30 / 15,22 |
+| Istoric | 4 | 930 | 115,3 / 136,1 | 379,7 / 414,4 | 17,88 / 17,85 |
+| Istoric | 8 | 930 | 187,5 / 225,8 | 702,3 / 721,3 | 17,58 / 18,76 |
+| Docdex | 1 | 582 | 41,9 / 37,7 | 102,3 / 119,1 | 19,69 / 19,62 |
+| Docdex | 4 | 582 | 159,8 / 160,2 | 298,5 / 616,8 | 20,46 / 15,44 |
+| Docdex | 8 | 582 | 309,5 / 312,9 | 639,8 / 795,9 | 20,76 / 18,49 |
+| Tokio | 1 | 132 | 55,5 / 60,4 | 175,4 / 134,2 | 14,63 / 13,98 |
+| Tokio | 4 | 132 | 98,5 / 106,6 | 197,2 / 217,5 | 25,13 / 27,18 |
+| Tokio | 8 | 132 | 173,4 / 154,7 | 348,1 / 214,7 | 26,26 / 38,98 |
+
+Latenta include transportul local si decodarea raspunsului. Debitul include asteptarea ultimului raspuns din fiecare grup. Primele masuratori ruleaza intai `off`, apoi `focused`. Momentele de sosire si frecventele din trafic nu se pastreaza. Evita compararea directa cu seriile de pe alte masini sau din alte sesiuni.
+
+**Reverificare.** Am pornit doua instante in ordine inversa, am alternat modurile dupa fiecare grup de 310 cautari si am folosit trei ordini noi. Cele 5.580 de apeluri cronometrate suplimentare au pastrat rezultatele seriale. Pe cele 114 tinte, `focused` castiga 11 locuri intai fara sa piarda vreunul. MRR@10 creste de la 0,5660 la 0,6376. Am atribuit zero fiecarei tinte absente din primele zece rezultate.
+
+| Clienti | p95 off / focused (ms) | Min–max p95 pe runda, off (ms) | Min–max p95 pe runda, focused (ms) |
+|---|---:|---:|---:|
+| 1 | 148,2 / 139,9 | 80,0–203,0 | 100,9–161,8 |
+| 4 | 287,2 / 254,2 | 252,0–341,7 | 211,4–264,8 |
+| 8 | 710,2 / 633,1 | 535,7–772,7 | 461,4–890,9 |
+
+Pe istoric, diferenta p95 dintre moduri isi schimba semnul intre cele doua serii la toate nivelurile. Trei runde pe serie nu stabilesc un avantaj de viteza. In ambele serii p95 creste puternic la opt clienti, fara o crestere proportionala a debitului.
+
+**Cele 12 ratari.** Am verificat separat noua descrieri si trei cautari cu mai multi termeni. Trei tinte apar la limita 40 pe locurile 12, 18 si 33. Alte patru apar in Top 10 pe ruta batch, pe locurile 2–5. Pentru acestea merita verificata filtrarea fragmentelor pe ruta individuala. Cinci lipsesc la ambele verificari. Intre ele este singura descriere care pierde o tinta din Top 10 fata de `off`, unde fisierul era pe locul 5.
+
+**Decizie.** Pastram `off` implicit. Verificam relevanta tintelor cu utilizatori, incepand cu pierderea de pe locul 5, si adaugam cazuri negative reale confirmate. Pentru latenta, masuram separat timpul de asteptare si executia cautarii pe o masina cu sarcina controlata inainte de a modifica paralelismul.
+
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)
