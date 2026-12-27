@@ -1,4 +1,5 @@
 pub mod fingerprint;
+pub mod overlay;
 pub mod registry;
 pub mod resolution;
 pub mod scoped;
