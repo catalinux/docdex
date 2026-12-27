@@ -4,9 +4,10 @@ from pathlib import Path
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from c4_concurrency import connect_workers, load_requests, measure, percentile, quality, replay, search
+from c4_concurrency import (check_probe_limits, compare_pages, connect_workers, diagnose_misses,
+                            evaluate, load_requests, measure, percentile, quality, replay, search)
 from daemon import serve
 
 
@@ -38,6 +39,142 @@ class ConcurrentSearchTests(unittest.TestCase):
                 measure(pool, [client], [sample], [reference], 1, 0)
         self.assertNotIn(sample["query"], str(failure.exception))
 
+    def test_only_confirmed_negatives_count_as_false_positive_transitions(self):
+        samples = load_requests(['{"query":"a","expected":null}', '{"query":"b","expected":null}',
+                                 '{"query":"c"}', '{"query":"d","expected":"x.rs"}'])
+        empty, hit = (0, 0, "x"), (0, 1, "y")
+        result = compare_pages(samples, [empty, hit, empty, (5, 6, "z")], [hit, empty, hit, hit])
+        self.assertEqual(result, dict(new_false_positives=1, cleared_false_positives=1,
+                                      gained_top10=0, lost_top10=1))
+
+    def test_probe_rejects_small_server_cap_and_oversized_page(self):
+        client = Mock()
+        client.rpc.return_value = dict(tools=[
+            dict(name=name, inputSchema=dict(properties=dict(limit=dict(maximum=limit))))
+            for name, limit in [("docdex_search", 40), ("docdex_batch_search", 10)]])
+        with self.assertRaisesRegex(ValueError, "batch_search"):
+            check_probe_limits(client)
+        client.tool.return_value = dict(hits=[{}] * 41)
+        with self.assertRaisesRegex(ValueError, "exceeded") as error:
+            search(client, dict(query="private text", expected="target.rs"), limit=40)
+        self.assertNotIn("private text", str(error.exception))
+
+    def test_diagnostics_prioritize_loss_and_preserve_joint_ranks_without_private_data(self):
+        # Synthetic observations exercise the recorded split, including the loss at five.
+        ranks = [(12, 0, 12), (18, 0, 18), (33, 0, 33)]
+        ranks += [(0, i, i) for i in range(2, 6)] + [(0, 0, 0)] * 5
+        samples = [dict(query=f"secret{i}", expected="private.rs",
+                        kind="terms" if i < 3 else "description") for i in range(12)]
+        samples += load_requests(['{"query":"absent","expected":null}', '{"query":"unjudged"}',
+                                  '{"query":"found","expected":"other.rs"}'])
+        calls = []
+
+        def respond(name, args, timeout):
+            direct = name == "docdex_search"
+            query = args["query"] if direct else args["queries"][0]
+            i = int(query.removeprefix("secret"))
+            limit = args["limit"]
+            calls.append((query, name, limit))
+            if direct:
+                self.assertIs(args["repo_only"], True)
+                pos = ranks[i][0] if limit == 40 else 0
+            else:
+                self.assertIs(args["include_libs"], False)
+                pos = ranks[i][1 if limit == 10 else 2]
+            hits = [dict(doc_id="hidden", score=1, path="private.rs" if j == pos else "noise.rs",
+                         snippet="sensitive") for j in range(1, pos + 1)]
+            if direct:
+                return dict(hits=hits)
+            return dict(results=[dict(query=query, response=dict(hits=hits))], truncated=False)
+
+        client = Mock()
+        client.tool.side_effect = respond
+        empty = search(client, samples[0])[0]
+        calls.clear()
+        off = [empty] * len(samples)
+        off[11] = (5, 10, "old")
+        focused = [empty] * (len(samples) - 1) + [(1, 1, "found")]
+        report = diagnose_misses(client, samples, off, focused)
+        self.assertEqual(calls[0], ("secret11", "docdex_search", 10))
+        self.assertEqual(len(calls), 12 * 4)
+        self.assertEqual((report["n"], report["lost_top10"], report["in_direct40"],
+                          report["in_batch10"]), (12, 1, 3, 4))
+        groups = report["groups"]
+        self.assertEqual(groups[0], dict(n=1, kind="description", off10=5, direct40=0,
+                                        batch10=0, batch40=0, signal="not_observed"))
+        self.assertEqual(sum(r["n"] for r in groups if r["signal"] == "not_observed"), 5)
+        self.assertEqual(sorted(r["direct40"] for r in groups if r["signal"] == "below_top10"),
+                         [12, 18, 33])
+        self.assertEqual(sum(r["n"] for r in groups if r["signal"] == "route_difference"), 4)
+        for private in ("secret", "private.rs", "sensitive", "hidden", "noise.rs"):
+            self.assertNotIn(private, json.dumps(report))
+
+    def test_diagnosis_rejects_changed_direct_page(self):
+        client = Mock()
+        client.tool.return_value = dict(hits=[])
+        page = (0, 1, "changed")
+        with self.assertRaisesRegex(ValueError, "unstable"):
+            diagnose_misses(client, [dict(query="secret", expected="file.rs")], [page], [page])
+        self.assertEqual(client.tool.call_count, 1)
+
+    def test_wider_windows_and_route_differences_can_overlap(self):
+        client = Mock()
+        sample = dict(query=" padded ", expected="target.rs", kind="terms")
+        hit = dict(path="target.rs", doc_id="target.rs", score=1)
+        empty = dict(hits=[])
+        found = dict(hits=[hit])
+
+        def batch(response):
+            return dict(results=[dict(query="padded", response=response)], truncated=False)
+
+        client.tool.return_value = empty
+        page = search(client, sample)[0]
+        for wide, narrow_batch, expected in [(found, found, "route_difference"),
+                                              (found, empty, "limit_sensitive"),
+                                              (empty, empty, "wide_batch_only")]:
+            with self.subTest(signal=expected):
+                client.tool.side_effect = [empty, wide, batch(narrow_batch), batch(found)]
+                report = diagnose_misses(client, [sample], [page], [page])
+                self.assertEqual(report["n"], 1)
+                self.assertEqual(report["groups"][0]["signal"], expected)
+                self.assertEqual(report["groups"][0]["batch40"], 1)
+                self.assertEqual(report["in_direct40"], int(wide is found))
+                self.assertEqual(report["in_batch10"], int(narrow_batch is found))
+
+    def test_diagnostics_follow_both_timed_workloads(self):
+        history = load_requests(['{"query":"private","expected":"secret.rs"}'])
+        controls = load_requests(['{"query":"negative","expected":null}'])
+        hit, empty = (5, 5, "old"), (0, 0, "empty")
+        with (patch("c4_concurrency.subprocess.check_output", return_value=b""),
+              patch("c4_concurrency.subprocess.run"),
+              patch("c4_concurrency.binary_digest", return_value="sha"),
+              patch("c4_concurrency.serve") as server,
+              patch("c4_concurrency.indexed_paths", return_value=["secret.rs"]),
+              patch("c4_concurrency.load_samples", return_value=controls),
+              patch("c4_concurrency.docdex_followup", return_value=[]),
+              patch("c4_concurrency.connect_workers"),
+              patch("c4_concurrency.replay") as timed):
+            client = server.return_value.__enter__.return_value
+            client.rpc.return_value = dict(tools=[
+                dict(name=name, inputSchema=dict(properties=dict(limit=dict(maximum=40))))
+                for name in ("docdex_search", "docdex_batch_search")])
+            client.tool.return_value = dict(hits=[])
+            miss = search(client, history[0])[0]
+            timed.side_effect = [({}, [hit]), ({}, [empty]), ({}, [miss]), ({}, [empty])]
+
+            def probe(name, args, timeout):
+                self.assertEqual(timed.call_count, 4)
+                if name == "docdex_search":
+                    return dict(hits=[])
+                return dict(truncated=False, results=[dict(query="private", response=dict(hits=[]))])
+
+            client.tool.side_effect = probe
+            report = evaluate("binary", "repo", history, 1, diagnose=True)
+            self.assertEqual([call.kwargs["mcp_max_results"] for call in server.call_args_list], [40, 40])
+            self.assertEqual(report["modes"]["focused"]["history"]["misses"]["lost_top10"], 1)
+            self.assertNotIn("private", json.dumps(report))
+            self.assertNotIn("secret.rs", json.dumps(report))
+
     @unittest.skipUnless(os.environ.get("DOCDEX_TEST_BINARY"), "requires a local daemon")
     def test_independent_sessions_replay_each_request_including_partial_waves(self):
         binary = Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(strict=True)
@@ -57,6 +194,7 @@ class ConcurrentSearchTests(unittest.TestCase):
         self.assertEqual(report["quality"]["identifier"], dict(n=9, top1=9, top10=9))
         for width, stats in report["levels"].items():
             self.assertEqual(stats["requests"], 18)
+            self.assertEqual(len(stats["p95_by_round_ms"]), 2)
             self.assertEqual(stats["full_waves"], 2 * (9 // int(width)))
             self.assertGreater(stats["overlapping_waves"], 0)
         self.assertNotIn("assembleJob", json.dumps(report))

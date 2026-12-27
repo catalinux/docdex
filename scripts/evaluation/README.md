@@ -290,3 +290,38 @@ The [recorded report](../../docs/roadmap/evidence/c4-concurrency.json) adds samp
 
 * For Tokio, extract the verified archive as in `validate_c4.py`. Use a fresh daemon per mode, concatenate `tokio_samples(paths)` and `tokio_samples(paths, followup=True)`, and call `replay(connect_workers(first, 8), samples, 3)`. Check the binary, file list and sample digests against [the earlier run](../../docs/roadmap/evidence/c4-direct.json).
 * For the second history run, start `focused` then `off` with separate indexes. Keep both running. Allow up to 40 hits for untimed diagnostics, retaining limit 10 for all measured calls. Recheck serial quality, then probe misses with direct limit 40 and batch limit 10. Run `measure` with round indices 3, 4 and 5, rotating widths as in `replay`. Measure both modes at each width, starting with `focused` and reversing the pair after each width. Report this series separately.
+
+#### Investigating the twelve historical misses
+
+Append `--diagnose-misses` to the concurrent replay command above. Compare the workload, binary and indexed path digests with the [recorded run](../../docs/roadmap/evidence/c4-concurrency.json) before comparing counts. Both daemons must advertise a limit of at least 40. Measured calls still request ten results. After all timing, the runner rechecks each missed direct page against its serial reference, then probes direct search at 40 and single-query batches at 10 and 40. No private text, target paths, snippets or per-query IDs go into the report.
+
+Read `modes.focused.history.misses.groups` starting with a positive `off10`. The [previous investigation](../../docs/roadmap/05-retrieval-engine.md#c4-trafic-mcp-si-concurenta) found one lost description at rank 5 in `off`. Confirm that target privately before adjusting retrieval. It was absent from direct 40 and batch 10. Batch 40 is a new probe. The public aggregates cannot reconstruct that case.
+
+| Signal | Evidence and next check |
+|---|---|
+| `route_difference` | Batch 10 contains the target. For the four previous cases at ranks 2–5, inspect the individual route's extra `filter_local_content` checks for term overlap and code markers. A route difference alone cannot identify the rejecting condition. |
+| `below_top10` | Direct 40 returns the target after position 10. Compare ranking and candidate windows for the three previous ranks 12, 18 and 33. |
+| `limit_sensitive` | The wider direct request brings the target into its first ten. Inspect how the limit changes candidate selection. |
+| `wide_batch_only` | Only batch 40 finds the target. Compare the wider candidate window and the individual filter together. |
+| `not_observed` | Neither route returns the target through 40. Check the label and inspect candidate generation before drawing a conclusion about ranking. |
+
+Zero means absent from that page. Groups retain joint ranks and count each miss once. `in_direct40` and `in_batch10` can overlap. The five previously unresolved misses include the lost description. Compare new and cleared false positives separately for explicit negative controls. Unjudged history never supplies negatives. Use `p95_by_round_ms` to check variability. Client times include transport and cannot separate server queueing from execution.
+
+### T11 watcher-free report validation
+
+Run the [reconciliation test](../../docs/roadmap/16-consolidation-plan.md#t11-reconciliere-fara-watcher) in WSL and native Linux at the same revision. Use a fresh directory per platform and keep the revision with the evidence. The test detects WSL from the kernel release. A native Linux CI artifact for the same SHA can supply the Linux report.
+
+```sh
+run_dir=$(mktemp -d)
+export DOCDEX_T11_REPORT="$run_dir/t11-reconciliation.json"
+CARGO_TARGET_DIR="$run_dir/target" cargo test --locked --lib same_timestamp_and_size_are_verified_without_watcher
+test -s "$DOCDEX_T11_REPORT"
+```
+
+After both tests pass, supply their original JSON files. Add `--windows "$WINDOWS_REPORT"` to check all three together.
+
+```sh
+python -B scripts/evaluation/validate_t11.py --wsl "$WSL_REPORT" --linux "$LINUX_REPORT"
+```
+
+The validator checks platform labels, fixture metadata, all five phases, exact source digests, document counts, result lists and independent generation IDs. Deletion must persist across reopen with the same generation. The report format omits the Git SHA and intermediate Rust assertions. Retain the successful test logs and revision alongside the JSON.

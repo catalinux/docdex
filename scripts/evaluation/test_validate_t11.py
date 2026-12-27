@@ -1,0 +1,86 @@
+import contextlib
+from hashlib import sha256
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from validate_t11 import main, validate
+
+
+def fixture(platform):
+    """Synthetic unit-test input only. Never use as platform evidence."""
+    generations = [str(uuid4()) for _ in range(4)]
+    steps = []
+    for i, (phase, term) in enumerate([("initial", "alpha"), ("reconciled", "bravo"),
+                                       ("verified_batch", "gamma"), ("deleted", None),
+                                       ("reopened", None)]):
+        results = dict(alpha=[], bravo=[], gamma=[])
+        digest = None
+        if term:
+            results[term].append("one.rs")
+            digest = sha256(("pub fn " + term + "() {}").encode()).hexdigest()
+        steps.append(dict(phase=phase, generation=generations[min(i, 3)], sha256=digest,
+                          documents=1 if term else 0, results=results))
+    return dict(platform=platform, watcher=False, path="one.rs", bytes=17,
+                mtime_preserved=True, steps=steps)
+
+
+class ReconciliationReportTests(unittest.TestCase):
+    def test_platform_and_metadata_are_required(self):
+        for platform in ("wsl", "linux", "windows"):
+            self.assertEqual(len(validate(fixture(platform), platform)), 4)
+        for field, value in [("platform", "linux"), ("watcher", 0), ("mtime_preserved", False),
+                             ("bytes", 18), ("path", "other.rs"), ("steps", [])]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                validate({**fixture("wsl"), field: value}, "wsl")
+
+    def test_rejects_stale_incomplete_or_reordered_snapshots(self):
+        for i, field, value in [(0, "sha256", "d60d63387e1f"), (1, "phase", "initial"),
+                                (2, "generation", "4369d68d"), (3, "documents", False),
+                                (3, "sha256", "expired"), (4, "generation", str(uuid4())),
+                                (4, "results", {}), (4, "documents", 1)]:
+            with self.subTest(phase=i, field=field), self.assertRaises(ValueError):
+                report = fixture("linux")
+                report["steps"][i][field] = value
+                validate(report, "linux")
+        for i in range(1, 5):
+            with self.subTest(stale=i), self.assertRaises(ValueError):
+                report = fixture("linux")
+                report["steps"][i]["results"]["alpha"] = ["one.rs"]
+                validate(report, "linux")
+        report = fixture("linux")
+        report["steps"][2]["generation"] = report["steps"][0]["generation"]
+        with self.assertRaisesRegex(ValueError, "reused"):
+            validate(report, "linux")
+        report = fixture("linux")
+        del report["steps"][3]["sha256"]
+        with self.assertRaisesRegex(ValueError, "digest"):
+            validate(report, "linux")
+
+    def test_cli_requires_independent_wsl_and_linux_reports(self):
+        with tempfile.TemporaryDirectory() as root:
+            wsl = Path(root) / "wsl.json"
+            linux = Path(root) / "linux.json"
+            report = fixture("wsl")
+            wsl.write_text(json.dumps(report), encoding="utf8")
+            args = ["validate_t11.py", "--wsl", str(wsl)]
+            with patch("sys.argv", args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                main()
+            args += ["--linux", str(linux)]
+            linux.write_text(json.dumps(dict(report, platform="linux")), encoding="utf8")
+            with patch("sys.argv", args), contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit):
+                    main()
+                self.assertIn("shared across reports", err.getvalue())
+            linux.write_text(json.dumps(fixture("linux")), encoding="utf8")
+            with patch("sys.argv", args), contextlib.redirect_stdout(io.StringIO()) as out:
+                main()
+                self.assertIn("wsl, linux", out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
