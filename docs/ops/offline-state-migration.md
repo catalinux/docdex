@@ -2,6 +2,18 @@
 
 Use `docdexd migrate-state` on a **frozen copy** only. The command creates an independent daemon home. It does not configure or start a service. Normal opens of existing memory v1 and knowledge v8 stores retain those schemas. New stores use memory v2 and knowledge v9.
 
+## Packaged black-box rehearsal
+
+Use the evaluation script with an explicit packaged executable and its SHA-256. It creates only synthetic `alpha` and `beta` state keys in a temporary directory, verifies the upgraded contents and isolation, performs a clean rollback, then verifies that a post-upgrade write makes rollback fail closed. It never starts a daemon or touches active state.
+
+```powershell
+python -B scripts/evaluation/t17_migration_blackbox.py `
+  --binary C:/path/to/docdexd.exe `
+  --sha256 <64-hex-digest>
+```
+
+The script requires the expected SHA-256 and refuses to run on a mismatch. The JSON result repeats the exact executable and verified digest, so record both with the test evidence. A release or npm-packaged binary must be supplied explicitly for its own result.
+
 ## Prepare a private bundle
 
 Stop all writers before making the copy. Include each database and its matching `-wal` if present. SQLite recreates `-shm` on the private copy. Keep the whole source unchanged until the job finishes. The tool cannot discover a WAL omitted before inventory or establish a common instant across independently copied databases.
