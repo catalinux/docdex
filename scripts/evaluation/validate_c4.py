@@ -4,6 +4,7 @@ from collections import defaultdict
 import hashlib
 import io
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -210,6 +211,32 @@ def evaluate(binary, repo, corpus, out, repeats, *, check_followup=False):
     return result
 
 
+def check_p95(series, key, rounds):
+    samples = series.get(key)
+    if not isinstance(samples, list) or len(samples) != rounds:
+        raise ValueError(f"expected {rounds} values for {key}")
+    for value in [series.get("p95"), *samples]:
+        if (type(value) not in (int, float) or value < 0
+                or (isinstance(value, float) and not math.isfinite(value))):
+            raise ValueError(f"invalid p95 in {key}")
+
+
+def history_latency(history):
+    """Keep block and paired observations separate, even when they disagree."""
+    summary = {}
+    for width in ("1", "4", "8"):
+        builds = ("before", "after")
+        block = {b: history["measurements"][b][width]["p95"] for b in builds}
+        paired = {b: history["paired_waves"][width][b]["p95"] for b in builds}
+        row = dict(measurements=block, paired_waves=paired)
+        row["opposite_directions"] = (
+            block["after"] > block["before"] and paired["after"] < paired["before"]
+            or block["after"] < block["before"] and paired["after"] > paired["before"]
+        )
+        summary[width] = row
+    return summary
+
+
 def check_history_report(report, reference):
     """Check public focused-build aggregates against the original concurrent replay."""
     candidate = report["binary_sha256"]["after"]
@@ -262,10 +289,12 @@ def check_history_report(report, reference):
                 block = data["measurements"][build][width]
                 wave = data["paired_waves"][width][build]
                 rounds = 8 if name == "tokio" else 4
-                if (block["n"] != 4 * size or len(block["p95_per_round"]) != 4
+                check_p95(block, "p95_per_round", 4)
+                check_p95(wave, "p95_by_round", rounds)
+                if (block["n"] != 4 * size
                         or block["full_waves"] != 4 * (size // int(width))
                         or block["overlap"] != block["full_waves"]
-                        or wave["n"] != rounds * size or len(wave["p95_by_round"]) != rounds):
+                        or wave["n"] != rounds * size):
                     raise ValueError(f"{name}/{build}/{width}: incomplete timing series")
                 timed += block["n"] + wave["n"]
     if timed != report["protocol"]["calls_timed"]:
@@ -290,7 +319,10 @@ def main():
         try:
             reference = json.loads((EVIDENCE / "c4-concurrency.json").read_text(encoding="utf8"))
             raw = sys.stdin.buffer.read() if args.history_report == "-" else Path(args.history_report).read_bytes()
-            print(json.dumps(check_history_report(json.loads(raw), reference)))
+            report = json.loads(raw)
+            result = check_history_report(report, reference)
+            result["history_p95_ms"] = history_latency(report["results"]["history"])
+            print(json.dumps(result))
         except (OSError, KeyError, TypeError, AttributeError, ValueError) as error:
             parser.error(f"invalid C4 history report: {error}")
         return

@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from c4_concurrency import (check_probe_limits, compare_pages, connect_workers, diagnose_misses,
                             evaluate, load_requests, measure, percentile, quality, replay, search)
 from daemon import serve
-from validate_c4 import EVIDENCE, TOKIO, check_history_report
+from validate_c4 import EVIDENCE, TOKIO, check_history_report, history_latency
 
 
 class ConcurrentSearchTests(unittest.TestCase):
@@ -43,9 +43,9 @@ class ConcurrentSearchTests(unittest.TestCase):
                 rounds = 8 if name == "tokio" else 4
                 for build in builds:
                     data["measurements"].setdefault(build, {})[str(width)] = dict(
-                        n=4 * size, p95_per_round=[1] * 4, full_waves=full, overlap=full)
+                        n=4 * size, p95=1, p95_per_round=[1] * 4, full_waves=full, overlap=full)
                     data["paired_waves"].setdefault(str(width), {})[build] = dict(
-                        n=rounds * size, p95_by_round=[1] * rounds)
+                        n=rounds * size, p95=1, p95_by_round=[1] * rounds)
         expected = dict(recovered_top10=dict(description=9, terms=3), calls_timed=27980)
         self.assertEqual(check_history_report(report, baseline), expected)
         recorded = EVIDENCE / "c4-history.json"
@@ -59,6 +59,11 @@ class ConcurrentSearchTests(unittest.TestCase):
                 ("results.history.direct.top10_gains", 11), ("results.docdex.direct.lost_rank", 1),
                 ("results.tokio.batch.after.absent.false_positives", 1),
                 ("results.history.measurements.before.8.overlap", 0),
+                ("results.history.measurements.before.8.p95", True),
+                ("results.history.measurements.after.4.p95_per_round", "1234"),
+                ("results.history.measurements.after.4.p95_per_round", [1, -1, 1, 1]),
+                ("results.docdex.paired_waves.1.before.p95_by_round", [1, 1, float("nan"), 1]),
+                ("results.tokio.paired_waves.8.after.p95", float("inf")),
                 ("results.tokio.paired_waves.4.after.n", 176), ("protocol.calls_timed", 27979)]:
             with self.subTest(path=path), self.assertRaises(ValueError):
                 changed = deepcopy(report)
@@ -68,6 +73,17 @@ class ConcurrentSearchTests(unittest.TestCase):
                     node = node[key]
                 node[field] = value
                 check_history_report(changed, baseline)
+
+    def test_latency_flags_only_opposite_directions(self):
+        history = {"measurements": {"before": {}, "after": {}}, "paired_waves": {}}
+        for width, after in (("1", 2), ("4", 3), ("8", 1)):
+            history["measurements"]["before"][width] = {"p95": 2}
+            history["measurements"]["after"][width] = {"p95": after}
+            history["paired_waves"][width] = {"before": {"p95": 3}, "after": {"p95": 2}}
+        result = history_latency(history)
+        self.assertEqual([k for k, row in result.items() if row["opposite_directions"]], ["4"])
+        self.assertEqual(result["4"]["measurements"], {"before": 2, "after": 3})
+        self.assertEqual(result["4"]["paired_waves"], {"before": 3, "after": 2})
 
     def test_nearest_rank_p95(self):
         self.assertEqual(percentile([1000, *range(19, 0, -1)], .95), 19)
