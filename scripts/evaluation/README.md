@@ -291,6 +291,9 @@ The [recorded report](../../docs/roadmap/evidence/c4-concurrency.json) adds samp
 * For Tokio, extract the verified archive as in `validate_c4.py`. Use a fresh daemon per mode, concatenate `tokio_samples(paths)` and `tokio_samples(paths, followup=True)`, and call `replay(connect_workers(first, 8), samples, 3)`. Check the binary, file list and sample digests against [the earlier run](../../docs/roadmap/evidence/c4-direct.json).
 * For the second history run, start `focused` then `off` with separate indexes. Keep both running. Allow up to 40 hits for untimed diagnostics, retaining limit 10 for all measured calls. Recheck serial quality, then probe misses with direct limit 40 and batch limit 10. Run `measure` with round indices 3, 4 and 5, rotating widths as in `replay`. Measure both modes at each width, starting with `focused` and reversing the pair after each width. Report this series separately.
 
+For a replay with manually reviewed negative controls, use
+[`--require-confirmed-negatives`](c4_negatives.md). This keeps the original sample digest.
+
 #### Investigating the twelve historical misses
 
 For the published follow-up, run `python -B scripts/evaluation/validate_c4.py --history-report docs/roadmap/evidence/c4-history.json` or pass `-` to read JSON from stdin. This offline check compares two `focused` builds. It checks the reference binary, workload and corpus digests, direct history coverage, direct and batch controls, and timed call counts against the recorded protocol. It requires the public baseline `c4-concurrency.json`. The follow-up reports all 114 judged history targets in the first ten, recovering nine descriptions and three multi-term targets. There are no remaining direct misses in that aggregate. It cannot identify individual queries, establish why a target recovered, or verify historical batch ranks. Use the private replay below for new misses.
@@ -336,3 +339,36 @@ python -B scripts/evaluation/validate_t11.py --wsl "$WSL_REPORT" --linux "$LINUX
 ```
 
 The validator checks platform labels, fixture metadata, all five phases, exact source digests, document counts, result lists and independent generation IDs. Deletion must persist across reopen with the same generation. The report format omits the Git SHA and intermediate Rust assertions. Retain the successful test logs and revision alongside the JSON.
+
+#### Reproduce the missing WSL leg for S1
+
+[Run 52129515545](https://github.com/catalinux/docdex/actions/runs/52129515545)
+produced the [Linux](../../docs/roadmap/evidence/t11-a8abf4c/linux.json) and
+[Windows](../../docs/roadmap/evidence/t11-a8abf4c/windows.json) reports at
+`a8abf4c5ec251605f1a9942271d5e750f42e6fd8`. The two JSON files are the original
+`t11-reconciliation.json` entries from artifacts 17984325981 and 17984686757,
+respectively. The regression test checks their hashes and independent generations.
+
+In a working WSL distribution with the Rust toolchain installed, run the following
+in Bash from a checkout containing those two reports. The test compiles a clean
+copy of the pinned revision in the WSL filesystem. The validator uses the current
+checkout. Keep the printed directory for the raw report and build log.
+
+```bash
+(
+  set -euo pipefail
+  grep -qi microsoft /proc/sys/kernel/osrelease || { echo "WSL kernel required" >&2; exit 1; }
+  revision=a8abf4c5ec251605f1a9942271d5e750f42e6fd8
+  evidence=docs/roadmap/evidence/t11-a8abf4c
+  run_dir=$(mktemp -d /tmp/docdex-t11.XXXXXXXX)
+  echo "$run_dir"
+  mkdir "$run_dir/source"
+  git archive "$revision" | tar -x -C "$run_dir/source"
+  export DOCDEX_T11_REPORT="$run_dir/wsl.json" CARGO_TARGET_DIR="$run_dir/target"
+  (cd "$run_dir/source" && cargo test --locked --lib same_timestamp_and_size_are_verified_without_watcher) \
+    2>&1 | tee "$run_dir/test.log"
+  python3 -B scripts/evaluation/validate_t11.py --wsl "$DOCDEX_T11_REPORT" \
+    --linux "$evidence/linux.json" --windows "$evidence/windows.json"
+  echo "$revision" > "$run_dir/revision.txt"
+)
+```

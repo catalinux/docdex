@@ -30,6 +30,24 @@ def fixture(platform):
 
 
 class ReconciliationReportTests(unittest.TestCase):
+    def test_native_reports_from_the_same_ci_run_are_independent(self):
+        evidence = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence/t11-a8abf4c"
+        # SHA-256 of each JSON as extracted from run 52129515545. Git may
+        # check out the files with CRLF on Windows.
+        digests = {
+            "linux": "4c15b59f9e95b06621c6be76258d8551013cd0d87587d6e01d50255eef3bd4d8",
+            "windows": "9f6ce3b5cdfbc5bd7e51088c32b092a98f940a0a4c2606b0fb246eca576708df",
+        }
+        seen = set()
+        for platform, digest in digests.items():
+            with self.subTest(platform=platform):
+                raw = (evidence / f"{platform}.json").read_bytes().replace(b"\r\n", b"\n")
+                self.assertEqual(sha256(raw).hexdigest(), digest)
+                generations = validate(json.loads(raw), platform)
+                self.assertTrue(seen.isdisjoint(generations))
+                seen.update(generations)
+        self.assertEqual(len(seen), 8)
+
     def test_platform_and_metadata_are_required(self):
         for platform in ("wsl", "linux", "windows"):
             self.assertEqual(len(validate(fixture(platform), platform)), 4)

@@ -56,7 +56,7 @@ T14 si T15 apar in `4d00743`, T47 in `28cf40c`. T06 incepe in `71b5c3c` pe 12 de
 
 | ID | Zile ramase | Lucrare ramasa dupa probele disponibile |
 |---|---:|---|
-| T11 | 1–2 | Reconcilierea fara watcher a trecut pe Windows. Mai trebuie rapoartele WSL si Linux, inclusiv dupa redeschidere. |
+| T11 | 1–2 | Reconcilierea fara watcher a trecut pe Windows si Linux. Repeta testul in WSL la aceeasi revizie si valideaza cele trei rapoarte impreuna. |
 | T16 | 3–6 | Exista simulatorul si pilotul local. Revalideaza T15, compara A3/A4 cu agenti reali, izoleaza contributiile si ia decizia. Pregatirea corpusului poate depasi estimarea initiala. |
 | T17 | 2–4 | [Migrarea offline](../ops/offline-state-migration.md) are jurnal, verificare de spatiu, reluare si restaurare pe Windows. Repeta testele de izolare si permisiuni pe celelalte platforme. |
 | T18 | 4–7 | Identitatea worktree-ului exista. Mai trebuie izolarea modificarilor si stergerilor pe aceeasi baza, inclusiv la schimbare si curatare. |
@@ -105,7 +105,7 @@ T55 si T56 insumeaza **10–16 zile-inginer**. Ambele depind de T31. Prioritizam
 
 ## Sprint 1 · Corectitudine si rezultate reproductibile
 
-C1 ([T47](06-evidence-memory.md)) si C2 (T06/T07) au trecut testele locale pe Windows. C4 este activ. C3 are rezultat pe Windows si asteapta rapoartele WSL si Linux. Pentru inchidere atasam revizia, configuratia, testul care esua, rezultatul ulterior si modul de revenire.
+C1 ([T47](06-evidence-memory.md)) si C2 (T06/T07) au trecut testele locale pe Windows. C4 este activ. C3 a trecut pe Windows si Linux. Lipseste raportul WSL. Pentru inchidere atasam revizia, configuratia, testul care esua, rezultatul ulterior si modul de revenire.
 
 | Ordine si responsabil propus | Schimbare si dependinte | Acceptare | Revenire daca apar regresii |
 |---|---|---|---|
@@ -118,7 +118,9 @@ C1 ([T47](06-evidence-memory.md)) si C2 (T06/T07) au trecut testele locale pe Wi
 
 ### T11 reconciliere fara watcher
 
-**Windows verificat local. WSL si Linux raman deschise.** [Testul](../../src/index/content.rs#L468) modifica `one.rs` de doua ori pastrand dimensiunea si data. Dupa stergere verifica lipsa continutului, simbolurilor si arborelui sintactic, apoi inchide si redeschide indexul de pe disc fara reindexare. Tabelul arata prefixele identificatorilor si toate rezultatele pentru `alpha`, `bravo` si `gamma`.
+**Windows si Linux verificate la `a8abf4c`.** [GitHub Actions](https://github.com/catalinux/docdex/actions/runs/52129515545) a produs rapoartele [Linux](evidence/t11-a8abf4c/linux.json) si [Windows](evidence/t11-a8abf4c/windows.json). Arhivele corespund sumelor SHA-256 publicate de GitHub. Fiecare raport are patru generatii independente si cinci etape. Stergerea si redeschiderea pastreaza aceeasi generatie. [Proba WSL](../../scripts/evaluation/README.md#reproduce-the-missing-wsl-leg-for-s1) ramane deschisa.
+
+[Testul](../../src/index/content.rs#L468) modifica `one.rs` de doua ori pastrand dimensiunea si data. Dupa stergere verifica lipsa continutului, simbolurilor si arborelui sintactic, apoi inchide si redeschide indexul de pe disc fara reindexare. Tabelul rularii locale initiale pe Windows arata prefixele identificatorilor si toate rezultatele pentru `alpha`, `bravo` si `gamma`.
 
 | Etapa | Generatie | SHA-256 | Rezultate |
 |---|---|---|---|

@@ -4,7 +4,7 @@
 
 ## Ce avem si ce urmeaza
 
-**[C4 · calitatea cautarii](05-retrieval-engine.md#c4-trafic-mcp-si-concurenta)** a recuperat cele 12 ratari pe ruta individuala. `focused` gaseste 114/114 tinte istorice in Top 10 si pastreaza 222/222 tinte de regresie Docdex si Tokio. Pastram `off` implicit pana la verificarea controalelor negative reale si a latentei sub sarcina. T54 este integrat. T17 continua cu validarile restaurarii. Pentru T11 lipsesc rapoartele WSL si Linux. Dupa T11 si reverificarea T15, T16 decide daca extindem contextul automat. Vezi [prioritatile](16-consolidation-plan.md#prioritati).
+**[C4 · calitatea cautarii](05-retrieval-engine.md#c4-trafic-mcp-si-concurenta)** a recuperat cele 12 ratari pe ruta individuala. `focused` gaseste 114/114 tinte istorice in Top 10 si pastreaza 222/222 tinte de regresie Docdex si Tokio. Pastram `off` implicit pana la verificarea controalelor negative reale si a latentei sub sarcina. T54 este integrat. T17 continua cu validarile restaurarii. T11 a trecut pe Linux si Windows. Mai trebuie proba WSL. Dupa T11 si reverificarea T15, T16 decide daca extindem contextul automat. Vezi [prioritatile](16-consolidation-plan.md#prioritati).
 
 **Tinta cu trei sesiuni Codex este 28 februarie 2027 pentru decizia 1.0**, cu o saptamana de rezerva pana pe 7 martie. [Planul saptamanal](18-weekly-plan.md) incepe pe 28 decembrie cu trei lucrari independente. Pe 10 ianuarie verificam daca ritmul real sustine calendarul accelerat.
 
@@ -15,7 +15,7 @@ La ritmul observat pana acum, estimam 10–14 saptamani, cu reperul central in a
 **56 de taskuri in backlog.** 16 finalizate, 15 partiale, 15 neincepute si 10 amanate. Cele [patru extensii](13-implementation-backlog.md#estimarea-extensiilor) adauga **17–28 zile-inginer**, incluse in etapele de mai jos. Cele 27 de taskuri deschise din nucleul initial raman separate de extensii.
 
 - [15 · Audit si masuratori](15-current-state-audit.md) documenteaza fiecare T01–T52, probele si limitele verificarii. [13 · Backlog](13-implementation-backlog.md) pastreaza criteriile de acceptare si dependintele.
-- [16 · Plan de consolidare](16-consolidation-plan.md) a inceput cu [T47](06-evidence-memory.md). Testele confirma recuperarea versiunii curente la k=1 si k=5. T06 acopera izolarea surselor si revocarea accesului la livrare. [T11](16-consolidation-plan.md#t11-reconciliere-fara-watcher) a trecut pe Windows. Raman de verificat WSL si Linux.
+- [16 · Plan de consolidare](16-consolidation-plan.md) a inceput cu [T47](06-evidence-memory.md). Testele confirma recuperarea versiunii curente la k=1 si k=5. T06 acopera izolarea surselor si revocarea accesului la livrare. [T11](16-consolidation-plan.md#t11-reconciliere-fara-watcher) a trecut pe Windows si Linux. Ramane de verificat WSL.
 - [17 · Pregatirea lansarii](17-release-readiness.md) recomanda amanarea versiunii 1.0 pana la demonstrarea corectitudinii, a migrarii reversibile si a compatibilitatii pe platformele asumate.
 
 T13–T15 sunt implementate pentru context v0. Decizia ramasa este **T16**, evaluarea beneficiului pentru agent. In auditul Sprint 0, activarea clasarii a crescut Top 1 de la 30 la 49 din 60 de cazuri pereche. Doar 6 din 15 descrieri au dus la fisierul corect pe primul loc. Pastram contextul la cerere pana la comparatia A3/A4.
