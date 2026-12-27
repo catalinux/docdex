@@ -7,8 +7,8 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
-from c4_concurrency import (check_probe_limits, compare_pages, connect_workers, diagnose_misses,
-                            evaluate, load_requests, measure, percentile, quality, replay, search)
+from c4_concurrency import (check_probe_limits, compare_pages, connect_workers, confirmed_negative_summary,
+                            diagnose_misses, evaluate, load_requests, measure, percentile, quality, replay, search)
 from daemon import serve
 from validate_c4 import EVIDENCE, TOKIO, check_history_report, history_latency
 
@@ -100,6 +100,23 @@ class ConcurrentSearchTests(unittest.TestCase):
                         ['{"query":"x","expected":""}'], ['{"query":"x","expected":"a","kind":"absent"}']]:
             with self.assertRaises(ValueError):
                 load_requests(invalid)
+
+    def test_confirmed_negative_metadata_is_strict_and_reported_without_query_text(self):
+        samples = load_requests([
+            '{"query":"missing endpoint","expected":null}',
+            '{"query":"not a control","expected":null,"confirmed_negative":true}',
+            '{"query":"lookup","expected":"api.rs"}',
+        ])
+        summary = confirmed_negative_summary(samples, [(0, 0, "a"), (0, 2, "b"), (1, 1, "c")])
+        self.assertEqual(summary, {"confirmed": 2, "false_positives": 1})
+        for line in (
+                '{"query":"u","confirmed_negative":true}',
+                '{"query":"p","expected":"x.rs","confirmed_negative":true}',
+                '{"query":"n","expected":null,"confirmed_negative":"yes"}',
+        ):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                load_requests([line])
+        self.assertNotIn("missing endpoint", json.dumps(summary))
 
     def test_same_rank_with_a_different_excerpt_is_unstable(self):
         sample = dict(query="private query", expected="job.rs")

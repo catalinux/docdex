@@ -34,19 +34,41 @@ def load_requests(lines):
         if not isinstance(query, str) or not query.strip() or query in seen:
             raise ValueError(f"invalid or duplicate query on line {number}")
         seen.add(query)
+        confirmed_negative = row.get("confirmed_negative", False)
+        if not isinstance(confirmed_negative, bool):
+            raise ValueError(f"invalid confirmed_negative on line {number}")
         if "expected" not in row:
             kind = "unjudged"
+            if confirmed_negative:
+                raise ValueError(f"unjudged query cannot be a confirmed negative on line {number}")
         elif row["expected"] is None:
             kind = "absent"
+            confirmed_negative = True
         else:
             kind = row.get("kind", "description")
             if (not isinstance(row["expected"], str) or not row["expected"]
                     or kind not in ("identifier", "terms", "description")):
                 raise ValueError(f"invalid target on line {number}")
-        samples.append(dict(query=query, expected=row.get("expected"), kind=kind))
+            if confirmed_negative:
+                raise ValueError(f"positive target cannot be a confirmed negative on line {number}")
+        samples.append(dict(query=query, expected=row.get("expected"), kind=kind,
+                            confirmed_negative=confirmed_negative))
     if not samples:
         raise ValueError("empty replay")
     return samples
+
+
+def confirmed_negative_summary(samples, pages=None):
+    """Summarize explicitly confirmed negative controls without exposing queries."""
+    controls = [sample for sample in samples if sample["kind"] == "absent"]
+    if any(not sample.get("confirmed_negative", False) for sample in controls):
+        raise ValueError("negative controls must be explicitly confirmed")
+    result = dict(confirmed=len(controls))
+    if pages is not None:
+        selected = [page for sample, page in zip(samples, pages, strict=True)
+                    if sample["kind"] == "absent"]
+        result["false_positives"] = sum(size > 0 for _, size, _ in selected)
+    return result
 
 
 def percentile(samples, fraction):
@@ -227,6 +249,7 @@ def evaluate(binary, repo, history, repeats, *, diagnose=False):
                 for label, samples in (("history", history), ("controls", controls)):
                     print(mode, label, len(samples), flush=True)
                     result, pages = replay(clients, samples, repeats)
+                    result["negative_controls"] = confirmed_negative_summary(samples, pages)
                     mode_pages[label] = pages
                     if mode == "focused":
                         result.update(compare_pages(samples, baseline[label], pages))
