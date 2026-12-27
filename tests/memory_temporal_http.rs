@@ -41,9 +41,7 @@ fn temporal_memory_http_requires_time_bounds_and_reports_scope() -> Result<(), B
         Some(10),
         None,
     )?;
-    let Some(port) = pick_free_port() else {
-        return Ok(());
-    };
+    let port = pick_free_port().ok_or("no local port for temporal memory test")?;
     let _server = TestServerHarness::spawn_with_env(
         state_root.path(),
         home_dir.path(),
@@ -57,8 +55,21 @@ fn temporal_memory_http_requires_time_bounds_and_reports_scope() -> Result<(), B
     let client = Client::builder().timeout(Duration::from_secs(5)).build()?;
     let url = format!("http://127.0.0.1:{port}/v1/memory/temporal");
 
-    let missing = client.post(&url).json(&json!({"known_at_ms": 10})).send()?;
-    assert_eq!(missing.status(), reqwest::StatusCode::BAD_REQUEST);
+    for invalid in [
+        json!({"known_at_ms": 10}),
+        json!({"valid_at_ms": 10}),
+        json!({"valid_at_ms": 10, "known_at_ms": 10, "query": " "}),
+        json!({"valid_at_ms": 10, "known_at_ms": 10, "relation": "located_in"}),
+    ] {
+        let response = client.post(&url).json(&invalid).send()?;
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    }
+    let other = client
+        .post(&url)
+        .json(&json!({"repo_id": "unrelated", "valid_at_ms": 10, "known_at_ms": 20}))
+        .send()?;
+    assert!(other.status().is_client_error());
+    assert!(!other.text()?.contains("new endpoint"));
 
     let body: Value = client
         .post(&url)
@@ -97,9 +108,7 @@ fn temporal_memory_http_keeps_disabled_memory_explicit() -> Result<(), Box<dyn E
     let state_root = TempDir::new()?;
     let home_dir = TempDir::new()?;
     write_repo(repo.path())?;
-    let Some(port) = pick_free_port() else {
-        return Ok(());
-    };
+    let port = pick_free_port().ok_or("no local port for disabled memory test")?;
     let _server = TestServerHarness::spawn_basic(
         state_root.path(),
         home_dir.path(),

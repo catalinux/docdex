@@ -1546,13 +1546,13 @@ pub(crate) async fn memory_temporal_handler(
         Ok(repo) => repo,
         Err(err) => return repo_error_response(err),
     };
-    if repo.memory.is_none() {
+    let Some(memory) = repo.memory else {
         return json_error(
             StatusCode::CONFLICT,
             ERR_MEMORY_DISABLED,
             "memory is disabled; start the daemon with --enable-memory=true",
         );
-    }
+    };
     let Some(valid_at_ms) = req.valid_at_ms else {
         return json_error(
             StatusCode::BAD_REQUEST,
@@ -1576,16 +1576,18 @@ pub(crate) async fn memory_temporal_handler(
             "query must not be empty when supplied",
         );
     }
-    let memory = repo.memory.map(|value| value.store);
-    let memory_available = memory.is_some();
+    let relation = req.relation.map(|value| value.trim().to_owned());
+    if relation.is_some() && (query.is_none() || relation.as_deref() == Some("")) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            ERR_INVALID_ARGUMENT,
+            "relation requires a query and a non-empty relation name",
+        );
+    }
     let knowledge = repo.conversations.map(|value| value.knowledge);
     let knowledge_available = knowledge.is_some();
-    let relation = req.relation.map(|value| value.trim().to_owned());
     let result = tokio::task::spawn_blocking(move || {
-        let memories = memory
-            .map(|store| store.memories_at(valid_at_ms, known_at_ms, limit))
-            .transpose()?
-            .unwrap_or_default();
+        let memories = memory.store.memories_at(valid_at_ms, known_at_ms, limit)?;
         let facts = match (knowledge, query.as_deref()) {
             (Some(store), Some(query)) => {
                 store.query_facts_at(query, relation.as_deref(), valid_at_ms, known_at_ms, limit)?
@@ -1596,7 +1598,7 @@ pub(crate) async fn memory_temporal_handler(
             valid_at_ms,
             known_at_ms,
             limit,
-            memory_available,
+            memory_available: true,
             knowledge_available,
             memories,
             facts,
@@ -1610,16 +1612,14 @@ pub(crate) async fn memory_temporal_handler(
                 "temporal memory query succeeded");
             Json(response).into_response()
         }
-        Ok(Err(err)) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ERR_INTERNAL_ERROR,
-            format!("temporal memory query failed: {err}"),
-        ),
-        Err(err) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ERR_INTERNAL_ERROR,
-            format!("temporal memory query task failed: {err}"),
-        ),
+        Ok(Err(_)) | Err(_) => {
+            tracing::warn!(request_id = %request_id.0, "temporal memory query failed");
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ERR_INTERNAL_ERROR,
+                "temporal memory query failed",
+            )
+        }
     }
 }
 

@@ -913,8 +913,10 @@ Each accepts `sources_path` and optional `repo_id`.
   - MCP `docdex_memory_recall` accepts the same option. CLI example `docdexd memory-recall --repo . --query "retry policy" --current-only`. Automatic memory context excludes superseded items.
 - `POST /v1/memory/temporal`
   - Query repo memory and knowledge at explicit points in time without an embedding request.
-  - Body: `{ "valid_at_ms": 1700000000000, "known_at_ms": 1700000100000, "query": "endpoint", "relation": "located_in", "limit": 50 }`.
-  - `valid_at_ms` selects when a fact was valid. `known_at_ms` selects what had been recorded by then. `query` is optional for memory-only results and required to return knowledge facts. The response has `memories` and `facts` arrays. Legacy stores return an empty `memories` array until their temporal schema is migrated.
+  - Example body `{ "valid_at_ms": 1700000000000, "known_at_ms": 1700000100000, "query": "endpoint", "relation": "located_in", "limit": 50 }`.
+  - Both timestamps are required. `valid_at_ms` selects when a fact was valid. `known_at_ms` selects what had been recorded by then. A retroactive correction can change the answer when only the second timestamp advances.
+  - The response contains `memories` and `facts`. The limit applies separately to each array, defaults to 50 and is clamped to 1–200. The optional `query` and `relation` filter only knowledge facts. Omit both for memory alone. A relation requires a query.
+  - Disabled repo memory returns HTTP 409 (`memory_disabled`). On success, `memory_available` and `knowledge_available` indicate configured stores. Entries without a known recording time or validity start are excluded. [Legacy stores](ops/offline-state-migration.md) can return empty arrays even when ordinary recall has results.
 
 ## Agent memory (profiles)
 

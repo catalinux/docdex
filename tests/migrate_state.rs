@@ -348,12 +348,33 @@ fn cli_restores_two_worktree_stores_without_crossing_identity_or_permissions(
     assert_eq!(active["phase"], "Active");
     let active_home = Path::new(active["daemon_env"]["HOME"].as_str().unwrap());
     let active_repos = active_home.join(".docdex/state/repos");
+    let assert_layout = |root: &Path| -> Result<(), Box<dyn Error>> {
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(root.join("repo_registry.json"))?)?,
+            registry
+        );
+        for key in [&key_a, &key_b] {
+            let relative = Path::new(key).join("repo_meta.json");
+            let original = repos.join(&relative);
+            let copy = root.join(&relative);
+            assert_eq!(fs::read(&copy)?, fs::read(&original)?);
+            assert_eq!(
+                fs::metadata(copy)?.permissions(),
+                fs::metadata(original)?.permissions()
+            );
+        }
+        Ok(())
+    };
+    assert_layout(&active_repos)?;
     for (key, label, source_meta, readonly) in [
         (&key_a, "worktree-a", &source_meta_a, source_readonly[0]),
         (&key_b, "worktree-b", &source_meta_b, source_readonly[1]),
     ] {
         let dir = active_repos.join(key);
-        let db = Connection::open(dir.join("memory.db"))?;
+        let db = Connection::open_with_flags(
+            dir.join("memory.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
         assert_eq!(
             db.query_row("SELECT content FROM memories", [], |row| row
                 .get::<_, String>(0))?,
@@ -398,6 +419,7 @@ fn cli_restores_two_worktree_stores_without_crossing_identity_or_permissions(
     assert_eq!(restored["phase"], "Restored");
     let restored_home = Path::new(restored["daemon_env"]["HOME"].as_str().unwrap());
     let restored_repos = restored_home.join(".docdex/state/repos");
+    assert_layout(&restored_repos)?;
     assert_eq!(
         fs::read(restored_repos.join(&key_a).join("memory.db"))?,
         source_bytes[0]
