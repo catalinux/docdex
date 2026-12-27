@@ -1,5 +1,6 @@
 """Replay private search requests and pinned C4 controls on isolated local daemons."""
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import json
@@ -12,7 +13,7 @@ import tempfile
 from threading import Barrier
 import time
 
-from checkout import binary_digest, digest, indexed_paths, rank
+from checkout import batch_hits, binary_digest, digest, indexed_paths, rank
 from compare_identifiers import REVISION, load_samples
 from daemon import Client, serve
 from validate_c4 import docdex_followup
@@ -20,6 +21,7 @@ from validate_c4 import docdex_followup
 
 LEVELS = (1, 4, 8)
 SEED = 42
+PROBE_LIMIT = 40
 
 
 def load_requests(lines):
@@ -64,19 +66,65 @@ def connect_workers(first, count):
     return clients
 
 
-def search(client, sample, barrier=None):
-    args = dict(query=sample["query"], limit=10, repo_only=True)
+def search(client, sample, barrier=None, *, limit=10):
+    args = dict(query=sample["query"], limit=limit, repo_only=True)
     if barrier is not None:
         barrier.wait(timeout=30)
     start = time.perf_counter_ns()
     response = client.tool("docdex_search", args, 120)
     end = time.perf_counter_ns()
     hits = response["hits"]
-    if len(hits) > 10:
+    if len(hits) > limit:
         raise ValueError("direct search exceeded the requested limit")
     page = digest([(h["doc_id"], h["path"], h["score"], h.get("line_start"),
                     h.get("line_end"), h.get("snippet")) for h in hits])
     return (rank([h["path"] for h in hits], sample["expected"]), len(hits), page), start, end
+
+
+def check_probe_limits(client):
+    tools = client.rpc("tools/list", {}, 30)["tools"]
+    for name in ("docdex_search", "docdex_batch_search"):
+        tool = next((t for t in tools if t["name"] == name), None)
+        if not tool or tool["inputSchema"]["properties"]["limit"].get("maximum", 0) < PROBE_LIMIT:
+            raise ValueError(f"{name} must allow {PROBE_LIMIT} hits for diagnostics")
+
+
+def batch_rank(client, sample, limit):
+    # The batch handler trims its echoed queries before batch_hits checks order.
+    hits, = batch_hits(client, [sample["query"].strip()], limit)
+    return rank([hit["path"] for hit in hits], sample["expected"])
+
+
+def diagnose_misses(client, samples, off, focused):
+    """Probe only judged direct misses. Keep joint ranks, never private case identifiers."""
+    misses = [(old[0], sample, new) for sample, old, new in zip(samples, off, focused, strict=True)
+              if sample["expected"] is not None and not new[0]]
+    groups = Counter()
+    # Investigate regressions first. A wider limit can also change the candidate pool.
+    for previous, sample, page in sorted(misses, key=lambda row: not row[0]):
+        if search(client, sample)[0] != page:
+            raise ValueError("unstable direct page during diagnosis")
+        wide = search(client, sample, limit=PROBE_LIMIT)[0][0]
+        batch10 = batch_rank(client, sample, 10)
+        batch40 = batch_rank(client, sample, PROBE_LIMIT)
+        groups[previous, sample["kind"], wide, batch10, batch40] += 1
+
+    rows = []
+    for (previous, kind, wide, batch10, batch40), count in sorted(groups.items(), reverse=True):
+        if batch10:
+            signal = "route_difference"
+        elif wide:
+            signal = "below_top10" if wide > 10 else "limit_sensitive"
+        elif batch40:
+            signal = "wide_batch_only"
+        else:
+            signal = "not_observed"
+        rows.append(dict(n=count, kind=kind, off10=previous, direct40=wide,
+                         batch10=batch10, batch40=batch40, signal=signal))
+    return dict(n=len(misses), lost_top10=sum(bool(old) for old, _, _ in misses),
+                empty_page=sum(not page[1] for _, _, page in misses),
+                in_direct40=sum(row["n"] for row in rows if row["direct40"]),
+                in_batch10=sum(row["n"] for row in rows if row["batch10"]), groups=rows)
 
 
 def quality(samples, pages):
@@ -132,13 +180,27 @@ def replay(clients, samples, repeats):
         ms = [t for times, _, _ in rounds for t in times]
         levels[str(width)] = dict(requests=len(ms), p50_ms=round(percentile(ms, .5), 3),
                                   p95_ms=round(percentile(ms, .95), 3),
+                                  p95_by_round_ms=[round(percentile(r[0], .95), 3) for r in rounds],
                                   requests_per_second=round(len(ms) / sum(r[1] for r in rounds), 2),
                                   overlapping_waves=sum(r[2] for r in rounds),
                                   full_waves=repeats * (len(samples) // width))
     return dict(quality=quality(samples, pages), levels=levels), pages
 
 
-def evaluate(binary, repo, history, repeats):
+def compare_pages(samples, baseline, pages):
+    pairs = [(old[0], new[0]) for old, new in zip(baseline, pages, strict=True)]
+    result = dict(gained_top10=sum(not a and bool(b) for a, b in pairs),
+                  lost_top10=sum(bool(a) and not b for a, b in pairs))
+    negatives = [(bool(old[1]), bool(new[1]))
+                 for s, old, new in zip(samples, baseline, pages, strict=True)
+                 if s["kind"] == "absent"]
+    if negatives:
+        result.update(new_false_positives=negatives.count((False, True)),
+                      cleared_false_positives=negatives.count((True, False)))
+    return result
+
+
+def evaluate(binary, repo, history, repeats, *, diagnose=False):
     subprocess.run(["git", "diff", "--quiet", "HEAD"], cwd=repo, check=True)
     if subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard"], cwd=repo):
         raise ValueError("use a clean checkout")
@@ -148,7 +210,10 @@ def evaluate(binary, repo, history, repeats):
     baseline = {}
     for mode in ("off", "focused"):
         with tempfile.TemporaryDirectory() as state:
-            with serve(binary, repo, mode, state_root=Path(state), mcp_max_results=10) as first:
+            with serve(binary, repo, mode, state_root=Path(state),
+                       mcp_max_results=PROBE_LIMIT if diagnose else 10) as first:
+                if diagnose:
+                    check_probe_limits(first)
                 paths = set(indexed_paths(first))
                 if report.setdefault("paths_digest", digest(sorted(paths))) != digest(sorted(paths)):
                     raise ValueError("indexed files changed between modes")
@@ -158,16 +223,20 @@ def evaluate(binary, repo, history, repeats):
                 controls = original + docdex_followup(repo, paths, original)
                 clients = connect_workers(first, max(LEVELS))
                 results = report["modes"][mode] = {}
+                mode_pages = {}
                 for label, samples in (("history", history), ("controls", controls)):
                     print(mode, label, len(samples), flush=True)
                     result, pages = replay(clients, samples, repeats)
-                    if mode == "off":
-                        baseline[label] = pages
-                    else:
-                        pairs = [(old[0], new[0]) for old, new in zip(baseline[label], pages, strict=True)]
-                        result["gained_top10"] = sum(not a and bool(b) for a, b in pairs)
-                        result["lost_top10"] = sum(bool(a) and not b for a, b in pairs)
+                    mode_pages[label] = pages
+                    if mode == "focused":
+                        result.update(compare_pages(samples, baseline[label], pages))
                     results[label] = result
+                if mode == "off":
+                    baseline = mode_pages
+                elif diagnose:
+                    # Keep extra RPCs outside both timed workloads, including controls.
+                    results["history"]["misses"] = diagnose_misses(
+                        first, history, baseline["history"], mode_pages["history"])
         if binary_digest(binary) != sha:
             raise ValueError("binary changed during replay")
     return report
@@ -180,12 +249,15 @@ def main():
     parser.add_argument("--queries", required=True, help="Local JSONL file or - for stdin")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--diagnose-misses", action="store_true",
+                        help="Probe focused history misses after timing, with direct and batch limits 10/40")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("use a new report path")
     with (nullcontext(sys.stdin) if args.queries == "-" else open(args.queries, encoding="utf8")) as lines:
         history = load_requests(lines)
-    report = evaluate(args.binary.resolve(strict=True), args.repo.resolve(strict=True), history, args.repeats)
+    report = evaluate(args.binary.resolve(strict=True), args.repo.resolve(strict=True), history, args.repeats,
+                      diagnose=args.diagnose_misses)
     with args.out.open("x", encoding="utf8") as file:
         json.dump(report, file, indent=2)
         file.write("\n")
