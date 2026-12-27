@@ -115,7 +115,7 @@ class ReconciliationReportTests(unittest.TestCase):
                     for platform, path in reports.items()
                 }
             }), encoding="utf8")
-            self.assertEqual(validate_revision_manifest(manifest, reports), revision)
+            self.assertEqual(validate_revision_manifest(manifest, reports), (revision, original_bytes))
             args = ["validate_t11.py", "--revision-manifest", str(manifest)]
             for platform, flag in (("wsl", "--wsl"), ("linux", "--linux"),
                                    ("windows", "--windows")):
@@ -127,7 +127,7 @@ class ReconciliationReportTests(unittest.TestCase):
             for entry in manifest_data["reports"].values():
                 entry["revision"] = "b" * 64
             manifest.write_text(json.dumps(manifest_data), encoding="utf8")
-            self.assertEqual(validate_revision_manifest(manifest, reports), "b" * 64)
+            self.assertEqual(validate_revision_manifest(manifest, reports), ("b" * 64, original_bytes))
             manifest.write_text(json.dumps({
                 "reports": {
                     platform: {"path": path.name, "revision": revision, "sha256": digests[platform]}

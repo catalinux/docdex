@@ -65,6 +65,7 @@ def validate_revision_manifest(path, reports):
     if not isinstance(entries, dict):
         raise ValueError("revision manifest requires a reports object")
     revisions = set()
+    verified = {}
     manifest_root = path.parent.resolve()
     for platform, report_path in reports.items():
         entry = entries.get(platform)
@@ -80,15 +81,16 @@ def validate_revision_manifest(path, reports):
         if not isinstance(digest, str) or not SHA256.fullmatch(digest):
             raise ValueError(f"revision manifest has invalid {platform} sha256")
         try:
-            actual_digest = sha256(report_path.read_bytes()).hexdigest()
+            raw = report_path.read_bytes()
         except OSError as error:
             raise ValueError(f"cannot read {platform} report for sha256: {error}") from error
-        if actual_digest != digest:
+        if sha256(raw).hexdigest() != digest:
             raise ValueError(f"revision manifest sha256 mismatch for {platform}")
+        verified[platform] = raw
         revisions.add(revision)
     if len(revisions) != 1:
         raise ValueError("revision manifest reports must use one identical Git revision")
-    return next(iter(revisions))
+    return next(iter(revisions)), verified
 
 
 def main():
@@ -110,15 +112,17 @@ def main():
         parser.error("cross-platform validation requires --wsl and --linux")
     if args.revision_manifest:
         try:
-            revision = validate_revision_manifest(args.revision_manifest, reports)
+            revision, verified = validate_revision_manifest(args.revision_manifest, reports)
         except ValueError as error:
             parser.error(str(error))
     else:
-        revision = None
+        revision, verified = None, {}
     seen = set()
     for platform, path in reports.items():
         try:
-            generations = validate(json.loads(path.read_text(encoding="utf8")), platform)
+            # Parse the same bytes whose digest was checked, even if a file is replaced.
+            raw = verified[platform] if revision else path.read_bytes()
+            generations = validate(json.loads(raw.decode("utf8")), platform)
         except (OSError, ValueError) as error:
             parser.error(str(error))
         if seen & generations:
