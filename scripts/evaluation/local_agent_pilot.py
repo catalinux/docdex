@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from agent_driver import FixtureTools, run_agent
+from a3_a4_cases import PAIRS
 from corpus import CASES, case_spec, digest, oracle, restore, snapshot
 from daemon import serve
 from run import manifest as simulator_manifest
@@ -28,7 +29,17 @@ TARGET_SYMBOLS = {
     "vue": "cartLimit", "rust": "RETRY_LIMIT", "gateway": "TIMEOUT_MESSAGE",
     "job": "load_job", "spacing": "$panelGap", "rates": "exchange_rate", "locale": "greeting",
     "checkout": "invoiceTotal", "worker": "load_job", "rename": "tax_region", "edited": "badgeTitle",
+    "symbol-limit": "cartLimit", "trace-worker": "load_job", "bug-label": "greeting",
+    "api-rate": "exchange_rate", "test-total": "invoiceTotal",
 }
+
+
+def select_cases(paired, names):
+    pool = PAIRS if paired else CASES
+    selected = [case for case in pool if not names or case[0] in names]
+    if not selected or (names and set(names) != {case[0] for case in selected}):
+        raise ValueError("unknown or empty case selection")
+    return selected
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -133,9 +144,8 @@ def run(args):
     output = args.out.resolve()
     if output == root or not output.is_relative_to(root):
         raise ValueError("output must be a new directory under target/evaluation")
-    selected = [case for case in CASES if not args.case or case[0] in args.case]
-    if not selected or (args.case and set(args.case) != {case[0] for case in selected}):
-        raise ValueError("unknown or empty case selection")
+    paired = getattr(args, "paired_cases", False)
+    selected = select_cases(paired, args.case)
     route_context = getattr(args, "route_context", False)
     prefetch_context = getattr(args, "prefetch_context", False)
     if route_context and prefetch_context:
@@ -157,6 +167,7 @@ def run(args):
                 "binary_sha256": source["binary_sha256"], "source_head": source["source"],
                 "source_dirty": source["worktree_dirty"], "worktree_sha256": source["worktree_sha256"],
                 "harness_sha256": source["harness"],
+                "case_set": "a3_a4" if paired else "standard",
                 "cases": {case[0]: case_spec(case) for case in selected},
                 "arms": ["A3", "A4"], "repeats": args.repeats, "seed": args.seed,
                 "token_budget": args.token_budget, "timeout_s": args.timeout, "max_turns": args.max_turns,
@@ -211,6 +222,7 @@ if __name__ == "__main__":
     parser.add_argument("--model", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--case", action="append")
+    parser.add_argument("--paired-cases", action="store_true", help="Use the seven isolated T16 cases")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--timeout", type=float, default=300)

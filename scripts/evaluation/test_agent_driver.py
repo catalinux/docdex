@@ -13,6 +13,19 @@ import local_agent_pilot
 
 
 class AgentDriverTests(unittest.TestCase):
+    def test_paired_cases_are_opt_in_and_have_navigation_oracles(self):
+        select = local_agent_pilot.select_cases
+        self.assertEqual(select(False, None), CASES)
+        paired = select(True, None)
+        self.assertEqual(len({case[0] for case in paired}), 7)
+        self.assertEqual(select(True, ["symbol-limit"]), [paired[0]])
+        for case in paired:
+            if case[6] is not None:
+                self.assertIn(case[0], local_agent_pilot.TARGET_SYMBOLS)
+        for paired_mode, name in ((True, "vue"), (False, "symbol-limit")):
+            with self.assertRaisesRegex(ValueError, "case selection"):
+                select(paired_mode, [name])
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

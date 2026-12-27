@@ -1,4 +1,4 @@
-"""Private paired fixtures for A3/A4 preparation. Never added to the pilot or C4."""
+"""Isolated A3/A4 fixtures selected only by the pilot's --paired-cases flag."""
 import json
 
 from corpus import CASES, case_spec
