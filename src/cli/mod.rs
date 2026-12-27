@@ -366,6 +366,22 @@ pub(crate) enum Command {
     },
     /// Print help for all commands and flags.
     HelpAll,
+    /// Migrate a frozen 0.2.103 state bundle into a separate daemon home.
+    MigrateState {
+        /// Private job directory. Reuse it to resume or roll back.
+        #[arg(long)]
+        job: PathBuf,
+        /// Offline copy containing state/ and optionally personal_preferences/.
+        #[arg(
+            long,
+            required_unless_present = "rollback",
+            conflicts_with = "rollback"
+        )]
+        source: Option<PathBuf>,
+        /// Select the verified restore. Stop the isolated daemon first.
+        #[arg(long)]
+        rollback: bool,
+    },
     /// Report reclaimable state and optionally remove it.
     StatePrune {
         /// Remove the reclaimable directories instead of only reporting them.
@@ -2335,7 +2351,10 @@ pub async fn run() -> Result<()> {
             args.enable_memory_explicit = enable_memory_explicit;
         }
     }
-    let config = if !matches!(cli.command, Command::HelpAll | Command::Session { .. }) {
+    let config = if !matches!(
+        cli.command,
+        Command::HelpAll | Command::Session { .. } | Command::MigrateState { .. }
+    ) {
         Some(config::AppConfig::load_default().map_err(|err| {
             StartupError::new(
                 "startup_config_invalid",
@@ -2370,6 +2389,7 @@ fn should_ensure_daemon(command: &Command) -> bool {
     if matches!(
         command,
         Command::Check
+            | Command::MigrateState { .. }
             | Command::StatePrune { .. }
             | Command::Profile { .. }
             | Command::Repo {

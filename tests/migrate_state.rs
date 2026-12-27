@@ -1,0 +1,227 @@
+//! Exercise the real CLI and an isolated daemon against a frozen v0.2.103 store.
+#![cfg(not(target_env = "musl"))]
+mod common;
+
+use common::{docdex_bin, pick_free_port, wait_for_health, MockOllama};
+use reqwest::blocking::Client;
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use std::error::Error;
+use std::fs;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+use tempfile::tempdir;
+use url::Url;
+
+struct Daemon(Child);
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn offline_cli_supplies_an_isolated_daemon_home() -> Result<(), Box<dyn Error>> {
+    let source = tempdir()?;
+    let job = tempdir()?;
+    let repo = tempdir()?;
+    let sandbox = tempdir()?;
+    common::write_basic_repo(repo.path())?;
+    let key = docdexd::repo_manager::repo_fingerprint_sha256(repo.path())?;
+    let stores = source.path().join("state/repos").join(&key);
+    fs::create_dir_all(&stores)?;
+    for (name, ddl) in [
+        (
+            "memory.db",
+            include_str!("../src/state_layout/fixtures/memory-v1.sql"),
+        ),
+        (
+            "knowledge.db",
+            include_str!("../src/state_layout/fixtures/knowledge-v8.sql"),
+        ),
+    ] {
+        let db = Connection::open(stores.join(name))?;
+        db.execute_batch(
+            "CREATE TABLE facts(body TEXT); INSERT INTO facts VALUES('prior șț 東京');",
+        )?;
+        db.execute_batch(ddl)?;
+    }
+    let before = fs::read(stores.join("memory.db"))?;
+    let offline = || {
+        let mut cmd = Command::new(docdex_bin());
+        cmd.env("HOME", sandbox.path())
+            .env("USERPROFILE", sandbox.path())
+            .env("DOCDEX_CONFIG_PATH", sandbox.path().join("invalid.toml"))
+            .arg("migrate-state")
+            .arg("--job")
+            .arg(job.path());
+        cmd
+    };
+    fs::write(sandbox.path().join("invalid.toml"), "invalid = [")?;
+    let output = offline().arg("--source").arg(source.path()).output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["phase"], "Active");
+    let env = report["daemon_env"].as_object().unwrap();
+    let home = Path::new(env["HOME"].as_str().unwrap());
+    assert!(home.starts_with(job.path().canonicalize()?));
+    let state = home.join(".docdex/state");
+    assert_eq!(Path::new(env["DOCDEX_STATE_DIR"].as_str().unwrap()), state);
+    let daemon_cmd = || {
+        let mut cmd = Command::new(docdex_bin());
+        for (k, v) in env {
+            cmd.env(k, v.as_str().unwrap());
+        }
+        cmd.env("DOCDEX_ENABLE_MCP", "0")
+            .env("DOCDEX_DAEMON_LOCK_PATH", home.join("daemon.lock"))
+            .env_remove("DOCDEX_HTTP_BASE_URL");
+        cmd
+    };
+    let index = daemon_cmd()
+        .arg("index")
+        .arg("--repo")
+        .arg(repo.path())
+        .output()?;
+    assert!(
+        index.status.success(),
+        "{}",
+        String::from_utf8_lossy(&index.stderr)
+    );
+    let port = pick_free_port().ok_or("no loopback port available")?;
+    let mock = MockOllama::spawn_with_embedding(vec![1., 0.])?.ok_or("cannot start mock")?;
+    let server = Daemon(
+        daemon_cmd()
+            .arg("daemon")
+            .arg("--repo")
+            .arg(repo.path())
+            .args([
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--log",
+                "warn",
+                "--secure-mode=false",
+                "--enable-memory=true",
+                "--ollama-base-url",
+                &mock.base_url,
+                "--embedding-model",
+                "fake-embed",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()?,
+    );
+    wait_for_health("127.0.0.1", port)?;
+    let http = Client::builder().timeout(Duration::from_secs(10)).build()?;
+    let base = format!("http://127.0.0.1:{port}");
+    let init: Value = http
+        .post(format!("{base}/v1/initialize"))
+        .json(&json!({"rootUri":Url::from_directory_path(repo.path()).unwrap().to_string()}))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let id = init["repo_id"].as_str().ok_or("missing repo ID")?;
+    let recalled: Value = http
+        .post(format!("{base}/v1/memory/recall"))
+        .header("x-docdex-repo-id", id)
+        .json(&json!({"query":"prior","top_k":1}))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    assert_eq!(
+        recalled["results"][0]["content"], "prior șț 東京",
+        "{recalled}"
+    );
+    http.post(format!("{base}/v1/memory/store"))
+        .header("x-docdex-repo-id", id)
+        .json(&json!({"text":"post upgrade"}))
+        .send()?
+        .error_for_status()?;
+    drop(server);
+    assert!(!offline().arg("--rollback").output()?.status.success());
+    assert_eq!(before, fs::read(stores.join("memory.db"))?);
+    let db = Connection::open(state.join("repos").join(key).join("memory.db"))?;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM memories WHERE content='post upgrade'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_rolls_back_only_an_unchanged_candidate() -> Result<(), Box<dyn Error>> {
+    let source = tempdir()?;
+    let file = Path::new("state/repos/fixture/memory.db");
+    let original = source.path().join(file);
+    fs::create_dir_all(original.parent().unwrap())?;
+    {
+        let db = Connection::open(&original)?;
+        db.execute_batch("CREATE TABLE facts(body TEXT); INSERT INTO facts VALUES('prior');")?;
+        db.execute_batch(include_str!("../src/state_layout/fixtures/memory-v1.sql"))?;
+    }
+    let before = fs::read(&original)?;
+    for changed in [false, true] {
+        let job = tempdir()?;
+        let run = || {
+            let mut cmd = Command::new(docdex_bin());
+            cmd.env("HOME", job.path())
+                .env("USERPROFILE", job.path())
+                .arg("migrate-state")
+                .arg("--job")
+                .arg(job.path());
+            cmd
+        };
+        let output = run().arg("--source").arg(source.path()).output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let active: Value = serde_json::from_slice(&output.stdout)?;
+        let database = |report: &Value| {
+            Path::new(report["daemon_env"]["HOME"].as_str().unwrap())
+                .join(".docdex")
+                .join(file)
+        };
+        let candidate = database(&active);
+        if changed {
+            Connection::open(&candidate)?.execute("UPDATE memories SET content='new'", [])?;
+        }
+        let result = run().arg("--rollback").output()?;
+        if changed {
+            assert!(!result.status.success());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("generation changed"));
+            assert_eq!(
+                Connection::open(&candidate)?.query_row(
+                    "SELECT content FROM memories",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )?,
+                "new"
+            );
+        } else {
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let restored: Value = serde_json::from_slice(&result.stdout)?;
+            assert_eq!(restored["phase"], "Restored");
+            assert_ne!(candidate, database(&restored));
+            assert_eq!(fs::read(database(&restored))?, before);
+        }
+        assert_eq!(fs::read(&original)?, before);
+    }
+    Ok(())
+}

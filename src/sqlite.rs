@@ -28,6 +28,55 @@ pub(crate) fn enable_wal_and_foreign_keys(conn: &Connection, label: &str) -> Res
     Ok(())
 }
 
+/// Recover a private, offline copy only. Never checkpoint the source database.
+/// Rebuilding the WAL index from scratch also avoids trusting a stale -shm.
+pub(crate) fn seal_offline_copy(path: &Path) -> Result<i64> {
+    let mut name = path.as_os_str().to_owned();
+    name.push("-wal");
+    let wal = Path::new(&name);
+    let wal_bytes = if wal.try_exists()? {
+        wal.metadata()?.len()
+    } else {
+        0
+    };
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    if wal_bytes > 0 {
+        let page = u64::from(conn.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))?);
+        let (busy, frames, written): (i64, i64, i64) =
+            conn.query_row("PRAGMA wal_checkpoint(FULL)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+        // SQLite can silently ignore an invalid tail. Fail closed even for
+        // ambiguous recycled frames. A fresh offline checkpoint can be retried.
+        anyhow::ensure!(
+            busy == 0
+                && frames >= 0
+                && written == frames
+                && wal_bytes == 32 + (page + 24) * frames as u64,
+            "incomplete or ambiguous WAL for {}",
+            path.display()
+        );
+    }
+    let result: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    anyhow::ensure!(
+        result == "ok",
+        "SQLite integrity check failed for {}",
+        path.display()
+    );
+    anyhow::ensure!(
+        !conn.prepare("PRAGMA foreign_key_check")?.exists([])?,
+        "foreign key check failed"
+    );
+    let version = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    conn.close().map_err(|(_, e)| e)?;
+    anyhow::ensure!(!wal.try_exists()?, "WAL still present after checkpoint");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .sync_all()?;
+    Ok(version)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

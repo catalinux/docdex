@@ -11,6 +11,8 @@ use crate::error::{
     ERR_REPO_STATE_MISMATCH,
 };
 
+pub mod migration;
+
 #[derive(Debug, Clone)]
 pub struct StateLayout {
     base_dir: PathBuf,
