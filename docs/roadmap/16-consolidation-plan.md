@@ -132,6 +132,12 @@ C1 ([T47](06-evidence-memory.md)) si C2 (T06/T07) au trecut testele locale pe Wi
 
 [Workflow-ul de verificare](../../.github/workflows/vue-windows.yml) valideaza fiecare raport cu [validatorul T11](../../scripts/evaluation/validate_t11.py) in modul `--single`, apoi salveaza raportul complet pentru Windows si Linux in artefacte separate `t11-<OS>-<revizie>`. Pentru reproducere locala, seteaza `DOCDEX_T11_REPORT` la o cale absoluta de fisier JSON intr-un director existent, apoi ruleaza `cargo test --locked --lib same_timestamp_and_size_are_verified_without_watcher`. Pentru proba WSL ruleaza testul in distributia Linux din WSL si verifica valoarea `wsl` a campului `platform` in raport. Pentru verificarea comuna foloseste `--wsl` si `--linux` impreuna, cu `--windows` pentru a include toate cele trei platforme.
 
+**Verificarea comuna in CI.** Dupa testele native, jobul `t11-wsl` instaleaza Ubuntu 24.04 pe un runner temporar Windows 2025. Executabilul de test folosit pe Linux este verificat prin SHA-256 si rulat pe sistemul de fisiere WSL 2. Kernelul trebuie sa confirme WSL 2. Validatorul compara cele cinci etape si verifica daca generatiile sunt distincte intre platforme. Doar dupa validare se publica `t11-parity-<revizie>` cu `linux.json`, `windows.json`, `wsl.json` si `manifest.json`. Din directorul artefactului extras, ruleaza urmatoarea comanda cu calea catre validatorul din checkout.
+
+```sh
+python3 -B "$REPO/scripts/evaluation/validate_t11.py" --wsl wsl.json --linux linux.json --windows windows.json --revision-manifest manifest.json
+```
+
 **Iesire din Sprint 1.** C1–C3 trec pe matricea declarata si C4 produce o comparatie reproductibila. Pentru orice tinta de cautare ratata consemnam cauza si decizia de a restrange sau continua. Pragurile din [14](14-context-intelligence.md) raman tinte de produs. T16 are criteriu separat.
 
 ## Sprint 2 · Decizia asupra contextului

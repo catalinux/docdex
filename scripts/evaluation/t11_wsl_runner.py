@@ -1,10 +1,11 @@
 r"""Reproduce the missing T11 WSL report against a pinned source revision.
 
-This command must run inside a real WSL distribution. It copies the pinned
+The CLI must run inside a real WSL distribution. It copies the pinned
 Linux and Windows reports into a new output directory, exports the requested
 revision into an isolated source directory, runs the reconciliation test there,
 and validates all three reports through ``validate_t11.py``. Existing evidence
-is never modified.
+is never modified. The Windows CI job calls replay_hosted to run the same
+Linux test executable under WSL 2 without a second Rust build.
 
 Example (Python 3.12+, whose ``tarfile`` supports ``filter='data'``)::
 
@@ -17,7 +18,7 @@ Example (Python 3.12+, whose ``tarfile`` supports ``filter='data'``)::
 from __future__ import annotations
 
 import argparse
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import io
 import json
 import os
@@ -154,6 +155,62 @@ def validate_native_reports(verified: dict[str, bytes]) -> None:
         seen.update(generations)
 
 
+def publish_reports(repo, output, revision, verified, validator):
+    pending = write_manifest(output, revision, verified)
+    validator(repo, output, pending)
+    pending.rename(output / "manifest.json")
+    return output
+
+
+def run_hosted_probe(probe: Path, digest: str) -> bytes:
+    # Keep both the repository and the index on the WSL filesystem.
+    # Only the verified executable and the resulting report cross the mount.
+    report = probe.parent / "wsl.json"
+    if report.exists():
+        raise FileExistsError(f"refusing to reuse WSL report: {report}")
+    subprocess.run(
+        ["wsl.exe", "-d", "Ubuntu-24.04", "-u", "root", "--cd", str(probe.parent),
+         "--exec", "bash", "-seu", "--", digest],
+        input=b"""
+        uname -r
+        grep -qi 'microsoft.*WSL2' /proc/sys/kernel/osrelease
+        work=$(mktemp -d /tmp/t11.XXXXXXXX)
+        install -m 755 t11-probe "$work/probe"
+        echo "$1  $work/probe" | sha256sum --check
+        export TMPDIR="$work" DOCDEX_T11_REPORT="$work/wsl.json"
+        "$work/probe" same_timestamp_and_size_are_verified_without_watcher
+        cp "$work/wsl.json" wsl.json
+        """,
+        check=True,
+    )
+    return report.read_bytes()
+
+
+def replay_hosted(artifacts: Path, output: Path, revision: str, digest: str) -> Path:
+    """Consume only artifacts downloaded from this run at the checked-out SHA."""
+    repo = Path.cwd()
+    if not FULL_REVISION.fullmatch(revision) or subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+    ).strip() != revision:
+        raise ValueError("T11 revision differs from checkout")
+    verified = {
+        os_name.lower(): (artifacts / f"t11-{os_name}-{revision}" / "t11-reconciliation.json").read_bytes()
+        for os_name in ("Linux", "Windows")
+    }
+    validate_native_reports(verified)
+    probe = artifacts / f"t11-probe-{revision}" / "t11-probe"
+    with probe.open("rb") as stream:
+        if file_digest(stream, "sha256").hexdigest() != digest:
+            raise ValueError("the WSL probe differs from the native test executable")
+    output.mkdir()
+    verified["wsl"] = run_hosted_probe(probe, digest)
+    for platform, raw in verified.items():
+        (output / f"{platform}.json").write_bytes(raw)
+    publish_reports(repo, output, revision, verified, validate_output)
+    print(f"Validated WSL 2, Linux and Windows reports at {revision}")
+    return output
+
+
 def reproduce(
     repo: Path,
     revision: str,
@@ -188,10 +245,7 @@ def reproduce(
         if (output / f"{platform}.json").read_bytes() != verified[platform]:
             raise RuntimeError(f"native {platform} report changed during WSL reconciliation")
     verified["wsl"] = report.read_bytes()
-    output_manifest = write_manifest(output, revision, verified)
-    validator(repo, output, output_manifest)
-    output_manifest.rename(output / "manifest.json")
-    return output
+    return publish_reports(repo, output, revision, verified, validator)
 
 
 def main() -> None:

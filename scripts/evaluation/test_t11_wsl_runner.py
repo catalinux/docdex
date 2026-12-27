@@ -1,3 +1,4 @@
+from contextlib import chdir
 import hashlib
 import json
 import os
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from t11_wsl_runner import reproduce
+from t11_wsl_runner import replay_hosted, reproduce, run_hosted_probe, validate_output
 from test_validate_t11 import fixture
 
 
@@ -44,6 +45,49 @@ class T11WslRunnerTests(unittest.TestCase):
                                               "sha256": hashlib.sha256(raw).hexdigest()}
         (evidence / "manifest.json").write_text(json.dumps(manifest), encoding="utf8")
         return root, repo, revision, evidence
+
+    def hosted_case(self):
+        root, repo, revision, evidence = self.isolated_case()
+        self.enterContext(chdir(repo))
+        for name in ("Windows", "Linux"):
+            directory = root / f"t11-{name}-{revision}"
+            directory.mkdir()
+            (directory / "t11-reconciliation.json").write_bytes((evidence / f"{name.lower()}.json").read_bytes())
+        probe = root / f"t11-probe-{revision}" / "t11-probe"
+        probe.parent.mkdir()
+        probe.write_bytes(b"fixture")
+        return root, revision, probe, hashlib.sha256(probe.read_bytes()).hexdigest()
+
+    def test_hosted_rejects_wrong_checkout_changed_executable_and_old_output(self):
+        root, revision, probe, digest = self.hosted_case()
+        with patch("t11_wsl_runner.run_hosted_probe") as run:
+            with self.assertRaisesRegex(ValueError, "checkout"):
+                replay_hosted(root, root / "parity", "0" * 40, digest)
+            with self.assertRaisesRegex(ValueError, "executable"):
+                replay_hosted(root, root / "parity", revision, "0" * 64)
+            run.assert_not_called()
+        self.assertFalse((root / "parity").exists())
+        (probe.parent / "wsl.json").write_bytes(report("wsl"))
+        with self.assertRaisesRegex(FileExistsError, "reuse WSL"):
+            run_hosted_probe(probe, digest)
+
+    def test_hosted_fixture_validates_triplet_before_publishing(self):
+        root, revision, probe, digest = self.hosted_case()
+        output = root / "parity"
+        with patch("t11_wsl_runner.run_hosted_probe", return_value=report("linux")):
+            with self.assertRaisesRegex(ValueError, "wrong or missing platform"):
+                replay_hosted(root, root / "wrong", revision, digest)
+            self.assertFalse((root / "wrong" / "manifest.json").exists())
+        with patch("t11_wsl_runner.run_hosted_probe", return_value=report("wsl")) as run, patch("builtins.print"):
+            replay_hosted(root, output, revision, digest)
+            run.assert_called_once_with(probe, digest)
+        manifest = output / "manifest.json"
+        self.assertEqual(json.loads(manifest.read_bytes())["revision"], revision)
+        self.assertFalse((output / "manifest.pending.json").exists())
+        with (output / "wsl.json").open("ab") as stream:
+            stream.write(b" ")
+        with self.assertRaisesRegex(ValueError, "sha256 mismatch"):
+            validate_output(Path.cwd(), output, manifest)
 
     def test_refuses_non_wsl_before_creating_output(self):
         with tempfile.TemporaryDirectory() as root:

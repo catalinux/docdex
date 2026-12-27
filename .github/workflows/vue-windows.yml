@@ -22,8 +22,10 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      t11_sha256: ${{ steps.t11.outputs.sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
@@ -43,12 +45,33 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Full library regression suite
+        run: cargo test --locked --lib
+
+      - name: Run the portable T11 test on native Linux
+        id: t11
+        shell: bash
         env:
           DOCDEX_T11_REPORT: ${{ runner.temp }}/t11-reconciliation.json
-        run: cargo test --locked --lib
+        run: |
+          exe=$(cargo test --locked --lib --no-run --message-format=json |
+            jq -ers 'map(select(.reason == "compiler-artifact" and .profile.test and .executable != null)) |
+              if length == 1 then .[0].executable else error("expected one test executable") end')
+          probe="$RUNNER_TEMP/t11-probe"
+          strip --strip-debug -o "$probe" "$exe"
+          chmod +x "$probe"
+          "$probe" same_timestamp_and_size_are_verified_without_watcher
+          echo "sha256=$(sha256sum "$probe" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Validate Linux reconciliation evidence
         run: python3 -B scripts/evaluation/validate_t11.py --single --linux "${{ runner.temp }}/t11-reconciliation.json"
+
+      - name: Pass the same test executable to WSL
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: t11-probe-${{ github.sha }}
+          path: ${{ runner.temp }}/t11-probe
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Save watcher-free reconciliation evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -135,6 +158,50 @@ jobs:
 
       - name: Git diff, migration and temporal memory integration tests
         run: cargo test --locked --test diff_collect --test migrate_state --test memory_temporal_http --test memory_multi_repo_isolation
+
+  t11-wsl:
+    needs: [test, windows-tests]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+
+      - name: Download native reports and test executable from this run
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: t11-*-${{ github.sha }}
+          path: ${{ runner.temp }}/native
+
+      - name: Install Ubuntu on the ephemeral WSL 2 runner
+        shell: pwsh
+        run: |
+          wsl.exe --install --distribution Ubuntu-24.04 --web-download --no-launch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          wsl.exe --list --verbose
+
+      - name: Replay T11 on the WSL filesystem and validate all three reports
+        shell: python
+        env:
+          PROBE_SHA256: ${{ needs.test.outputs.t11_sha256 }}
+        run: |
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts/evaluation")
+          from t11_wsl_runner import replay_hosted
+
+          temp = Path(os.environ["RUNNER_TEMP"])
+          replay_hosted(temp / "native", temp / "parity", os.environ["GITHUB_SHA"], os.environ["PROBE_SHA256"])
+
+      - name: Save validated T11 reports and manifest
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: t11-parity-${{ github.sha }}
+          path: ${{ runner.temp }}/parity/*.json
+          if-no-files-found: error
+          retention-days: 30
 
   windows:
     runs-on: windows-latest
