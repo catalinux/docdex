@@ -30,6 +30,44 @@ python -B scripts/evaluation/mcp_schema.py target/catalog-old/legacy.json target
 Repeat for `default.json` and `elicitation.json`. A profile name, requested
 protocol version or capabilities mismatch invalidates the comparison.
 
+## Recurring check against a pinned reference
+
+The S1 reference is the set of three T05 exports from
+`3fecffd2ef67c582dd1771851434137d7ad9f6a3` with the test-only export hook
+from `e3a596649ca3c6ecd15299243aaac81bc38c817f`. Each has 113 tools. Keep
+these files in a read-only artifact directory, separate from the new T05
+exports. The hashes below identify the original files byte for byte.
+
+Set `DOCDEX_REFERENCE_DIR` to that directory and `DOCDEX_CANDIDATE_DIR` to
+the fresh T05 output for the revision being checked. Run from the checkout
+root in PowerShell 7 with Python 3.10+ on PATH.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$reference = (Resolve-Path -LiteralPath $env:DOCDEX_REFERENCE_DIR).ProviderPath
+$candidate = (Resolve-Path -LiteralPath $env:DOCDEX_CANDIDATE_DIR).ProviderPath
+if ($reference -eq $candidate) { throw 'Use independent reference and candidate directories' }
+$pins = [ordered]@{
+    default     = 'A82F0E60AA113C86DE1BA0374E7A6F78DA1B0003ECC99F24E9A48C50E521FA61'
+    legacy      = '7BDB141D1C1FC8C8FA03EF007C4DE0D8C788A1FE92F1F08EED5E0259C3A94F5D'
+    elicitation = '937E4EDAAF4C05CBF9403E6A894F37078E1778735DA7BFD927B80DB4A6A982A2'
+}
+foreach ($profileName in $pins.Keys) {
+    $old = Join-Path $reference "$profileName.json"
+    $new = Join-Path $candidate "$profileName.json"
+    if ((Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash -ne $pins[$profileName]) {
+        throw "Unexpected reference for $profileName"
+    }
+    python -B scripts/evaluation/mcp_schema.py $old $new
+    if ($LASTEXITCODE -ne 0) { throw "Review $profileName (exit $LASTEXITCODE)" }
+}
+```
+
+Keep the candidate revision and all three results with the run. Review any
+nonzero exit before updating a reference. When deliberately adopting a new
+baseline, retain the previous exports and update the revision and hashes
+together. The historical 107-tool binary capture covers legacy only.
+
 ## Comparing existing binaries
 
 For revisions predating the hook, capture both trusted local executables via
@@ -54,9 +92,12 @@ Runtime deserialization, policy and side effects are outside this check.
 
 The supported subset covers primitive types and unions, scalar enums, nested
 objects, required fields and homogeneous arrays. New optional properties and
-tools are additive. Bounds, uniqueness and boolean additional-property rules
-constrain witness validation. Changes to these constraints, missing tools,
-unsupported constructs such as `pattern`, `$ref` or `oneOf`, and failed witness
+tools are additive. A name already in `required` counts as an existing field
+even when its previous value was unconstrained. Bounds, uniqueness, boolean
+additional-property rules and the exact `docdex_session_sync` identifier
+pattern `^[a-zA-Z0-9._:/@-]+$` constrain witness validation.
+Changes to these constraints, missing tools, other patterns, unsupported
+constructs such as `$ref` or `oneOf`, and failed witness
 synthesis produce explicit `unanalyzable` issues. Even an unchanged unsupported
 schema is inconclusive. The check covers the listed changes only.
 
