@@ -433,6 +433,42 @@ each series separately, keeping all outliers.
 The `history` entry comes from the [private audit](c4_negatives.md#review-the-historical-sample)
 with the candidate binary. Only aggregate counts and fingerprints belong in Git.
 
+The [empty-page recovery report](../../docs/roadmap/evidence/c4-recovery.json)
+uses the candidate from `c4-final.json` as its baseline. Repeat the Tokio
+`sustained` and `ready` runs above plus `sustained_reverse`, `paired` and
+`paired_reverse` below.
+The `pilot` object records the first implementation before reusing
+rejected candidates. It also includes `confirmation` and `reverse`.
+For `paired`, use
+`--same-index --seconds 3 --rounds 16` without a client filter. This
+copies the baseline index before either warm server opens it. Each
+server owns its state. Alternate build order and concurrency levels as
+in the sustained run. For `confirmation`, repeat `ready` with
+`--clients 4 --rounds 24`. For `reverse` and `sustained_reverse`,
+repeat `paired` and `sustained` respectively with the two executable
+arguments exchanged. For `paired_reverse`, repeat `reverse` with
+`--clients 4 --rounds 32`. The candidate starts first in these three
+reversed runs and its results are under `before`. The two short
+reversed runs share the candidate index.
+For all final warm runs and the two reversed pilot runs, sample the serving process
+with `GetProcessTimes` immediately before and after each `run_block`.
+Store the sum of the kernel and user deltas divided by 10,000 as
+`server_cpu_ms`. Divide total server CPU time by total completed
+requests for each build and concurrency level. Keep pooled percentiles
+separate. For the paired comparison, orient each pair by binary digest
+and calculate 100 × (candidate / baseline − 1) before taking the median.
+
+For Docdex, replay the 310 pinned
+requests and 194 controls in `focused` mode with eight workers, limit ten
+and a private copy of the same index for each build. Compare the ordered
+page fingerprints returned by `c4_concurrency.search`.
+
+Keep the six previously empty cases separate from the historical labels.
+Check the source files identified in the [original review](../../docs/roadmap/05-retrieval-engine.md#c4-la-1-4-si-8-clienti)
+against the first hit of each case. Require verified content and compare
+the entire excerpt with its one-based inclusive line range in the pinned
+checkout. Report only totals. All other pages must match exactly.
+
 ### T11 watcher-free report validation
 
 Run the [reconciliation test](../../docs/roadmap/16-consolidation-plan.md#t11-reconciliere-fara-watcher) in WSL and native Linux at the same revision. Use a fresh directory per platform and keep the revision with the evidence. The test detects WSL from the kernel release. A native Linux CI artifact for the same SHA can supply the Linux report.

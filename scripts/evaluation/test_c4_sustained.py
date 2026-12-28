@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from c4_sustained import compare, distribution, main, run_block, summarize
+from c4_sustained import compare, distribution, evaluate, main, run_block, summarize
 from checkout import digest
 from daemon import serve
 
@@ -46,11 +46,25 @@ class SustainedTests(unittest.TestCase):
         args = ["c4_sustained.py", "--before", "a", "--after", "b", "--tokio-crate",
                 "unused", "--out", "unused"]
         for options in (["--settle-ms", "1"], ["--cold", "--settle-ms", "-1"],
-                        ["--seconds", "60", "--cold"]):
+                        ["--seconds", "60", "--cold"], ["--cold", "--same-index"]):
             with patch("sys.argv", args + options), patch("sys.stderr", new_callable=io.StringIO), \
                     self.assertRaises(SystemExit) as status:
                 main()
             self.assertEqual(status.exception.code, 2)
+
+    def test_shared_warm_index_restores_before_snapshot_into_separate_state(self):
+        binaries = dict(before="old", after="new")
+        with patch("c4_sustained.binary_digest", side_effect=str), patch(
+                "c4_sustained.serve") as server, patch("c4_sustained.indexed_paths", return_value=[]), patch(
+                "c4_sustained.connect_workers"), patch("c4_sustained.tokio_samples", return_value=[]), patch(
+                "c4_sustained.compare", return_value={}) as replay, patch("builtins.print"):
+            result = evaluate(binaries, Path("."), None, 3, same_index=True)
+        first, second = server.call_args_list
+        self.assertEqual((first.args[0], second.args[0]), ("old", "new"))
+        self.assertNotEqual(first.kwargs["state_root"], second.kwargs["state_root"])
+        self.assertEqual(first.kwargs["save_index"], second.kwargs["restore_index"])
+        self.assertTrue(result["same_index_per_pair"])
+        self.assertIsNone(replay.call_args.kwargs["restart"])
 
     def test_selected_level_balances_pairs_and_counts_changed_pages(self):
         samples = [{"query": "example", "kind": "description", "expected": "file"}]
@@ -310,6 +324,61 @@ class EvidenceTests(unittest.TestCase):
         self.assertTrue(all(type(replay[k]) is int and replay[k] >= 0 for k in fields))
         self.assertEqual(sum(replay[k] for k in fields), baseline["counts"]["unjudged"])
 
+    def test_empty_page_recovery_preserves_control_pages(self):
+        evidence = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence"
+        baseline = json.loads((evidence / "c4-tail.json").read_bytes())["ready"]
+        report = json.loads((evidence / "c4-recovery.json").read_bytes())
+        self.check_recovery(report["pilot"], baseline, pilot=True)
+        self.check_recovery(report, baseline, pilot=False)
+        self.assertNotEqual(report["docdex"]["binary_sha256"]["after"],
+                            report["pilot"]["docdex"]["binary_sha256"]["after"])
+
+    def check_recovery(self, report, baseline, *, pilot):
+        docdex = report["docdex"]
+        binaries = docdex["binary_sha256"]
+        self.assertEqual(binaries["before"], baseline["docdex"]["binary_sha256"]["after"])
+        self.assertNotEqual(binaries["before"], binaries["after"])
+        self.assertRegex(binaries["after"], r"^[0-9a-f]{64}$")
+        for key in ("corpus", "paths_digest", "workload_digest", "mode", "cutoff", "group_digests"):
+            self.assertEqual(docdex[key], baseline["docdex"][key])
+        self.assertEqual(docdex["reviewed"], dict(n=6, before_top10=0, after_top10=6,
+                                                   after_top1=6, other_changed_pages=0,
+                                                   verified_excerpts=6))
+        for label in ("history", "docdex"):
+            expected = dict(baseline["docdex"]["quality"][label])
+            if label == "history":
+                expected["changed_pages"] = 6
+            self.assertEqual(docdex["quality"][label], expected)
+
+        runs = [("sustained", 2, 60), ("ready", 12, None), ("sustained_reverse", 2, 60),
+                ("paired", 16, 3)]
+        if pilot:
+            runs.extend([("confirmation", 24, None), ("reverse", 16, 3)])
+        else:
+            runs.append(("paired_reverse", 32, 3))
+        for series, rounds, duration in runs:
+            run = report[series]
+            self.assertEqual(run["minimum_block_seconds"], duration)
+            if duration == 3:
+                self.assertIs(run["same_index_per_pair"], True)
+            if series in ("reverse", "sustained_reverse", "paired_reverse"):
+                self.assertEqual(run["binary_sha256"], dict(before=binaries["after"], after=binaries["before"]))
+            else:
+                self.assertEqual(run["binary_sha256"], binaries)
+            if series in ("reverse", "sustained_reverse") or (not pilot and duration is not None):
+                for builds in run["levels"].values():
+                    for stats in builds.values():
+                        for block in stats["blocks"]:
+                            self.assertGreater(block["server_cpu_ms"], 0)
+            for key in ("corpus", "paths_digest", "mode", "cutoff", "quality"):
+                self.assertEqual(run[key], baseline["tokio"][key])
+            if duration is None:
+                for key in ("group_digests", "refill_digests", "settle_ms"):
+                    self.assertEqual(run[key], baseline["tokio"][key])
+            widths = {"4"} if series in ("confirmation", "paired_reverse") else {"1", "4", "8"}
+            self.check_blocks(run, {"tokio": 44}, widths, rounds, cold=duration is None,
+                              minimum_seconds=duration)
+
     def check_replay(self, reference, candidate, *, cold=False, settle_ms=0):
         evidence = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence"
         prior = json.loads((evidence / reference).read_text(encoding="utf8"))
@@ -337,7 +406,7 @@ class EvidenceTests(unittest.TestCase):
                 rounds = {"tokio": 32 if settle_ms else 64, "docdex": 24}
             self.check_blocks(run, sizes, {"8"}, rounds[corpus], cold=cold)
 
-    def check_blocks(self, run, sizes, widths, rounds, *, cold=False, pilot=False):
+    def check_blocks(self, run, sizes, widths, rounds, *, cold=False, pilot=False, minimum_seconds=60):
         labels = sizes.keys()
         if cold:
             self.assertIsNone(run["minimum_block_seconds"])
@@ -351,7 +420,7 @@ class EvidenceTests(unittest.TestCase):
             if "history" in sizes:
                 self.assertEqual(run["group_digests"]["history"], run["workload_digest"])
         else:
-            self.assertGreaterEqual(run["minimum_block_seconds"], 12 if pilot else 60)
+            self.assertGreaterEqual(run["minimum_block_seconds"], 12 if pilot else minimum_seconds)
         self.assertEqual(set(run["levels"]), widths)
         for width, builds in run["levels"].items():
             self.assertEqual(set(builds), {"before", "after"})
@@ -376,21 +445,24 @@ class EvidenceTests(unittest.TestCase):
                         self.assertEqual(block["passes"], 1)
                         self.assertGreater(block["seconds"], 0)
                         self.assertGreater(block["mean_in_flight"], 0 if width == "1" else 1)
-                        # Short blocks have proportionally larger rounding errors.
-                        delta = .005 + .0005 * calls / (block["seconds"] - .0005) / block["seconds"]
                     else:
                         self.assertGreaterEqual(block["seconds"], run["minimum_block_seconds"])
                         self.assertGreater(block["mean_in_flight"], int(width) * .8)
-                        delta = .01
+                    # Rate and elapsed time are rounded independently, to .01/s and .001s.
+                    delta = .005 + .0005 * calls / (block["seconds"] - .0005) / block["seconds"]
                     self.assertAlmostEqual(block["requests_s"], calls / block["seconds"], delta=delta)
                     self.assertLessEqual(block["mean_in_flight"], int(width))
                     self.assertEqual(len(block["p95_by_third_ms"]), 3)
-                    # In the short pilot a single call spanned the middle third.
-                    # A third with no new requests has no percentile.
+                    # Thirds group request starts. A long in-flight request
+                    # can span the whole middle third of a short block.
                     thirds = block["p95_by_third_ms"]
                     self.assertGreater(thirds[0], 0)
-                    for value in thirds[1:]:
-                        if value is None and pilot:
+                    for part, value in enumerate(thirds[1:], 1):
+                        if value is None and minimum_seconds == 3 and part == 1:
+                            span = block["seconds"] * 1000 / 3
+                            self.assertGreaterEqual(thirds[0], span)
+                            self.assertGreaterEqual(block["latency"]["tokio"]["p95_ms"], span)
+                        elif value is None and pilot:
                             self.assertEqual(width, "1")
                             self.assertEqual(calls, 44)
                             self.assertGreaterEqual(block["latency"]["tokio"]["p99_ms"],

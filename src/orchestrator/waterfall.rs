@@ -208,14 +208,9 @@ async fn run_waterfall_inner(
                 request.ranking_surface,
             )?;
         }
-        let mut top_score = search_response.hits.first().map(|hit| hit.score);
-        let mut top_score_normalized = top_score.map(crate::search::normalize_score);
-        let mut local_match_ratio = local_match_ratio(request.query, &search_response.hits);
-        if matches!(intent, QueryIntent::Code) && local_match_ratio == Some(0.0) {
+        let mut overlap = local_match_ratio(request.query, &search_response.hits);
+        if matches!(intent, QueryIntent::Code) && overlap == Some(0.0) {
             search_response.hits.clear();
-            top_score = None;
-            top_score_normalized = None;
-            local_match_ratio = Some(0.0);
         }
         if let Some(query) = search_response
             .meta
@@ -226,13 +221,28 @@ async fn run_waterfall_inner(
                 "relevance",
                 initial_count.saturating_sub(search_response.hits.len()),
             );
+            // Retry only an empty local search. Never override an LLM decision,
+            // a scoped diff, or a page that already passed the normal filters.
+            if search_response.hits.is_empty()
+                && request.ranking_surface == RankingSurface::Search
+                && request.limit > 0
+                && request.diff.is_none()
+                && !request.llm_filter_local_results
+            {
+                if let Some(hit) = request.indexer.recover_empty_page(query) {
+                    search_response.hits.push(hit);
+                    overlap = local_match_ratio(request.query, &search_response.hits);
+                }
+            }
         }
         crate::index::annotate_hits(&mut search_response.hits);
+        let top_score = search_response.hits.first().map(|hit| hit.score);
+        let top_score_normalized = top_score.map(crate::search::normalize_score);
         search_response.top_score = top_score;
         search_response.top_score_camel = top_score;
         search_response.top_score_normalized = top_score_normalized;
         search_response.top_score_normalized_camel = top_score_normalized;
-        (top_score, top_score_normalized, local_match_ratio)
+        (top_score, top_score_normalized, overlap)
     };
 
     if include_symbol_context && !request.skip_local_search {

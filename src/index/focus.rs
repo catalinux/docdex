@@ -76,8 +76,8 @@ impl WordCache {
 }
 
 // Focus::parse bounds its input to 160 bytes plus an optional question mark.
-// Only retain the body/path score, including negative evidence. Eligibility,
-// BM25, nominations and verification belong to the current request.
+// Retain the body/path score and the path and byte count of rejected
+// documents. Eligibility, BM25, nominations and verification stay live.
 #[derive(Default)]
 pub(super) struct ScoreCache(Mutex<VecDeque<Arc<QueryScores>>>);
 
@@ -85,6 +85,7 @@ pub(super) struct QueryScores {
     generation: u64,
     query: Box<str>,
     scores: Mutex<HashMap<DocAddress, Option<f32>>>,
+    rejected: Mutex<super::Unsupported>,
 }
 
 impl ScoreCache {
@@ -101,6 +102,7 @@ impl ScoreCache {
             generation,
             query: query.into(),
             scores: Mutex::default(),
+            rejected: Mutex::default(),
         });
         if queries.len() == MAX_QUERIES {
             queries.pop_front();
@@ -111,6 +113,22 @@ impl ScoreCache {
 }
 
 impl QueryScores {
+    pub(super) fn rejection(&self, address: DocAddress) -> Option<(usize, String)> {
+        self.rejected.lock().get(&address).cloned()
+    }
+
+    pub(super) fn remember_rejection(&self, address: DocAddress, bytes: usize, path: &str) {
+        // Bound path storage independently of the size of the source tree.
+        if path.len() <= 256 {
+            let mut entries = self.rejected.lock();
+            if entries.len() < MAX_SCORES {
+                entries
+                    .entry(address)
+                    .or_insert_with(|| (bytes, path.to_owned()));
+            }
+        }
+    }
+
     pub(super) fn get_or_compute(
         &self,
         address: DocAddress,
@@ -315,7 +333,7 @@ fn prefix(word: &str) -> usize {
 // Scan ASCII runs and camelCase boundaries together. Separators may be
 // multibyte, but each returned slice starts and ends with an ASCII letter.
 // The flag marks a camelCase or snake_case continuation of the previous word.
-fn words(text: &str) -> impl Iterator<Item = (&str, bool)> {
+pub(super) fn words(text: &str) -> impl Iterator<Item = (&str, bool)> {
     word_spans(text).map(|(_, word, joined)| (word, joined))
 }
 
@@ -919,6 +937,10 @@ mod tests {
         assert_eq!(scores.get_or_compute(hit, || Some(4.5)), Some(4.5));
         assert_eq!(scores.get_or_compute(miss, || None), None);
         let same = cache.for_query(1, "find TCP listener");
+        scores.remember_rejection(miss, 432, "noise.rs");
+        assert_eq!(same.rejection(miss), Some((432, "noise.rs".into())));
+        scores.remember_rejection(hit, 1, &"x".repeat(257));
+        assert!(same.rejection(hit).is_none());
         assert_eq!(same.get_or_compute(hit, || panic!("rescanned")), Some(4.5));
         assert_eq!(same.get_or_compute(miss, || panic!("rescanned")), None);
         for other in [
@@ -926,6 +948,7 @@ mod tests {
             cache.for_query(2, "find TCP listener"),
             ScoreCache::default().for_query(1, "find TCP listener"),
         ] {
+            assert!(other.rejection(miss).is_none());
             assert_eq!(other.get_or_compute(hit, || None), None);
             assert_eq!(other.get_or_compute(miss, || Some(2.0)), Some(2.0));
         }
@@ -937,8 +960,11 @@ mod tests {
         let first = cache.for_query(1, "first query here");
         for i in 0..MAX_SCORES as u32 {
             first.get_or_compute(DocAddress::new(0, i), || None);
+            first.remember_rejection(DocAddress::new(0, i), 10, "noise.rs");
         }
         let extra = DocAddress::new(0, MAX_SCORES as u32);
+        first.remember_rejection(extra, 10, "other.rs");
+        assert!(first.rejection(extra).is_none());
         assert_eq!(first.get_or_compute(extra, || Some(1.0)), Some(1.0));
         assert_eq!(first.scores.lock().len(), MAX_SCORES);
         for i in 0..MAX_QUERIES {
@@ -1694,6 +1720,15 @@ mod tests {
         assert!(initial.iter().any(|hit| hit.rel_path == "worker.rs"));
         assert!(initial.iter().any(|hit| hit.rel_path == "stats.rs"));
         assert_eq!(meta.omissions["insufficient_term_support"], 16);
+        assert!(!index
+            .focus_scores
+            .0
+            .lock()
+            .front()
+            .unwrap()
+            .rejected
+            .lock()
+            .is_empty());
         assert_eq!(meta.omissions["window_overflow_observed"], 1);
         let hashes = || {
             index

@@ -919,6 +919,169 @@ fara [negative confirmate](../../scripts/evaluation/c4_negatives.md).
 Inainte de activare verificam separat acel set si repetam masuratorile
 pe o masina dedicata.
 
+### C4 si recuperarea paginilor goale
+
+**28 decembrie 2026.** [Recuperarea](../../src/index/recovery.rs) se
+aplica in `focused` numai daca filtrarea locala a lasat pagina goala pe
+suprafata Search. Excludem cautarile pe diff, rescrierile de sintaxa,
+filtrarea cu model si indexurile criptate sau partiale. Pastram pagina
+initiala cand avem deja rezultate. Pe ruta individuala verificam cel mult
+16 candidati dintr-o a doua cautare lexicala. Acceptam un singur document
+verificat si ancoram fragmentul in liniile originale. Daca generatia s-a
+schimbat, abandonam recuperarea.
+
+Pentru nume compuse, verificam componentele in cale si intr-un fragment
+de cel mult zece linii. Pentru un nume descriptiv partial, cerem ambele
+capete ale numelui si cel putin trei componente in corp. Ignoram liniile
+de comentariu la calculul acestei potriviri. Pentru utilizarea unui tip
+cerem modulul in cale, apoi tipul si un camp numit in acelasi fragment.
+Pentru estimari verificam domeniul din cale, documentul de backlog si
+un tabel cu identificatori si intervale numerice. Cand unicul rezultat
+lexical a pierdut cuvantul cautat la scurtarea fragmentului, cautam
+linia care contine termenul intreg.
+
+**[Validare release](evidence/c4-recovery.json).** Am comparat `9052e845`
+(500af79) si `d840a67f` pe copii ale aceluiasi index de la `4d00743`,
+cu opt clienti si limita 10. Toate cele sase fisiere stabilite prin
+analiza anterioara apar acum pe prima pozitie. Am verificat fiecare
+fragment fata de liniile din sursa. Pentru testul de politica MCP,
+varianta intermediara a returnat un comentariu si apoi a combinat
+termeni din functii vecine. Varianta finala indica verificarile din
+`src/mcp_server/tests.rs`, liniile 543–546.
+
+Celelalte 498 de pagini Docdex au pastrat identificatorii, ordinea,
+scorurile, liniile si fragmentele. Toate cele 114 tinte istorice si 186
+de controale pozitive raman in Top 10. Cele opt controale negative au
+ramas goale. Cele sase cazuri de dezvoltare sunt raportate separat.
+Pastram etichetele originale si nu deducem intentia utilizatorului din
+prezenta sau absenta unui rezultat.
+
+**Tokio 1.50.0, prima varianta (`d840a67f`).** Toate cele 44 de pagini au ramas identice. Avem
+36/36 tinte in Top 10, dintre care 29 pe primul loc, si zero rezultate
+la cele opt controale negative. Paginile pozitive sar peste recuperare.
+Cele opt intrebari negative se termina cu `?`, deci verificarea sintaxei
+le respinge inainte de o noua cautare lexicala. Acest set verifica
+impactul asupra cautarilor existente. Nu masoara costul recuperarii
+unui nume eligibil.
+
+Am folosit [protocolul C4](../../scripts/evaluation/README.md#c4-tail-latency)
+pe masina partajata. Seria sustinuta are doua perechi de cel putin 60 s
+pe nivel si indexuri construite independent. Am repetat seria cu ordinea
+de pornire inversata. Dupa repaus avem 12 perechi
+de procese noi pe nivel, cu o secunda de asteptare si 44 de cereri pe
+proces. Confirmarea repeta acest protocol in 24 de perechi la patru
+clienti. Cele doua serii cu index comun alterneaza versiunile in 16
+perechi de cel putin 3 s pe nivel. Fiecare server foloseste o copie
+privata. Prima serie porneste referinta prima, iar seria inversata
+porneste candidatul primul si foloseste indexul lui.
+
+Tabelul arata referinta → candidat inclusiv la seria inversata.
+Percentilele includ toate apelurile din seria si nivelul respectiv.
+Debitul foloseste durata totala a blocurilor.
+
+| Serie | Clienti | p95 (ms) | p99 (ms) | Cereri/s |
+|---|---:|---:|---:|---:|
+| Sustinuta | 1 | 61,70 → 83,99 | 90,79 → 162,52 | 32,77 → 26,87 |
+| Sustinuta | 4 | 186,99 → 219,58 | 302,43 → 391,39 | 50,18 → 46,43 |
+| Sustinuta | 8 | 255,66 → 189,16 | 442,37 → 332,81 | 71,84 → 90,96 |
+| Sustinuta inversata | 1 | 116,13 → 145,62 | 192,61 → 211,85 | 22,34 → 20,01 |
+| Sustinuta inversata | 4 | 197,49 → 213,13 | 332,85 → 345,02 | 51,11 → 48,85 |
+| Sustinuta inversata | 8 | 382,76 → 311,21 | 691,96 → 543,38 | 55,96 → 64,59 |
+| Dupa repaus | 1 | 197,17 → 189,27 | 434,10 → 292,18 | 13,09 → 13,25 |
+| Dupa repaus | 4 | 306,53 → 208,31 | 712,52 → 892,29 | 34,49 → 38,35 |
+| Dupa repaus | 8 | 659,19 → 575,56 | 1612,36 → 620,58 | 38,50 → 52,64 |
+| Confirmare | 4 | 174,11 → 194,95 | 479,70 → 393,62 | 45,11 → 45,50 |
+| Index comun | 1 | 144,15 → 122,86 | 309,00 → 243,95 | 16,46 → 18,71 |
+| Index comun | 4 | 176,35 → 216,04 | 344,64 → 380,62 | 52,48 → 46,25 |
+| Index comun | 8 | 267,12 → 295,48 | 429,42 → 516,79 | 68,77 → 65,06 |
+| Index comun inversat | 1 | 69,96 → 64,64 | 158,51 → 163,06 | 33,97 → 35,03 |
+| Index comun inversat | 4 | 119,38 → 110,30 | 221,60 → 208,49 | 82,00 → 84,92 |
+| Index comun inversat | 8 | 174,42 → 179,23 | 326,67 → 308,19 | 107,03 → 110,25 |
+
+La patru clienti, cresterea p99 dupa repaus (+25,2%) nu s-a repetat
+in confirmarea de 24 de perechi (−17,9%). In confirmare, p95 agregat
+a crescut cu 12%, desi p95 a scazut in 16 dintre cele 24 de perechi.
+Cateva blocuri lente pot influenta mult valorile agregate.
+
+In cele 32 de perechi scurte pe nivel, am calculat variatia procentuala
+in fiecare pereche, apoi mediana. Un procent pozitiv indica o crestere
+a valorii masurate. Timpul CPU pe cerere provine din seria scurta
+cu ordinea inversata si include timpul utilizator si nucleu al serverului.
+
+| Clienti | p95 | p99 | Cereri/s | CPU/cerere (ms) |
+|---:|---:|---:|---:|---:|
+| 1 | −10,43% | −9,58% | +5,23% | 22,84 → 22,57 |
+| 4 | +0,09% | −3,01% | +0,04% | 17,83 → 18,25 |
+| 8 | +1,65% | −2,19% | −1,11% | 16,83 → 16,68 |
+
+**Problema sub sarcina sustinuta.** In toate cele patru perechi de
+cate un minut pe nivel, p95 a crescut la 1 si 4 clienti si a scazut
+la 8. La un client, debitul a scazut in fiecare pereche. Cele 116.028
+de apeluri din aceasta prima evaluare raman separat in raport.
+Pe doua treceri consecutive cu instrumentare, evaluarea candidatilor
+a consumat in medie 12,64 din 27,37 ms si 11,76 din 26,34 ms pe apel.
+
+**Reutilizarea respingerilor.** Pentru aceeasi cerere si aceeasi
+generatie Tantivy, pastram calea si numarul de octeti pentru cel mult
+160 de respingeri pe cerere si 256 de cereri pe index. O cale de peste
+256 de octeti nu intra in aceasta lista. Reutilizarea evita citirea
+documentului stocat si pastreaza verificarea politicii de cale.
+Nominalizarile compacte si pozitiile adaugate dupa fereastra de baza
+si perechile de termeni urmeaza evaluarea completa. Pentru paginile goale
+verificam in continuare existenta unui fisier respins inainte de a
+suprima completarea structurala.
+
+**Rezultate dupa optimizare (`1aeb69f4`).** Am repetat validarea
+fata de `9052e845`. Primele sase rezultate si fragmentele lor au trecut
+aceleasi verificari. Celelalte 498 de pagini Docdex si toate cele 44
+de pagini Tokio au ramas identice cu referinta. Cele doua serii
+sustinute folosesc acelasi protocol ca prima varianta. Pentru blocurile
+scurte am pornit referinta prima, cu 16 perechi pe nivel si copii
+private ale indexului ei. Timpul CPU pe cerere provine din procesele
+serverelor si exclude clientii. Nu am masurat CPU la pornirile noi.
+
+| Serie | Clienti | p95 (ms) | p99 (ms) | Cereri/s | CPU/cerere (ms) |
+|---|---:|---:|---:|---:|---:|
+| Sustinuta | 1 | 66,23 → 54,64 | 119,17 → 111,78 | 37,66 → 39,47 | 21,82 → 20,15 |
+| Sustinuta | 4 | 137,93 → 221,76 | 237,16 → 572,46 | 77,47 → 55,13 | 18,26 → 17,19 |
+| Sustinuta | 8 | 192,95 → 178,42 | 320,70 → 279,10 | 95,62 → 106,61 | 17,70 → 16,27 |
+| Inversata | 1 | 49,33 → 52,99 | 90,87 → 96,70 | 41,01 → 39,71 | 21,08 → 20,29 |
+| Inversata | 4 | 61,39 → 56,52 | 117,22 → 98,41 | 131,80 → 139,52 | 16,78 → 15,72 |
+| Inversata | 8 | 108,03 → 101,98 | 184,33 → 182,85 | 165,30 → 182,81 | 16,13 → 14,95 |
+| Dupa repaus | 1 | 47,67 → 50,09 | 70,97 → 73,85 | 37,31 → 37,81 | — |
+| Dupa repaus | 4 | 87,77 → 92,24 | 160,07 → 131,92 | 92,71 → 91,54 | — |
+| Dupa repaus | 8 | 147,81 → 145,40 | 374,43 → 299,90 | 107,01 → 105,58 | — |
+| Index comun | 1 | 37,75 → 32,15 | 65,15 → 49,19 | 50,92 → 55,40 | 20,88 → 19,20 |
+| Index comun | 4 | 58,21 → 55,75 | 104,01 → 120,70 | 137,66 → 138,87 | 16,70 → 15,88 |
+| Index comun | 8 | 104,28 → 93,75 | 219,84 → 206,41 | 167,14 → 174,96 | 15,77 → 14,98 |
+| Index comun inversat | 4 | 48,03 → 46,17 | 77,25 → 75,54 | 149,62 → 162,53 | 16,57 → 15,67 |
+
+**Interpretare.** Cele 206.404 apeluri includ toate blocurile. La opt
+clienti, in blocul scurt cu seed 61 al candidatului nu a inceput niciun
+apel in treimea din mijloc. P95 pentru acea treime este `null`. P99 pe
+bloc a fost 2.216,71 ms si numarul mediu de cereri in curs a fost 7,96.
+
+Timpul CPU pe cerere a scazut la toate nivelurile in ambele serii
+sustinute (3,7–8,1%). La opt clienti, debitul a crescut cu 11,5% si 10,6%.
+La un client, p95 a scazut cu 17,5% in prima serie si a crescut cu 7,4%
+in seria inversata. La patru clienti, p99 a crescut cu 141,4% in prima
+serie si a scazut cu 16,0% in seria inversata. Debitul referintei la acel
+nivel a variat intre 77,47 si 131,80 cereri/s.
+
+Cu index comun, p95 a scazut si debitul a crescut la toate nivelurile.
+La patru clienti, p99 agregat a crescut cu 16,0%, desi p99 pe bloc a
+scazut in 10 din 16 perechi. Am repetat independent cu 32 de perechi
+la patru clienti, pornind candidatul primul si copiind indexul lui.
+P95 a scazut cu 3,9%, p99 cu 2,2% si timpul CPU pe cerere cu 5,4%.
+Debitul a crescut cu 8,6%. Dupa repaus, p95 a crescut cu 5,1% la 1 si
+4 clienti si debitul a scazut cu 1,3% la 4 si 8 clienti.
+
+**Decizie.** Precizia masurata s-a pastrat. Reducerea de CPU se repeta,
+iar variatiile de latenta si debit depind de serie. Pastram `off`
+implicit. Pentru activare mai avem nevoie de o masina dedicata, negative
+reale confirmate si masurarea costului pentru cereri noi care declanseaza
+recuperarea.
+
 ### C4 si numele publice MCP
 
 **Proba exploratorie din 27 decembrie 2026.** La `64b6b09`, am ales cele 19 operatii consecutive din [rutarea MCP](../../src/mcp_server.rs#L1533) pana la [exportul DAG](../../src/mcp_server.rs#L2190). Pentru fiecare am urmarit apelul direct si am verificat definitia cu `docdex_symbols`. Tinta este fisierul care defineste functia apelata. Cele 57 de cautari individuale au folosit aceeasi generatie de index, cu `repo_only=true`, `compact=true` si limita 5.

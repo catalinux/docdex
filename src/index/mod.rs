@@ -9,6 +9,7 @@ mod focus;
 mod generated;
 mod generation;
 mod indexing_stats;
+mod recovery;
 pub use indexing_stats::IndexingRun;
 pub(crate) mod intent;
 pub(crate) mod pdf_text;
@@ -2296,6 +2297,22 @@ impl Indexer {
                 if let Some((bytes, path)) = rejected.and_then(|map| map.get(&addr)) {
                     return Ok(Candidate::Unsupported(*bytes, path.clone()));
                 }
+                // A compact nomination or a probe-only position can change
+                // how a score miss is handled. Only reuse ordinary rejections
+                // for this exact query on the same reader generation.
+                let ordinary = position < compact_start && !probes.compact.contains(&addr);
+                if ordinary {
+                    if let Some((bytes, path)) = focus_scores
+                        .as_ref()
+                        .and_then(|(_, scores)| scores.rejection(addr))
+                    {
+                        return Ok(if self.search_path(&path).is_some() {
+                            Candidate::Unsupported(bytes, path)
+                        } else {
+                            Candidate::Ineligible
+                        });
+                    }
+                }
                 let retrieved = match searcher.doc(addr) {
                     Ok(doc) => doc,
                     Err(err) => {
@@ -2369,6 +2386,9 @@ impl Indexer {
                         if let Some(weight) = weight {
                             score = weight * 3.0 + score * 0.1;
                         } else if declaration_line.is_none() && keyword_signal.is_none() {
+                            if ordinary {
+                                scores.remember_rejection(addr, bytes, &rel_path);
+                            }
                             return Ok(Candidate::Unsupported(bytes, rel_path));
                         }
                         if !self.live_path_allowed(&source) {

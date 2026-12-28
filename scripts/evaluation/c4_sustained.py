@@ -181,7 +181,8 @@ def compare(clients, groups, seconds, *, levels=LEVELS, rounds=2, restart=None):
     return result
 
 
-def evaluate(binaries, repo, history, seconds, *, levels=LEVELS, rounds=2, settle_ms=0):
+def evaluate(binaries, repo, history, seconds, *, levels=LEVELS, rounds=2, settle_ms=0,
+             same_index=False):
     hashes = {k: binary_digest(b) for k, b in binaries.items()}
     if len(set(hashes.values())) != 2:
         raise ValueError("expected two distinct builds")
@@ -189,7 +190,8 @@ def evaluate(binaries, repo, history, seconds, *, levels=LEVELS, rounds=2, settl
                   minimum_block_seconds=seconds, mode="focused", cutoff=10)
     with ExitStack() as stack:
         cold = seconds is None
-        templates = Path(stack.enter_context(tempfile.TemporaryDirectory())) if cold else None
+        if cold or same_index:
+            templates = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         servers = stack.enter_context(ExitStack())
 
         def start(build, width, **snapshot):
@@ -204,8 +206,14 @@ def evaluate(binaries, repo, history, seconds, *, levels=LEVELS, rounds=2, settl
             return connect_workers(first, width), paths
 
         clients = {}
-        for k in binaries:
-            clients[k], paths = start(k, max(levels), save_index=templates / k if cold else None)
+        for k in ("before", "after"):
+            if same_index and k == "after":
+                # The snapshot predates the first server opening its copy.
+                clients[k], paths = start(k, max(levels), restore_index=templates / "before")
+                report["same_index_per_pair"] = True
+            else:
+                clients[k], paths = start(k, max(levels),
+                                          save_index=templates / k if cold or same_index else None)
             print(k, "ready", flush=True)
         if history:
             if any(s["expected"] and s["expected"] not in paths for s in history):
@@ -252,12 +260,16 @@ def main():
     duration = parser.add_mutually_exclusive_group()
     duration.add_argument("--seconds", type=int, default=60, help="Minimum seconds per block")
     duration.add_argument("--cold", action="store_true", help="Restart before each single shuffled pass")
+    parser.add_argument("--same-index", action="store_true",
+                        help="Run both warm servers on private copies of the before index")
     parser.add_argument("--settle-ms", type=int, default=0,
                         help="Idle time after connecting clients and before each cold block")
     parser.add_argument("--clients", type=int, choices=LEVELS, help="Run only this concurrency level")
     parser.add_argument("--rounds", type=int, default=2, help="Even number of rounds per level")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.cold and args.same_index:
+        parser.error("--cold already uses a shared snapshot for each pair")
     if args.settle_ms < 0 or (args.settle_ms and not args.cold):
         parser.error("--settle-ms requires --cold and a nonnegative delay")
     if args.require_confirmed_negatives and not args.repo:
@@ -278,7 +290,7 @@ def main():
         with (nullcontext(sys.stdin) if args.queries == "-" else open(args.queries, encoding="utf8")) as lines:
             history = load_requests(lines, require_confirmed_negatives=args.require_confirmed_negatives)
         result = evaluate(binaries, repo, history, args.seconds, levels=levels, rounds=args.rounds,
-                          settle_ms=args.settle_ms)
+                          settle_ms=args.settle_ms, same_index=args.same_index)
         if args.require_confirmed_negatives:
             result["require_confirmed_negatives"] = True
     else:
@@ -289,7 +301,8 @@ def main():
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
                 archive.extractall(root, filter="data")
             result = evaluate(binaries, Path(root) / TOKIO, None, args.seconds,
-                              levels=levels, rounds=args.rounds, settle_ms=args.settle_ms)
+                              levels=levels, rounds=args.rounds, settle_ms=args.settle_ms,
+                              same_index=args.same_index)
     with args.out.open("x", encoding="utf8") as file:
         json.dump(result, file, indent=2)
         file.write("\n")
