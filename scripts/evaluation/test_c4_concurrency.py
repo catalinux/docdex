@@ -11,11 +11,35 @@ from unittest.mock import Mock, patch
 from c4_concurrency import (check_probe_limits, compare_pages, connect_workers, diagnose_misses,
                             evaluate, load_requests, main, measure, percentile, quality, replay, search)
 from daemon import serve
-from c4_negative_audit import audit
+from c4_negative_audit import audit, replay_unjudged
+from checkout import digest
+from compare_identifiers import REVISION
 from validate_c4 import EVIDENCE, TOKIO, check_history_report, history_latency
 
 
 class ConcurrentSearchTests(unittest.TestCase):
+    def test_unjudged_replay_counts_presence_without_publishing_queries(self):
+        samples = load_requests(['{"query":"ab","expected":"a.rs"}', '{"query":"cd","expected":null}',
+                                 '{"query":"private one"}', '{"query":"private two"}',
+                                 '{"query":"private three"}', '{"query":"private four"}',
+                                 '{"query":"private five"}'])
+        paths = digest(["a.rs"])
+        with (patch("c4_negative_audit.subprocess") as git,
+              patch("c4_negative_audit.serve") as server,
+              patch("c4_negative_audit.indexed_paths", return_value=["a.rs"]),
+              patch("c4_negative_audit.binary_digest", return_value="release"),
+              patch("c4_negative_audit.search") as query):
+            git.check_output.side_effect = [REVISION, b""]
+            query.side_effect = [((0, n, "page"), 0, 1) for n in (0, 1, 0, 2, 0, 0, 0, 4, 1, 3)]
+            report = replay_unjudged(Path("release"), Path("."), samples, paths)
+        self.assertEqual([call.args[2] for call in server.call_args_list], ["off", "focused"])
+        self.assertEqual(server.call_args_list[0].kwargs["save_index"],
+                         server.call_args_list[1].kwargs["restore_index"])
+        self.assertEqual([call.args[1] for call in query.call_args_list], samples[2:] * 2)
+        self.assertEqual(report, dict(binary_sha256="release", paths_digest=paths, cutoff=10,
+                                      both_empty=1, both_nonempty=1, only_off_nonempty=1,
+                                      only_focused_nonempty=2))
+
     def test_candidate_audit_keeps_unjudged_rows_and_checks_aliases(self):
         samples = load_requests(map(json.dumps, [
             {"query": "known_target", "expected": "code.rs"},

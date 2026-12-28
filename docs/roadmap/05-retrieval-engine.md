@@ -830,6 +830,95 @@ scorurile, liniile si fragmentele. Toate cele 336 de tinte etichetate
 au ramas in Top 10. Cele 16 controale negative au ramas goale, iar cele
 196 de cereri neetichetate contribuie doar la stabilitate si performanta.
 
+### C4 la 1, 4 si 8 clienti
+
+**28 decembrie 2026.** [Raportul de validare](evidence/c4-final.json)
+compara executabilele Windows release `00de5f5b` (ded4487) si `9052e845`
+(d45385b) in modul `focused`. Folosim aceleasi 44 de cereri Tokio 1.50.0
+prin `docdex_search`, cu limita 10. Alternam ordinea executabilelor si a
+nivelurilor de concurenta. Calculam percentilele pe apelurile individuale
+din fiecare serie si debitul pe durata totala, inclusiv ultimele raspunsuri.
+
+**Sarcina sustinuta.** Dupa incalzire am masurat 31.020 de apeluri in
+doua runde cu blocuri de minimum 60 s. Valorile sunt inainte → dupa.
+
+| Clienti | p95 (ms) | p99 (ms) | Cereri/s |
+|---:|---:|---:|---:|
+| 1 | 94,84 → 28,93 | 989,03 → 877,62 | 16,47 → 24,66 |
+| 4 | 263,13 → 100,41 | 2.770,12 → 176,88 | 25,65 → 89,27 |
+| 8 | 623,30 → 518,94 | 2.362,58 → 1.776,12 | 36,26 → 45,83 |
+
+P99 agregat a scazut cu 11,3%, 93,6% si 24,8%. Masina a fost partajata,
+cu CPU la 100% la o verificare spre final. La patru clienti, p99 al
+referintei a variat intre 324 si 9.616 ms. La un client, in runda a doua,
+p99 a crescut de la 5.349 la 6.808 ms. La opt clienti, p99 a scazut in
+ambele runde, dar p95 a crescut in a doua. Numarul de treceri complete
+variaza cu viteza, deci blocurile lente contribuie cu mai putine apeluri
+la percentilele agregate. Castigurile nu sunt garantate pe o masina dedicata.
+
+Am pastrat separat pilotul de patru runde cu blocuri de minimum 12 s.
+P99 la 1, 4 si 8 clienti a fost 218,06 → 109,51, 351,52 → 181,18 si
+612,09 → 267,96 ms. In ultimul bloc al referintei la un client, un apel
+de 8,61 s a traversat treimea centrala a blocului de 13,54 s. In acel
+interval nu a inceput niciun apel, deci p95 pe interval este `null`.
+
+**Dupa repaus.** Fiecare bloc porneste un proces nou pe o copie privata
+a indexului comun perechii. Asteptam o secunda dupa conectare. Cele 12
+perechi pe nivel dau 528 de apeluri pe versiune si nivel.
+
+| Clienti | p95 (ms) | p99 (ms) | Cereri/s |
+|---:|---:|---:|---:|
+| 1 | 43,18 → 34,99 | 55,93 → 44,99 | 35,91 → 43,42 |
+| 4 | 110,20 → 67,80 | 188,00 → 116,99 | 74,97 → 104,87 |
+| 8 | 165,93 → 97,10 | 240,59 → 560,22 | 89,20 → 122,19 |
+
+La opt clienti, p99 a crescut cu 132,8%. Toate apelurile peste 500 ms
+apartin primului bloc al candidatului. Maximul acelui bloc este 620,05 ms,
+iar in celelalte 11 blocuri ale candidatului maximul ramane sub 144 ms.
+Cu 44 de apeluri pe bloc, p99 al unui bloc este maximul. Pentru cele
+528 de apeluri, p99 este al saselea cel mai lent raspuns.
+
+**Confirmare la opt clienti.** Am repetat independent aceeasi proba dupa
+repaus cu 32 de perechi (1.408 apeluri pe versiune). P99 a scazut de la
+877,85 la 789,79 ms (10,0%), p95 de la 463,23 la 247,33 ms, iar debitul
+a crescut de la 46,93 la 71,97 cereri/s. Maximul pe bloc a scazut in 26
+din 32 de perechi. Cresterea p99 din seria de 12 perechi nu s-a repetat.
+Variatia mare intre serii, inclusiv pentru referinta, lasa deschisa
+verificarea stabilitatii pe o masina dedicata.
+
+**Cereri reale.** Am reprodus [auditul](evidence/c4-negative-audit.json)
+pe cele 790 de fisiere de la `4d00743` si cele 310 cereri originale.
+Doua dintre cele 20 de cautari cu un singur identificator fara verdict
+nu au o potrivire nici dupa normalizare. Ambele au corespondente in cod.
+Testul `serialized_tools_match_policy_with_and_without_client_capabilities`
+verifica unicitatea si acoperirea catalogului MCP in `src/mcp_server/tests.rs`.
+Ramura `SourceLanguage::Vue` din `src/symbols.rs` apeleaza
+`vue::extract_symbols` din `src/symbols/vue.rs`. Niciuna nu poate servi
+drept exemplu confirmat de cautare fara raspuns.
+
+Am rulat cele 196 de cereri fara verdict prin `off` si `focused` pe
+acelasi index, cu executabilul `9052e845` si limita 10. Ambele moduri
+au returnat rezultate pentru 189 de cereri. Sase au ramas goale in ambele
+moduri si una a primit rezultate numai in `focused`. Nicio pagina cu
+rezultate in `off` nu a devenit goala in `focused`.
+
+Am repetat separat cele sapte cautari fara rezultat in `off`. Primul
+rezultat nou din `focused`, `src/index/generated.rs`, implementeaza
+clasificarea cautata. Pentru toate cele sase pagini goale exista surse
+plauzibile la revizia fixata. Pe langa testul MCP si extractorul Vue,
+am identificat `SessionEntry` in `src/mcp_proxy.rs`, pasajul despre ordinea
+retrogradarii in `docs/roadmap/05-retrieval-engine.md`, estimarile pe
+taskuri in `docs/roadmap/13-implementation-backlog.md` si limitele trimise
+prin `WaterfallRequest` in `src/api/v1/chat.rs`. Sunt posibile ratari.
+Pastram cele 196 de cereri fara verdict si nu publicam textul lor.
+
+**Decizie.** Modul implicit ramane `off`. Cele opt controale negative Tokio
+au ramas goale, iar toate cele 36 de tinte au ramas in Top 10, dintre care
+29 pe prima pozitie. Nu putem estima rata de fals pozitive pe trafic real
+fara [negative confirmate](../../scripts/evaluation/c4_negatives.md).
+Inainte de activare verificam separat acel set si repetam masuratorile
+pe o masina dedicata.
+
 ### C4 si numele publice MCP
 
 **Proba exploratorie din 27 decembrie 2026.** La `64b6b09`, am ales cele 19 operatii consecutive din [rutarea MCP](../../src/mcp_server.rs#L1533) pana la [exportul DAG](../../src/mcp_server.rs#L2190). Pentru fiecare am urmarit apelul direct si am verificat definitia cu `docdex_symbols`. Tinta este fisierul care defineste functia apelata. Cele 57 de cautari individuale au folosit aceeasi generatie de index, cu `repo_only=true`, `compact=true` si limita 5.

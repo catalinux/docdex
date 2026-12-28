@@ -40,3 +40,17 @@ A missing spelling can still describe a real symbol. Check the original
 intent, aliases and related implementations independently of search results.
 Only mark a row in a separate replay if every result would be wrong. Leave
 ambiguous requests unjudged and exclude synthetic probes from real negatives.
+
+To check how often unjudged searches return results, use a clean checkout
+of the pinned revision and add the release binary to the audit.
+
+    python -B scripts/evaluation/c4_negative_audit.py --repo "$CORPUS" --queries "$PRIVATE_JSONL" --binary "$BINARY"
+
+The optional replay searches only the unjudged rows, once per mode, with
+the same index snapshot and a limit of ten hits. It checks the indexed
+paths against the historical report. The four counts under
+`unjudged_replay` distinguish empty pages in both modes, hits in both
+modes, and hits only in `off` or only in `focused`. They measure response
+presence. A nonempty page may be relevant and an empty page may be a miss.
+Keep the original labels and use the strict protocol above for confirmed
+negative examples.

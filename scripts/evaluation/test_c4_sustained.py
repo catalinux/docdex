@@ -281,6 +281,35 @@ class EvidenceTests(unittest.TestCase):
                 count = ref["levels"]["8"]["before"]["blocks"][0]["refill"]["n"]
                 self.assertEqual(run["levels"]["8"]["before"]["refill"]["n"], count * rounds)
 
+    def test_final_tokio_replays_and_private_history_audit(self):
+        evidence = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence"
+        ref = json.loads((evidence / "c4-tail.json").read_bytes())["ready"]
+        report = json.loads((evidence / "c4-final.json").read_bytes())
+        for series, seconds, rounds in (("pilot", 12, 4), ("sustained", 60, 2),
+                                        ("ready", None, 12), ("confirmation", None, 32)):
+            run = report[series]
+            for key in ("binary_sha256", "corpus", "paths_digest", "mode", "cutoff", "quality"):
+                self.assertEqual(run[key], ref["tokio"][key])
+            self.assertEqual(run["minimum_block_seconds"], seconds)
+            if seconds is None:
+                for key in ("group_digests", "refill_digests", "settle_ms"):
+                    self.assertEqual(run[key], ref["tokio"][key])
+            widths = {"8"} if series == "confirmation" else {"1", "4", "8"}
+            self.check_blocks(run, {"tokio": 44}, widths, rounds,
+                              cold=seconds is None, pilot=series == "pilot")
+
+        audit = report["history"]
+        baseline = json.loads((evidence / "c4-negative-audit.json").read_bytes())
+        self.assertEqual({k: audit[k] for k in baseline}, baseline)
+        replay = audit["unjudged_replay"]
+        self.assertEqual(replay["binary_sha256"], ref["docdex"]["binary_sha256"]["after"])
+        self.assertEqual(replay["paths_digest"], ref["docdex"]["paths_digest"])
+        self.assertEqual(replay["cutoff"], 10)
+        fields = {"both_empty", "both_nonempty", "only_off_nonempty", "only_focused_nonempty"}
+        self.assertEqual(replay.keys(), fields | {"binary_sha256", "paths_digest", "cutoff"})
+        self.assertTrue(all(type(replay[k]) is int and replay[k] >= 0 for k in fields))
+        self.assertEqual(sum(replay[k] for k in fields), baseline["counts"]["unjudged"])
+
     def check_replay(self, reference, candidate, *, cold=False, settle_ms=0):
         evidence = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence"
         prior = json.loads((evidence / reference).read_text(encoding="utf8"))
@@ -308,7 +337,7 @@ class EvidenceTests(unittest.TestCase):
                 rounds = {"tokio": 32 if settle_ms else 64, "docdex": 24}
             self.check_blocks(run, sizes, {"8"}, rounds[corpus], cold=cold)
 
-    def check_blocks(self, run, sizes, widths, rounds, *, cold=False):
+    def check_blocks(self, run, sizes, widths, rounds, *, cold=False, pilot=False):
         labels = sizes.keys()
         if cold:
             self.assertIsNone(run["minimum_block_seconds"])
@@ -322,7 +351,7 @@ class EvidenceTests(unittest.TestCase):
             if "history" in sizes:
                 self.assertEqual(run["group_digests"]["history"], run["workload_digest"])
         else:
-            self.assertGreaterEqual(run["minimum_block_seconds"], 60)
+            self.assertGreaterEqual(run["minimum_block_seconds"], 12 if pilot else 60)
         self.assertEqual(set(run["levels"]), widths)
         for width, builds in run["levels"].items():
             self.assertEqual(set(builds), {"before", "after"})
@@ -346,7 +375,7 @@ class EvidenceTests(unittest.TestCase):
                     if cold:
                         self.assertEqual(block["passes"], 1)
                         self.assertGreater(block["seconds"], 0)
-                        self.assertGreater(block["mean_in_flight"], 1)
+                        self.assertGreater(block["mean_in_flight"], 0 if width == "1" else 1)
                         # Short blocks have proportionally larger rounding errors.
                         delta = .005 + .0005 * calls / (block["seconds"] - .0005) / block["seconds"]
                     else:
@@ -356,7 +385,18 @@ class EvidenceTests(unittest.TestCase):
                     self.assertAlmostEqual(block["requests_s"], calls / block["seconds"], delta=delta)
                     self.assertLessEqual(block["mean_in_flight"], int(width))
                     self.assertEqual(len(block["p95_by_third_ms"]), 3)
-                    self.assertTrue(all((cold and x is None) or x > 0 for x in block["p95_by_third_ms"]))
+                    # In the short pilot a single call spanned the middle third.
+                    # A third with no new requests has no percentile.
+                    thirds = block["p95_by_third_ms"]
+                    self.assertGreater(thirds[0], 0)
+                    for value in thirds[1:]:
+                        if value is None and pilot:
+                            self.assertEqual(width, "1")
+                            self.assertEqual(calls, 44)
+                            self.assertGreaterEqual(block["latency"]["tokio"]["p99_ms"],
+                                                    block["seconds"] * 1000 / 3)
+                        elif not (cold and value is None):
+                            self.assertGreater(value, 0)
                     self.assertEqual(set(block["latency"]), set(labels))
                     for label in labels:
                         self.assertEqual(block["latency"][label]["n"], sizes[label] * block["passes"])

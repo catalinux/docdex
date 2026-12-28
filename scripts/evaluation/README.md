@@ -422,6 +422,17 @@ comparison against the previous commit for 96 pairs. Keep the original
 44-request block has a p99 equal to its maximum, so a count of block wins
 alone does not establish an improvement in the pooled percentile.
 
+The [C4 validation report](../../docs/roadmap/evidence/c4-final.json)
+uses the same two releases as the `ready` Tokio comparison in the tail
+report. Run the Tokio command above without a client filter for each
+series, writing separate files. The `pilot` uses `--seconds 12 --rounds 4`,
+`sustained` uses `--seconds 60 --rounds 2` and `ready` replaces the duration
+with `--cold --settle-ms 1000 --rounds 12`. For `confirmation` repeat the
+cold run with `--clients 8 --rounds 32` and the same idle interval. Compare
+each series separately, keeping all outliers.
+The `history` entry comes from the [private audit](c4_negatives.md#review-the-historical-sample)
+with the candidate binary. Only aggregate counts and fingerprints belong in Git.
+
 ### T11 watcher-free report validation
 
 Run the [reconciliation test](../../docs/roadmap/16-consolidation-plan.md#t11-reconciliere-fara-watcher) in WSL and native Linux at the same revision. Use a fresh directory per platform and keep the revision with the evidence. The test detects WSL from the kernel release. A native Linux CI artifact for the same SHA can supply the Linux report.
