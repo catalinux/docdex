@@ -35,7 +35,7 @@ use anyhow::{anyhow, Context, Result};
 use fs4::FileExt;
 use ignore_rules::{build_ignore_matcher, IgnoreMatcher};
 use once_cell::sync::Lazy;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use regex::Regex;
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -360,11 +360,12 @@ pub struct Indexer {
     freshness: Arc<generation::FreshnessCache>,
     query_snippets: Arc<QuerySnippetCache>,
     focus_scores: Arc<focus::ScoreCache>,
+    focus_words: Arc<Mutex<focus::WordCache>>,
     #[cfg(test)]
     evidence_hashes: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
     pub(crate) reference_scans: Arc<std::sync::atomic::AtomicUsize>,
-    file_stamps: Arc<Mutex<Option<BTreeMap<String, FileStamp>>>>,
+    file_stamps: Arc<RwLock<Option<BTreeMap<String, FileStamp>>>>,
     _lifecycle_lock: Arc<File>,
 }
 
@@ -712,16 +713,26 @@ pub enum QueryRewrite {
 enum LexicalPass<'a> {
     Regular,
     Shadow(&'a std::collections::HashSet<&'a str>),
-    Initial(&'a mut HashMap<DocAddress, usize>),
-    Refill(&'a HashMap<DocAddress, usize>),
+    Initial(usize),
+    Refill(&'a HashMap<DocAddress, usize>, &'a FocusProbes),
 }
 
-// Bound parallelism across all repositories. Small windows and hosts without
-// spare workers can still use the same evaluator on the calling thread.
+// These bounded probes are independent of the requested BM25 window. Keep
+// even addresses already present in that window, so a refill can merge them
+// against its own top docs without changing order or declaration checks.
+#[derive(Default)]
+struct FocusProbes {
+    pairs: Vec<DocAddress>,
+    compact: Vec<DocAddress>,
+    keywords: Vec<DocAddress>,
+}
+
+// Share the budget between initial scans and refills across all repositories.
+// Busy workers queue more windows instead of spilling scans onto async callers.
 fn candidate_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
-        let workers = std::thread::available_parallelism().ok()?.get().min(4);
+        let workers = std::thread::available_parallelism().ok()?.get().min(8);
         if workers < 2 {
             return None;
         }
@@ -732,6 +743,21 @@ fn candidate_pool() -> Option<&'static rayon::ThreadPool> {
             .ok()
     })
     .as_ref()
+}
+
+fn evaluate_window<T: Send>(
+    pool: &rayon::ThreadPool,
+    docs: &[(f32, DocAddress)],
+    evaluate: impl Fn((usize, &(f32, DocAddress))) -> T + Send + Sync,
+) -> Vec<T> {
+    use rayon::prelude::*;
+    pool.install(|| {
+        docs.par_iter()
+            .enumerate()
+            .with_min_len(4)
+            .map(evaluate)
+            .collect()
+    })
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1212,11 +1238,12 @@ impl Indexer {
             freshness: Arc::default(),
             query_snippets: Arc::default(),
             focus_scores: Arc::default(),
+            focus_words: Arc::default(),
             #[cfg(test)]
             evidence_hashes: Arc::default(),
             #[cfg(test)]
             reference_scans: Arc::default(),
-            file_stamps: Arc::new(Mutex::new(file_stamps)),
+            file_stamps: Arc::new(RwLock::new(file_stamps)),
             _lifecycle_lock: lifecycle_lock,
         })
     }
@@ -1567,7 +1594,7 @@ impl Indexer {
         if self.symbols_store.is_some() {
             self.write_impact_graph(impact_edges.into_iter().collect(), impact_diagnostics)?;
         }
-        *self.file_stamps.lock() = Some(stamps);
+        *self.file_stamps.write() = Some(stamps);
         self.publish_generation()?;
         if let Err(err) = self.ensure_run_tests_config() {
             warn!(
@@ -1761,7 +1788,7 @@ impl Indexer {
                 ingest.impact_diagnostics,
             )?;
         }
-        if let Some(stamps) = self.file_stamps.lock().as_mut() {
+        if let Some(stamps) = self.file_stamps.write().as_mut() {
             stamps.insert(rel, stamp);
         }
         Ok(())
@@ -1802,7 +1829,7 @@ impl Indexer {
         if self.symbols_store.is_some() {
             self.remove_impact_edges_for_file(&rel)?;
         }
-        if let Some(stamps) = self.file_stamps.lock().as_mut() {
+        if let Some(stamps) = self.file_stamps.write().as_mut() {
             stamps.remove(&rel);
         }
         if publish {
@@ -1884,27 +1911,21 @@ impl Indexer {
         let _operation = crate::resources::Operation::enter(&self.repo_root, "search");
         let ((mut hits, mut meta), generation) = self.observe_generation(|| {
             let mode = generated::Mode::configured();
-            let pinned = (mode == generated::Mode::Focused && refill_limit > limit)
-                .then(|| self.reader.searcher());
-            let mut rejected = HashMap::new();
-            let page = |size, pass: LexicalPass<'_>| match &pinned {
-                Some(searcher) => self.lexical_search(searcher, query, size, mode, pass),
-                None => self.search_with_mode(query, size, mode),
-            };
-            let initial = page(limit, LexicalPass::Initial(&mut rejected))?;
+            if mode == generated::Mode::Focused && refill_limit > limit && limit > 0 {
+                return self.lexical_search(
+                    &self.reader.searcher(),
+                    query,
+                    limit,
+                    mode,
+                    LexicalPass::Initial(refill_limit),
+                );
+            }
+            let initial = self.search_with_mode(query, limit, mode)?;
             if initial.0.len() >= limit || refill_limit <= limit {
                 return Ok(initial);
             }
-            // The normalized pair has a fixed window. If neither the original
-            // query nor the ranked page was capped, a larger limit adds nothing.
-            if pinned.is_some()
-                && !initial.1.omissions.contains_key("window_overflow_observed")
-                && !initial.1.omissions.contains_key("lexical_cutoff")
-            {
-                return Ok(initial);
-            }
             let _refill = crate::search::timing::phase("lexical_refill");
-            match page(refill_limit, LexicalPass::Refill(&rejected)) {
+            match self.search_with_mode(query, refill_limit, mode) {
                 Ok(refilled) => Ok(refilled),
                 Err(err) => {
                     warn!(target: "docdexd", error = ?err, requested_limit = limit, refill_limit,
@@ -1973,7 +1994,7 @@ impl Indexer {
         query: &str,
         limit: usize,
         mode: generated::Mode,
-        mut pass: LexicalPass<'_>,
+        pass: LexicalPass<'_>,
     ) -> Result<(Vec<Hit>, SearchQueryMeta)> {
         let shadow_verified = match &pass {
             LexicalPass::Shadow(verified) => Some(*verified),
@@ -2046,11 +2067,6 @@ impl Indexer {
         // Only the original parsed query can prove that each required clause matched.
         let is_conjunction = matches!(query_meta.rewrite, QueryRewrite::None)
             && is_conjunctive_query(&parser, raw, tantivy_query.as_ref());
-        let snippet_generator = if shadow_verified.is_none() {
-            self.make_snippet_generator(searcher, tantivy_query.as_ref())
-        } else {
-            None
-        };
         if limit == 0 {
             return Ok((Vec::new(), query_meta));
         }
@@ -2093,53 +2109,10 @@ impl Indexer {
             (plan, scores)
         });
         let original_len = top_docs.len();
-        if let Some(plan) = &focus {
-            let mut seen: std::collections::HashSet<_> =
-                top_docs.iter().map(|(_, addr)| *addr).collect();
-            let pair = plan.pair();
-            for terms in std::iter::once(&pair).chain(plan.subject_pair.as_ref()) {
-                let pair = parser.parse_query(terms)?;
-                for (_, addr) in searcher.search(&pair, &TopDocs::with_limit(32))? {
-                    if seen.insert(addr) {
-                        // Scores from a second query are not on the original BM25 scale.
-                        top_docs.push((0.0, addr));
-                    }
-                }
-            }
-        }
-        let compact_start = top_docs.len();
-        let mut compact_docs = std::collections::HashSet::new();
         let phrase = focus
             .as_ref()
             .and_then(|plan| plan.question_name.as_deref())
             .unwrap_or(raw);
-        if focused
-            && matches!(kind, "description" | "error")
-            && matches!(query_meta.rewrite, QueryRewrite::None)
-            && !is_conjunction
-        {
-            if let Some(name) = focus::compact_term(phrase) {
-                let lookup = tantivy::query::TermQuery::new(
-                    Term::from_field_text(self.body_field, &name),
-                    tantivy::schema::IndexRecordOption::Basic,
-                );
-                // The default tokenizer splits underscores. Adjacency nominates
-                // candidates only, the stored declaration must still match.
-                let tokens = phrase
-                    .split_ascii_whitespace()
-                    .map(|w| Term::from_field_text(self.body_field, &w.to_ascii_lowercase()))
-                    .collect();
-                let adjacent = tantivy::query::PhraseQuery::new(tokens);
-                for query in [&lookup as &dyn tantivy::query::Query, &adjacent] {
-                    for (_, addr) in searcher.search(query, &TopDocs::with_limit(16))? {
-                        compact_docs.insert(addr);
-                        if !top_docs.iter().any(|(_, doc)| *doc == addr) {
-                            top_docs.push((0.0, addr));
-                        }
-                    }
-                }
-            }
-        }
         let keywords = if focused
             && kind == "description"
             && !is_conjunction
@@ -2149,69 +2122,119 @@ impl Indexer {
         } else {
             None
         };
-        let keyword_start = top_docs.len();
-        if let Some(hints) = &keywords {
-            let mut nominate = |q: &dyn Query, cap| -> Result<bool> {
-                let docs = searcher.search(q, &TopDocs::with_limit(cap))?;
-                let full = docs.len() == cap;
-                for (_, addr) in docs {
-                    if !top_docs.iter().any(|(_, doc)| *doc == addr) {
-                        top_docs.push((0.0, addr));
+        let mut collected = FocusProbes::default();
+        let probes = if let LexicalPass::Refill(_, probes) = pass {
+            probes
+        } else {
+            if let Some(plan) = &focus {
+                let pair = plan.pair();
+                for terms in std::iter::once(&pair).chain(plan.subject_pair.as_ref()) {
+                    let pair = parser.parse_query(terms)?;
+                    for (_, addr) in searcher.search(&pair, &TopDocs::with_limit(32))? {
+                        collected.pairs.push(addr);
                     }
                 }
-                Ok(full)
-            };
-            for name in hints.names.iter().take(2) {
-                let mut terms: Vec<_> = name
-                    .split('_')
-                    .filter(|w| !w.is_empty())
-                    .map(|w| Term::from_field_text(self.body_field, &w.to_ascii_lowercase()))
-                    .collect();
-                let full = if terms.len() > 1 {
-                    nominate(&tantivy::query::PhraseQuery::new(terms.clone()), 16)?
-                } else {
-                    nominate(
-                        &tantivy::query::TermQuery::new(
-                            terms[0].clone(),
-                            tantivy::schema::IndexRecordOption::Basic,
-                        ),
-                        16,
-                    )?
-                };
-                // Frequent calls can crowd out a definition. A declaration
-                // probe still has to pass the exact name and line checks.
-                if full {
-                    terms.insert(0, Term::from_field_text(self.body_field, "fn"));
-                    nominate(&tantivy::query::PhraseQuery::new(terms), 8)?;
-                }
             }
-            if hints.names.is_empty() {
-                // Paths are indexed as whole strings. Bound both the manifest
-                // scan and exact probes, and release the lock before I/O.
-                let mut buckets: [Vec<String>; 4] = Default::default();
-                if let Some(files) = self.file_stamps.lock().as_ref() {
-                    for path in files.keys().take(8192) {
-                        let priority = hints.priority(path);
-                        if priority > 0 {
-                            let bucket = &mut buckets[priority as usize - 1];
-                            if bucket.len() < 12 {
-                                bucket.push(path.clone());
-                            }
+            if focused
+                && matches!(kind, "description" | "error")
+                && matches!(query_meta.rewrite, QueryRewrite::None)
+                && !is_conjunction
+            {
+                if let Some(name) = focus::compact_term(phrase) {
+                    let lookup = tantivy::query::TermQuery::new(
+                        Term::from_field_text(self.body_field, &name),
+                        tantivy::schema::IndexRecordOption::Basic,
+                    );
+                    // The default tokenizer splits underscores. Adjacency nominates
+                    // candidates only, the stored declaration must still match.
+                    let tokens = phrase
+                        .split_ascii_whitespace()
+                        .map(|w| Term::from_field_text(self.body_field, &w.to_ascii_lowercase()))
+                        .collect();
+                    let adjacent = tantivy::query::PhraseQuery::new(tokens);
+                    for query in [&lookup as &dyn tantivy::query::Query, &adjacent] {
+                        for (_, addr) in searcher.search(query, &TopDocs::with_limit(16))? {
+                            collected.compact.push(addr);
                         }
                     }
                 }
-                for path in buckets.into_iter().rev().flatten().take(24) {
-                    let term = Term::from_field_text(self.doc_id_field, &path);
-                    nominate(
-                        &tantivy::query::TermQuery::new(
-                            term,
-                            tantivy::schema::IndexRecordOption::Basic,
-                        ),
-                        1,
-                    )?;
+            }
+            if let Some(hints) = &keywords {
+                let mut nominate = |q: &dyn Query, cap| -> Result<bool> {
+                    let docs = searcher.search(q, &TopDocs::with_limit(cap))?;
+                    let full = docs.len() == cap;
+                    collected
+                        .keywords
+                        .extend(docs.into_iter().map(|(_, addr)| addr));
+                    Ok(full)
+                };
+                for name in hints.names.iter().take(2) {
+                    let mut terms: Vec<_> = name
+                        .split('_')
+                        .filter(|w| !w.is_empty())
+                        .map(|w| Term::from_field_text(self.body_field, &w.to_ascii_lowercase()))
+                        .collect();
+                    let full = if terms.len() > 1 {
+                        nominate(&tantivy::query::PhraseQuery::new(terms.clone()), 16)?
+                    } else {
+                        nominate(
+                            &tantivy::query::TermQuery::new(
+                                terms[0].clone(),
+                                tantivy::schema::IndexRecordOption::Basic,
+                            ),
+                            16,
+                        )?
+                    };
+                    // Frequent calls can crowd out a definition. A declaration
+                    // probe still has to pass the exact name and line checks.
+                    if full {
+                        terms.insert(0, Term::from_field_text(self.body_field, "fn"));
+                        nominate(&tantivy::query::PhraseQuery::new(terms), 8)?;
+                    }
+                }
+                if hints.names.is_empty() {
+                    // Paths are indexed as whole strings. Bound both the manifest
+                    // scan and exact probes, and release the lock before I/O.
+                    let mut buckets: [Vec<String>; 4] = Default::default();
+                    if let Some(files) = self.file_stamps.read().as_ref() {
+                        for path in files.keys().take(8192) {
+                            let priority = hints.priority(path);
+                            if priority > 0 {
+                                let bucket = &mut buckets[priority as usize - 1];
+                                if bucket.len() < 12 {
+                                    bucket.push(path.clone());
+                                }
+                            }
+                        }
+                    }
+                    for path in buckets.into_iter().rev().flatten().take(24) {
+                        let term = Term::from_field_text(self.doc_id_field, &path);
+                        nominate(
+                            &tantivy::query::TermQuery::new(
+                                term,
+                                tantivy::schema::IndexRecordOption::Basic,
+                            ),
+                            1,
+                        )?;
+                    }
                 }
             }
-        }
+            &collected
+        };
+        // Recompute nomination boundaries against each BM25 window. No
+        // secondary score is comparable to the original BM25 scores.
+        let mut merge = |docs: &[DocAddress]| {
+            let start = top_docs.len();
+            for &addr in docs {
+                if !top_docs.iter().any(|(_, doc)| *doc == addr) {
+                    top_docs.push((0.0, addr));
+                }
+            }
+            start
+        };
+        merge(&probes.pairs);
+        let compact_start = merge(&probes.compact);
+        let keyword_start = merge(&probes.keywords);
         let alias = if rerank && kind == "path" && self.indexed_stamp(&normalized).is_none() {
             self.local_alias(&normalized)
         } else {
@@ -2247,7 +2270,7 @@ impl Indexer {
             Match(Hit, Option<generated::Evidence>, usize, Option<usize>),
         }
         let rejected = match &pass {
-            LexicalPass::Refill(rejected) => Some(*rejected),
+            LexicalPass::Refill(rejected, _) => Some(*rejected),
             _ => None,
         };
         let evaluate =
@@ -2306,7 +2329,7 @@ impl Indexer {
                             return Ok(Candidate::Skip(bytes));
                         }
                     }
-                    if compact_docs.contains(&addr) {
+                    if probes.compact.contains(&addr) {
                         if kind == DocumentKind::Code && declaration_line.is_none() {
                             declaration_line = focus::declaration_line(&body_text, phrase);
                             if declaration_line.is_some() {
@@ -2318,8 +2341,14 @@ impl Indexer {
                         }
                     }
                     if let Some((plan, scores)) = &focus_scores {
-                        let weight =
-                            scores.get_or_compute(addr, || plan.score(&rel_path, &body_text, kind));
+                        let weight = scores.get_or_compute(addr, || {
+                            let words = focus::WordCache::for_body(
+                                &self.focus_words,
+                                (searcher.generation().generation_id(), addr),
+                                &body_text,
+                            );
+                            plan.score_body(&rel_path, &body_text, kind, words.as_deref())
+                        });
                         if let Some(weight) = weight {
                             score = weight * 3.0 + score * 0.1;
                         } else if declaration_line.is_none() && keyword_signal.is_none() {
@@ -2412,18 +2441,12 @@ impl Indexer {
                 .then(candidate_pool)
                 .flatten()
         {
-            use rayon::prelude::*;
-            let items = pool.install(|| {
-                top_docs
-                    .par_iter()
-                    .enumerate()
-                    .map(evaluate)
-                    .collect::<Vec<_>>()
-            });
+            let items = evaluate_window(pool, &top_docs, evaluate);
             Box::new(items.into_iter())
         } else {
             Box::new(top_docs.iter().enumerate().map(evaluate))
         };
+        let mut unsupported = HashMap::new();
         for (&(_, addr), item) in top_docs.iter().zip(evaluated) {
             let bytes = match item? {
                 Candidate::Skip(bytes) => bytes,
@@ -2432,8 +2455,8 @@ impl Indexer {
                     continue;
                 }
                 Candidate::Unsupported(bytes) => {
-                    if let LexicalPass::Initial(rejected) = &mut pass {
-                        rejected.insert(addr, bytes);
+                    if matches!(pass, LexicalPass::Initial(_)) {
+                        unsupported.insert(addr, bytes);
                     }
                     query_meta.omit("insufficient_term_support", 1);
                     bytes
@@ -2451,6 +2474,36 @@ impl Indexer {
             };
             candidate_bytes = candidate_bytes.saturating_add(bytes);
         }
+        drop(candidates);
+        // Ranking and verification can only shorten this page. If it is
+        // already short, try the wider window before materializing winners.
+        // Only Initial can refill, and the original candidates remain intact
+        // for fallback on a failed second search.
+        let refill = || {
+            let LexicalPass::Initial(refill_limit) = pass else {
+                return None;
+            };
+            let _refill = crate::search::timing::phase("lexical_refill");
+            self.lexical_search(
+                searcher,
+                query,
+                refill_limit,
+                mode,
+                LexicalPass::Refill(&unsupported, probes),
+            )
+            .map_err(|err| {
+                warn!(target: "docdexd", error = ?err, requested_limit = limit, refill_limit,
+                    "bounded repo search refill failed; returning the initial page");
+            })
+            .ok()
+        };
+        let initially_short = results.len() < limit;
+        if initially_short && truncated {
+            if let Some(page) = refill() {
+                return Ok(page);
+            }
+        }
+        let ranking = crate::search::timing::phase("lexical_candidates");
         sort_hits_deterministically(&mut results);
         // Bring corroborated candidates into contention without displacing
         // the strongest lexical matches. Origin and duplicate penalties still
@@ -2497,7 +2550,7 @@ impl Indexer {
             annotate_hits(&mut results);
         }
         let count = results.len();
-        drop(candidates);
+        drop(ranking);
         let verification = crate::search::timing::phase("verify_content");
         // The discarded shadow pass compares IDs on the same searcher.
         // Reuse the first pass's checks and verify only new winners.
@@ -2520,7 +2573,21 @@ impl Indexer {
         });
         query_meta.omit("stale_content", count - results.len());
         drop(verification);
+        // A full first page can also become short after rejecting stale hits.
+        if !initially_short
+            && results.len() < limit
+            && (truncated || query_meta.omissions.contains_key("lexical_cutoff"))
+        {
+            if let Some(page) = refill() {
+                return Ok(page);
+            }
+        }
         let _snippets = crate::search::timing::phase("snippets");
+        let snippet_generator = if results.is_empty() {
+            None
+        } else {
+            self.make_snippet_generator(searcher, tantivy_query.as_ref())
+        };
         let identifier = if focused && matches!(query_meta.rewrite, QueryRewrite::None) {
             focus::identifier_hint(kind, raw)
         } else {
@@ -2960,7 +3027,7 @@ impl Indexer {
         if self.generation().partial {
             return Ok(true);
         }
-        let Some(stamps) = self.file_stamps.lock().clone() else {
+        let Some(stamps) = self.file_stamps.read().clone() else {
             return Ok(true);
         };
         let scanned = self.scan_file_stamps()?;
@@ -3012,7 +3079,7 @@ impl Indexer {
         if self.generation().partial {
             return self.reindex_all_uncoordinated();
         }
-        let Some(previous) = self.file_stamps.lock().clone() else {
+        let Some(previous) = self.file_stamps.read().clone() else {
             return Err(anyhow!("missing manifest"));
         };
         let current = self.scan_file_stamps()?;

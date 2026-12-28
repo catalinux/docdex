@@ -365,6 +365,50 @@ Inspect individual pairs for reversals. In addition to target ranks,
 reference pages, including changes to unjudged or negative results. Expect zero
 for an optimization that only affects logging.
 
+#### First searches in a fresh process
+
+Replace `--seconds 60` in the two commands above with `--cold`. For the
+eight-client comparison against the **after** binary in
+[`c4-lexical-load.json`](../../docs/roadmap/evidence/c4-lexical-load.json),
+use `--clients 8 --rounds 64` on Tokio and `--clients 8 --rounds 24` on Docdex.
+The runner copies each index after the indexer exits, before serving any
+serial references. It closes both reference servers before measurement.
+Each block starts a new daemon in a fresh directory with an independent
+copy of the same snapshot as its paired block. No DAG database, WAL or
+other writes from a previous server are reused. The first pair uses the
+snapshot from BEFORE and the next uses the one from AFTER, alternating
+throughout. Verify that both builds support the same index format and
+allow room for four copies of the index in the temporary directory.
+
+Each block runs one shuffled pass with no repeated query after trimming.
+Indexing, copying, startup, indexed path checks and client connections are
+outside the timer. The OS file cache can stay warm. Work shared inside a
+request is allowed.
+
+For a separate measurement with an idle interval after connecting clients,
+add `--settle-ms 1000` and use 32 rounds on Tokio and 24 on Docdex. No search
+runs during this pause. Keep these results separate from the immediate replay
+because initial requests may overlap other startup work.
+For [confirmation](../../docs/roadmap/evidence/c4-cold-confirmation.json)
+against the previous experimental binary, use 32 immediate Tokio rounds
+and 24 Docdex rounds with the idle interval. Keep all blocks.
+
+Both binaries run with `DOCDEX_SEARCH_TIMINGS=1`. The `refill` distribution
+includes only calls that recorded `lexical_refill`, converted from microseconds
+to milliseconds. These durations are part of the end-to-end times and include
+waiting. For those same calls, `refill_lexical` spans both passes and
+`refill_mcp` spans the full client request. Compare the latter two if
+verification or snippets move between passes. These are nested intervals,
+so adding the three durations would count work twice.
+The runner rejects missing lexical timings and changes in which
+queries trigger a refill. Each report includes SHA-256 digests of the ordered
+samples per group (`group_digests`) and their ordered refill subsets
+(`refill_digests`). Compare these across reports before comparing performance.
+The digests cover labels and targets as well as query text. Keep all private
+inputs outside Git. Compare pooled percentiles and total calls per
+elapsed block second within the same run. Short blocks include the final
+drain and can have an empty time third.
+
 ### T11 watcher-free report validation
 
 Run the [reconciliation test](../../docs/roadmap/16-consolidation-plan.md#t11-reconciliere-fara-watcher) in WSL and native Linux at the same revision. Use a fresh directory per platform and keep the revision with the evidence. The test detects WSL from the kernel release. A native Linux CI artifact for the same SHA can supply the Linux report.

@@ -8,6 +8,73 @@ use tantivy::DocAddress;
 const MAX_QUERIES: usize = 256;
 const MAX_SCORES: usize = 160;
 
+// Different descriptions often visit the same stored body. Retain offsets
+// only, never source text, eligibility or scores. The indexer owns this FIFO
+// and a pinned reader generation gives document addresses their meaning.
+const MAX_WORD_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BODIES: usize = 1024;
+type BodyKey = (u64, DocAddress);
+
+#[derive(Default)]
+pub(super) struct WordCache {
+    bodies: HashMap<BodyKey, Arc<[Word]>>,
+    order: VecDeque<BodyKey>,
+    bytes: usize,
+}
+
+pub(super) struct Word {
+    start: u32,
+    prefix: u16,
+    len: u8,
+    joined: bool,
+}
+
+impl Word {
+    fn text<'a>(&self, body: &'a str) -> &'a str {
+        let start = self.start as usize;
+        &body[start..start + usize::from(self.len)]
+    }
+}
+
+impl WordCache {
+    pub(super) fn for_body(cache: &Mutex<Self>, key: BodyKey, body: &str) -> Option<Arc<[Word]>> {
+        // Avoid bookkeeping on tiny bodies and bound temporary allocations
+        // even on pathological inputs (one word per two bytes).
+        if !(2048..=512 * 1024).contains(&body.len()) {
+            return None;
+        }
+        if let Some(found) = cache.lock().bodies.get(&key) {
+            return Some(Arc::clone(found));
+        }
+        let offsets: Arc<[Word]> = word_spans(body)
+            .map(|(start, word, joined)| Word {
+                start: start as u32,
+                prefix: if word.len() >= 3 {
+                    prefix(word) as u16
+                } else {
+                    0
+                },
+                // Longer runs cannot match a term or declaration keyword.
+                len: u8::try_from(word.len()).unwrap_or(0),
+                joined,
+            })
+            .collect();
+        let mut cache = cache.lock();
+        if let Some(found) = cache.bodies.get(&key) {
+            return Some(Arc::clone(found));
+        }
+        let bytes = std::mem::size_of_val(&*offsets);
+        while cache.bytes + bytes > MAX_WORD_BYTES || cache.order.len() >= MAX_BODIES {
+            let oldest = cache.order.pop_front()?;
+            cache.bytes -= std::mem::size_of_val(&*cache.bodies.remove(&oldest)?);
+        }
+        cache.bytes += bytes;
+        cache.order.push_back(key);
+        cache.bodies.insert(key, Arc::clone(&offsets));
+        Some(offsets)
+    }
+}
+
 // Focus::parse bounds its input to 160 bytes plus an optional question mark.
 // Only retain the body/path score, including negative evidence. Eligibility,
 // BM25, nominations and verification belong to the current request.
@@ -249,6 +316,10 @@ fn prefix(word: &str) -> usize {
 // multibyte, but each returned slice starts and ends with an ASCII letter.
 // The flag marks a camelCase or snake_case continuation of the previous word.
 fn words(text: &str) -> impl Iterator<Item = (&str, bool)> {
+    word_spans(text).map(|(_, word, joined)| (word, joined))
+}
+
+fn word_spans(text: &str) -> impl Iterator<Item = (usize, &str, bool)> {
     let bytes = text.as_bytes();
     let mut cursor = 0;
     std::iter::from_fn(move || {
@@ -268,7 +339,7 @@ fn words(text: &str) -> impl Iterator<Item = (&str, bool)> {
             }
             cursor += 1;
         }
-        Some((&text[start..cursor], joined))
+        Some((start, &text[start..cursor], joined))
     })
 }
 
@@ -588,7 +659,46 @@ impl Focus {
         self.terms.iter().position(|term| term == normalized)
     }
 
-    pub(super) fn score(&self, path: &str, body: &str, kind: DocumentKind) -> Option<f32> {
+    // Keep all positions, including short words and prefix misses. They
+    // break phrases and count towards the proximity window.
+    fn scan_terms<'a>(
+        &'a self,
+        text: &'a str,
+        offsets: Option<&'a [Word]>,
+    ) -> impl Iterator<Item = (Option<usize>, bool, &'a str)> + 'a {
+        let cached = offsets.unwrap_or_default();
+        let indexed = cached.iter().enumerate().map(move |(i, word)| {
+            if word.len < 3 || !self.prefixes[usize::from(word.prefix)] {
+                return (None, false, "");
+            }
+            let matched = self.term_index(word.text(text));
+            let prev = if i > 0 && matched.is_some() {
+                cached[i - 1].text(text)
+            } else {
+                ""
+            };
+            (matched, word.joined, prev)
+        });
+        let mut previous = "";
+        let plain = words(if offsets.is_none() { text } else { "" }).map(move |(word, joined)| {
+            let prev = std::mem::replace(&mut previous, word);
+            (self.term_index(word), joined, prev)
+        });
+        indexed.chain(plain)
+    }
+
+    #[cfg(test)]
+    fn score(&self, path: &str, body: &str, kind: DocumentKind) -> Option<f32> {
+        self.score_body(path, body, kind, None)
+    }
+
+    pub(super) fn score_body(
+        &self,
+        path: &str,
+        body: &str,
+        kind: DocumentKind,
+        offsets: Option<&[Word]>,
+    ) -> Option<f32> {
         let mut counts = [0u8; 10];
         let mut in_path = [false; 10];
         let mut previous = None;
@@ -601,18 +711,19 @@ impl Focus {
         let last_stem = stem(&self.last_word);
         let mut phrase = false;
         let mut position = 0usize;
-        for (is_path, text) in [(true, path), (false, body)] {
-            let mut declaration = false;
+        for (is_path, text, spans) in [(true, path, None), (false, body, offsets)] {
             let mut consecutive = 0;
-            for (word, joined) in words(text) {
+            for (matched, joined, prev) in self.scan_terms(text, spans) {
                 position += 1;
-                let matched = self.term_index(word);
                 if let Some(i) = matched {
                     if is_path {
                         in_path[i] = true;
                     } else {
                         counts[i] = counts[i].saturating_add(1);
-                        if declaration {
+                        if matches!(
+                            prev,
+                            "fn" | "function" | "def" | "class" | "struct" | "enum" | "const"
+                        ) {
                             definition = true;
                             declares_last |= self.terms[i] == last_stem;
                         }
@@ -637,10 +748,6 @@ impl Focus {
                     _ => 0,
                 };
                 phrase |= consecutive == self.terms.len();
-                declaration = matches!(
-                    word,
-                    "fn" | "function" | "def" | "class" | "struct" | "enum" | "const"
-                );
             }
         }
         // A request may describe an edit and name just one declaration at the end.
@@ -743,6 +850,65 @@ impl Focus {
 mod tests {
     use super::*;
     use crate::index::{generated::Mode, IndexConfig, Indexer};
+
+    #[test]
+    fn body_offsets_preserve_scores_and_are_scoped_to_the_reader() {
+        let cache = Mutex::new(WordCache::default());
+        let address = DocAddress::new(0, 3);
+        let body = format!(
+            "fn socket_address() {{}}\n🍂 TCPListener a_tcpListener listen {}\n{}\n{}",
+            "x ".repeat(33),
+            "z".repeat(300),
+            "fn archiveInvoices() {}\n".repeat(100)
+        );
+        let spans = WordCache::for_body(&cache, (1, address), &body).unwrap();
+        let same = WordCache::for_body(&cache, (1, address), &body).unwrap();
+        assert!(Arc::ptr_eq(&spans, &same));
+        let other = "fn read_rows() {}\n".repeat(150);
+        let fresh = WordCache::for_body(&cache, (2, address), &other).unwrap();
+        assert!(!Arc::ptr_eq(&spans, &fresh));
+        for raw in [
+            "listen TCP socket address",
+            "archive invoices warehouse",
+            "parse read rows",
+            "find unknown thing",
+        ] {
+            let plan = Focus::parse(raw).unwrap();
+            for (text, words) in [(&body, &spans), (&other, &fresh)] {
+                for kind in [DocumentKind::Code, DocumentKind::Doc] {
+                    assert_eq!(
+                        plan.score("warehouse.rs", text, kind),
+                        plan.score_body("warehouse.rs", text, kind, Some(words))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn body_offsets_bound_bytes_and_count_without_invalidating_readers() {
+        let cache = Mutex::new(WordCache::default());
+        let get = |i, text: &str| WordCache::for_body(&cache, (1, DocAddress::new(0, i)), text);
+        assert!(get(0, "tiny").is_none());
+        assert!(get(0, &"a".repeat(512 * 1024 + 1)).is_none());
+        let dense = "a ".repeat(256 * 1024);
+        let held = get(0, &dense).unwrap();
+        for i in 1..=9 {
+            get(i, &dense).unwrap();
+        }
+        assert!(cache.lock().bytes <= MAX_WORD_BYTES);
+        assert!(!cache
+            .lock()
+            .bodies
+            .contains_key(&(1, DocAddress::new(0, 0))));
+        assert_eq!(held[0].text(&dense), "a");
+        let empty = " ".repeat(2048);
+        for i in 10..=10 + MAX_BODIES as u32 {
+            get(i, &empty).unwrap();
+        }
+        assert_eq!(cache.lock().bodies.len(), MAX_BODIES);
+        assert_eq!(cache.lock().bytes, 0);
+    }
 
     #[test]
     fn scores_reuse_positive_and_negative_evidence_only_within_one_snapshot() {
@@ -1492,7 +1658,7 @@ mod tests {
     }
 
     #[test]
-    fn refill_reuses_only_unsupported_documents_on_the_same_snapshot() -> anyhow::Result<()> {
+    fn short_page_refills_before_verifying_and_matches_the_wider_window() -> anyhow::Result<()> {
         use crate::index::LexicalPass;
 
         let repo = tempfile::tempdir()?;
@@ -1502,6 +1668,8 @@ mod tests {
         }
         let path = repo.path().join("worker.rs");
         std::fs::write(&path, "fn count(request: Request) {}")?;
+        let compact = repo.path().join("stats.rs");
+        std::fs::write(&compact, "pub struct ServiceRequestsCounted;")?;
         let config = IndexConfig::with_overrides(
             repo.path(),
             Some(state.path().to_owned()),
@@ -1521,12 +1689,20 @@ mod tests {
                 pass,
             )
         };
-        let mut rejected = std::collections::HashMap::new();
-        let (initial, meta) = page(2, LexicalPass::Initial(&mut rejected))?;
-        assert_eq!(initial.len(), 1);
-        assert_eq!(rejected.len(), 16);
+        let (initial, meta) = page(3, LexicalPass::Regular)?;
+        assert_eq!(initial.len(), 2);
+        assert!(initial.iter().any(|hit| hit.rel_path == "worker.rs"));
+        assert!(initial.iter().any(|hit| hit.rel_path == "stats.rs"));
+        assert_eq!(meta.omissions["insufficient_term_support"], 16);
         assert_eq!(meta.omissions["window_overflow_observed"], 1);
-        let (refilled, meta) = page(8, LexicalPass::Refill(&rejected))?;
+        let hashes = || {
+            index
+                .evidence_hashes
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let before = hashes();
+        let (refilled, meta) = page(3, LexicalPass::Initial(8))?;
+        assert_eq!(hashes() - before, 2, "only verify the final page");
         let (fresh, expected) = page(8, LexicalPass::Regular)?;
         assert_eq!(meta.omissions, expected.omissions);
         assert_eq!(meta.omissions["insufficient_term_support"], 24);
@@ -1535,7 +1711,69 @@ mod tests {
             serde_json::to_value(fresh)?
         );
         std::fs::remove_file(path)?;
-        assert!(page(8, LexicalPass::Refill(&rejected))?.0.is_empty());
+        std::fs::remove_file(compact)?;
+        assert!(page(3, LexicalPass::Initial(8))?.0.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn busy_candidate_pool_preserves_order_and_keeps_work_off_caller() {
+        use crate::index::{candidate_pool, evaluate_window};
+        let Some(pool) = candidate_pool() else {
+            return; // Serial-only host.
+        };
+        assert!((2..=8).contains(&pool.current_num_threads()));
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                pool.install(|| {
+                    barrier.wait();
+                    barrier.wait();
+                })
+            });
+            barrier.wait();
+            let caller = std::thread::current().id();
+            let docs: Vec<_> = (0..64).map(|i| (0.0, DocAddress::new(0, i))).collect();
+            let items = evaluate_window(pool, &docs, |(pos, &(_, addr))| {
+                (pos, addr.doc_id, std::thread::current().id())
+            });
+            barrier.wait();
+            assert_eq!(items.len(), docs.len());
+            for (i, (pos, doc, worker)) in items.into_iter().enumerate() {
+                assert_eq!((pos, doc), (i, i as u32));
+                assert_ne!(worker, caller);
+            }
+        });
+    }
+
+    #[test]
+    fn stale_winner_still_refills_after_verification() -> anyhow::Result<()> {
+        use crate::index::LexicalPass;
+
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let stale = repo.path().join("refillneedle.md");
+        std::fs::write(&stale, "refillneedle ".repeat(24))?;
+        std::fs::write(repo.path().join("live.md"), "refillneedle other text")?;
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_owned()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let index = Indexer::with_config(repo.path().to_owned(), config)?;
+        index.reindex_all_blocking()?;
+        let pinned = index.reader.searcher();
+        let page =
+            |limit, pass| index.lexical_search(&pinned, "refillneedle", limit, Mode::Focused, pass);
+        assert_eq!(page(1, LexicalPass::Initial(4))?.0.len(), 1);
+        std::fs::write(stale, "edited since indexing")?;
+        assert!(page(1, LexicalPass::Regular)?.0.is_empty());
+        let (hits, meta) = page(1, LexicalPass::Initial(4))?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rel_path, "live.md");
+        assert_eq!(meta.omissions["stale_content"], 1);
         Ok(())
     }
 

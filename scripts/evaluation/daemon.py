@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -79,11 +80,15 @@ def build_info(client, allow_missing=False):
 @contextmanager
 def serve(binary, repo, generated_ranking="off", *, state_root=None, library_sources=None,
           mcp_max_results=None, admin_token=None, pdf_python=None, tesseract=None,
-          allow_missing_build_info=False):
+          allow_missing_build_info=False, save_index=None, restore_index=None, search_timings=False):
     if generated_ranking is not None and generated_ranking not in GENERATED_RANKING_MODES:
         raise ValueError("invalid generated ranking mode")
     root = repo.parent if state_root is None else state_root
     state = root / "state"
+    if save_index is not None or restore_index is not None:
+        if state_root is None or library_sources or state.exists() or (
+                save_index is not None and restore_index is not None):
+            raise ValueError("snapshot requires a fresh isolated state and a single copy direction")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -104,6 +109,8 @@ def serve(binary, repo, generated_ranking="off", *, state_root=None, library_sou
                DOCDEX_WORKSPACE_METADATA="0")
     if generated_ranking is not None:
         env["DOCDEX_GENERATED_RANKING"] = generated_ranking
+    if search_timings:
+        env["DOCDEX_SEARCH_TIMINGS"] = "1"
     if mcp_max_results is not None:
         env["DOCDEX_MCP_MAX_RESULTS"] = str(mcp_max_results)
     if pdf_python is not None:
@@ -116,7 +123,14 @@ def serve(binary, repo, generated_ranking="off", *, state_root=None, library_sou
         env["DOCDEX_ADMIN_SERVICE_TOKEN"] = admin_token
     args = ["--repo", str(repo), "--state-dir", str(state)]
     start = time.perf_counter()
-    subprocess.run([binary, "index", *args], env=env, check=True, timeout=1200 if state_root else 60, capture_output=True)
+    if restore_index is not None:
+        shutil.copytree(restore_index, state)
+    else:
+        subprocess.run([binary, "index", *args], env=env, check=True,
+                       timeout=1200 if state_root else 60, capture_output=True)
+        if save_index is not None:
+            # The indexer has exited and no server has opened this state yet.
+            shutil.copytree(state, save_index)
     index_ms = (time.perf_counter() - start) * 1000
     if library_sources:
         subprocess.run([binary, "libs-ingest", *args, "--sources", str(library_sources)],

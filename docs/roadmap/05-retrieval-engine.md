@@ -666,6 +666,99 @@ schimbate din 548. Top 10 ramane 36/36 pe Tokio, 114/114 pe istoric si
 186/186 pe controalele Docdex. Cele 16 controale negative raman goale.
 Cele 196 de cereri fara eticheta contribuie doar la performanta si stabilitate.
 
+### C4 si cautarile noi fara cache de interogari
+
+In modul `focused`, [evaluarea lexicala](../../src/index/mod.rs) foloseste
+acelasi grup de cel mult opt fire pentru ferestrele mari din toate
+depozitele, inclusiv la extindere. Ocuparea grupului nu declanseaza o
+scanare pe firul apelant. Ferestrele mici si gazdele fara paralelism
+disponibil pastreaza calea seriala. Cititorii manifestului pot lucra
+simultan. Scrierile raman exclusive.
+
+Pe acelasi cititor, extinderea combina noua lista BM25 cu adresele gasite
+pentru perechi de termeni, declaratii si indicii din cuvinte cheie. Daca
+prima pagina este deja prea scurta, verificarea continutului si crearea
+fragmentelor se fac pe pagina finala. La o eroare ramane disponibila
+pagina initiala. Un rezultat invechit poate declansa extinderea si dupa
+verificare. [Testele](../../src/index/focus.rs) compara inclusiv pagina
+serializata si motivele omisiunilor cu evaluarea directa a ferestrei largi.
+
+Pentru cereri diferite, fiecare index poate reutiliza pozitiile cuvintelor
+din acelasi document si aceeasi generatie. Limitele sunt 16 MiB de pozitii
+si 1.024 de documente. [Cautarea de simboluri](../../src/symbols.rs)
+filtreaza numele si semnaturile in ordinea SQL. Pastreaza cel mult 4 MiB
+de text si 32.768 de randuri, apoi foloseste interogarea `LIKE` pentru
+bazele mai mari. Citirea versiunii si a randurilor se face in aceeasi
+tranzactie. Scrierile locale si externe invalideaza filtrul.
+[Clasificarea AST](../../src/search/mod.rs) evita accesul la baza cand
+cererea nu identifica tipuri de noduri. Modul implicit ramane `off`.
+
+**Validare release, 28 decembrie 2026.** Am comparat executabilul de la
+`d8a01dc` cu optimizarea peste `24d3f41`. Intre revizii au intrat si
+extensiile T18. [Protocolul](../../scripts/evaluation/README.md#first-searches-in-a-fresh-process)
+foloseste opt clienti MCP si un proces nou la fiecare bloc. Fiecare
+cerere apare o singura data pe bloc. Am alternat ordinea executabilelor
+si sursa indexului. Fiecare proces din pereche primeste o copie privata
+a aceleiasi stari, salvata inaintea cererilor de referinta. Astfel, nicio
+scriere in DAG sau WAL nu trece la blocul urmator. Indexarea, copierea,
+pornirea si conectarea sunt in afara cronometrarii. Cache-ul sistemului
+de fisiere poate fi cald. Am verificat amprentele grupurilor si ale
+cererilor cu extindere intre serii.
+
+**Rezultate la opt clienti.** Valorile sunt p95 in milisecunde pentru
+toate cererile masurate si debitul in cereri/s, calculat din timpul total
+al blocurilor. Pe Docdex coloanele de latenta separa istoricul si
+controalele. Debitul le include pe amandoua.
+
+| Serie | Perechi | p95 Tokio sau istoric | p95 controale Docdex | Debit |
+|---|---:|---:|---:|---:|
+| [Tokio imediat](evidence/c4-cold-load.json) | 64 | 152,13 → 127,38 | — | 89,36 → 103,49 |
+| [Tokio dupa 1 s](evidence/c4-cold-ready.json) | 32 | 232,90 → 180,12 | — | 66,06 → 80,65 |
+| [Docdex imediat](evidence/c4-cold-load.json) | 24 | 212,07 → 160,01 | 184,20 → 143,52 | 77,33 → 107,99 |
+| [Docdex dupa 1 s](evidence/c4-cold-ready.json) | 24 | 209,75 → 152,12 | 176,69 → 130,71 | 79,33 → 112,45 |
+
+Dupa repaus, pe istoricul Docdex, p95 a scazut si debitul total a crescut
+in toate cele 24 de perechi. Pe Tokio imediat dupa conectare, p95 a scazut
+in 52 din 64 de perechi si debitul a crescut in 56. Variatia intre serii
+este mare. Comparam executabilele in aceeasi serie.
+
+**Cererile cu extindere.** In fiecare bloc, 28 din 44 de cereri Tokio si
+23 din 504 de cereri Docdex au extins fereastra. Tabelul arata p95 in ms
+pentru aceleasi cereri la trei niveluri. Intervalele se suprapun.
+
+| Serie | Doar `lexical_refill` | Ambele treceri lexicale | Cerere MCP completa |
+|---|---:|---:|---:|
+| Tokio imediat | 83,49 → 69,06 | 141,66 → 114,08 | 165,38 → 138,69 |
+| Tokio dupa 1 s | 124,01 → 103,34 | 217,54 → 164,41 | 258,05 → 208,96 |
+| Docdex imediat | 43,73 → 58,37 | 81,28 → 89,98 | 176,15 → 138,60 |
+| Docdex dupa 1 s | 40,61 → 48,19 | 74,46 → 72,19 | 175,18 → 128,86 |
+
+Pe Docdex, regresia la nivelul cererii a disparut. Costul masurat in
+`lexical_refill` ramane mai mare. Cand prima pagina e scurta, verificarea
+si generarea fragmentelor se fac acum in intervalul extinderii. La pornire
+imediata, p95 lexical complet pe acest subset ramane cu 10,7% mai mare.
+Dupa repaus a scazut cu 3,0%. Urmatorul pas este sa separem asteptarea
+lucratorilor de timpul efectiv de evaluare si creare a fragmentelor.
+
+**[Confirmare fata de varianta din review](evidence/c4-cold-confirmation.json).**
+Comparatia separata foloseste executabilul experimental `52c5377c` si
+acelasi candidat `00de5f5b`. In 24 de perechi Docdex dupa repaus, p95 pe
+istoric a scazut de la 241,67 la 179,98 ms, iar debitul a crescut de la
+73,43 la 105,04 cereri/s. In 32 de perechi Tokio imediat dupa conectare,
+p95 a trecut de la 154,92 la 151,59 ms si debitul de la 85,24 la 95,84
+cereri/s. Pe Tokio p95 a scazut doar in 15 perechi. Pe subsetul cu
+extindere, p95 MCP a crescut cu 0,5% (172,28 → 173,22 ms), iar p99 pentru
+intregul set a crescut de la 203,41 la 214,69 ms. In prima serie cu aceleasi
+executabile, inainte de raportarea separata a subsetului, p95 Tokio a
+scazut cu 7,7% si debitul a crescut cu 14,5%. Aceste masuratori sustin
+castigul de debit mai clar decat diferenta de p95 fata de experiment.
+
+**Precizie.** Nicio pagina schimbata din 548. Toate raspunsurile masurate
+au pastrat ordinea, scorurile, liniile si fragmentele de referinta.
+Top 10 ramane 36/36 pe Tokio, 114/114 pe istoric si 186/186 pe controalele
+Docdex, cu toate cele 16 controale negative goale. Cele 196 de cereri
+neetichetate masoara doar stabilitatea si performanta.
+
 ### C4 si numele publice MCP
 
 **Proba exploratorie din 27 decembrie 2026.** La `64b6b09`, am ales cele 19 operatii consecutive din [rutarea MCP](../../src/mcp_server.rs#L1533) pana la [exportul DAG](../../src/mcp_server.rs#L2190). Pentru fiecare am urmarit apelul direct si am verificat definitia cu `docdex_symbols`. Tinta este fisierul care defineste functia apelata. Cele 57 de cautari individuale au folosit aceeasi generatie de index, cu `repo_only=true`, `compact=true` si limita 5.

@@ -94,7 +94,7 @@ impl Indexer {
     }
 
     pub(super) fn indexed_stamp(&self, path: &str) -> Option<FileStamp> {
-        self.file_stamps.lock().as_ref()?.get(path).cloned()
+        self.file_stamps.read().as_ref()?.get(path).cloned()
     }
     pub(super) fn evidence_current(&self, path: &str) -> bool {
         self.verify_evidence(path).is_some()
@@ -161,7 +161,7 @@ impl Indexer {
             return Ok(String::new());
         }
         let keys: Vec<_> = {
-            let guard = self.file_stamps.lock();
+            let guard = self.file_stamps.read();
             let Some(map) = guard.as_ref() else {
                 return Ok(String::new());
             };
@@ -516,7 +516,7 @@ mod tests {
         assert_ne!(initial["sha256"], reconciled["sha256"]);
         let stamp = index
             .file_stamps
-            .lock()
+            .write()
             .as_mut()
             .unwrap()
             .remove("one.rs")
@@ -527,7 +527,7 @@ mod tests {
         );
         index
             .file_stamps
-            .lock()
+            .write()
             .as_mut()
             .unwrap()
             .insert("one.rs".to_owned(), stamp);

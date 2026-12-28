@@ -146,7 +146,7 @@ impl Indexer {
             let paths = self.indexed_file_paths(&searcher)?;
             let mut sources = BTreeMap::new();
             if options.check_worktree && !self.config.repo_encryption().is_enabled() {
-                let stamps = self.file_stamps.lock().clone().unwrap_or_default();
+                let stamps = self.file_stamps.read().clone().unwrap_or_default();
                 for path in &paths {
                     sources.insert(
                         path.clone(),

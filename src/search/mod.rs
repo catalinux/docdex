@@ -2829,16 +2829,15 @@ fn apply_ast_matches(
     if !structural_ranking_available(indexer) {
         return Ok(());
     }
+    let ast_query = extract_ast_query_kinds(query);
+    if ast_query.kinds.is_empty() {
+        return Ok(());
+    }
     if indexer.symbols_reindex_required().unwrap_or(false) {
         warn!(
             target: "docdexd",
             "symbols reindex required; skipping AST matches"
         );
-        return Ok(());
-    }
-
-    let ast_query = extract_ast_query_kinds(query);
-    if ast_query.kinds.is_empty() {
         return Ok(());
     }
 

@@ -341,7 +341,7 @@ impl Indexer {
         }
         published.partial |=
             record.files.is_none() || (!published.encrypted && self.symbols_store.is_none());
-        *self.file_stamps.lock() = record.files;
+        *self.file_stamps.write() = record.files;
         *current = published;
         Ok(())
     }
@@ -372,7 +372,7 @@ impl Indexer {
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_millis(),
             docs_indexed: self.num_docs(),
-            files: self.file_stamps.lock().clone(),
+            files: self.file_stamps.read().clone(),
         };
         let mut file = tempfile::NamedTempFile::new_in(self.config.state_dir())?;
         {

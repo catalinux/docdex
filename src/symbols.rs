@@ -438,6 +438,70 @@ pub fn repo_id_for_root(repo_root: &Path) -> Result<String> {
 struct SymbolLookupCache {
     version: (i64, i64),
     entries: BTreeMap<(Vec<String>, usize, usize), Vec<SymbolSearchMatch>>,
+    text: std::sync::OnceLock<Option<SymbolText>>,
+}
+
+// A literal substring scan for new queries. Only keep the searchable
+// columns and row IDs. SQLite still supplies the original, case-preserving
+// rows. Oversized stores stay on the ordinary LIKE path.
+#[derive(Default)]
+struct SymbolText {
+    folded: String,
+    rows: Vec<(usize, i64)>,
+}
+
+impl SymbolText {
+    fn load(conn: &Connection) -> Result<Option<Self>> {
+        const MAX_ROWS: i64 = 32768;
+        const MAX_BYTES: usize = 4 * 1024 * 1024;
+        if conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM symbols LIMIT 1 OFFSET ?1)",
+            [MAX_ROWS],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(None);
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, name, signature FROM symbols WHERE kind != 'scss_class_selector'
+             ORDER BY file_path, name, id",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut scan = Self::default();
+        while let Some(row) = rows.next()? {
+            for col in [1, 2] {
+                let value = row.get_ref(col)?.as_str_or_null()?.unwrap_or_default();
+                // LIKE stops at NUL. Query tokens can never cross this separator.
+                let value = value.split('\0').next().unwrap_or_default();
+                if scan.folded.len() + value.len() + 1 > MAX_BYTES {
+                    return Ok(None);
+                }
+                scan.folded.push_str(value);
+                scan.folded.push('\0');
+            }
+            scan.rows.push((scan.folded.len(), row.get(0)?));
+        }
+        scan.folded.make_ascii_lowercase();
+        Ok(Some(scan))
+    }
+
+    fn ids(&self, tokens: &[String], limit: usize) -> Vec<i64> {
+        // Union the matching rows in SQL order *before* applying per-file
+        // limits. A later token can still displace a row at the cutoff.
+        let mut found = std::collections::BTreeSet::new();
+        for token in tokens {
+            for (at, _) in self.folded.match_indices(token.as_str()) {
+                let i = self.rows.partition_point(|&(end, _)| end <= at);
+                if found.len() == limit && found.last().is_some_and(|&last| i >= last) {
+                    break;
+                }
+                found.insert(i);
+                if found.len() > limit {
+                    found.pop_last();
+                }
+            }
+        }
+        found.into_iter().map(|i| self.rows[i].1).collect()
+    }
 }
 
 impl SymbolLookupCache {
@@ -447,6 +511,7 @@ impl SymbolLookupCache {
             .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         if self.version != version {
             self.entries.clear();
+            self.text.take();
             self.version = version;
         }
         Ok(())
@@ -886,35 +951,60 @@ impl SymbolsStore {
         let conn = self.connection()?;
         let cache_key = (max_rows <= 64 && query.len() <= 512 && conn.is_autocommit())
             .then(|| (tokens.clone(), max_files, max_symbols_per_file));
-        if let Some(key) = &cache_key {
+        // Pin the same SQLite snapshot for the version check, text scan
+        // and row fetch, including when a second connection is writing.
+        let _read = cache_key
+            .as_ref()
+            .map(|_| conn.unchecked_transaction())
+            .transpose()?;
+        let ids = if let Some(key) = &cache_key {
             let mut cache = self.lookup.lock();
             cache.refresh(&conn)?;
             if let Some(matches) = cache.entries.get(key) {
                 return Ok(matches.clone());
             }
-        }
-        let mut clauses = Vec::new();
-        for idx in 0..tokens.len() {
-            let param = idx + 1;
-            // SQLite LIKE already folds ASCII case on this connection.
-            clauses.push(format!(
-                "(name LIKE ?{param} ESCAPE '!' OR signature LIKE ?{param} ESCAPE '!')"
-            ));
-        }
+            cache
+                .text
+                .get_or_init(|| SymbolText::load(&conn).ok().flatten())
+                .as_ref()
+                .map(|text| text.ids(&tokens, max_rows))
+        } else {
+            None
+        };
+        use rusqlite::types::Value;
+        let (predicate, params) = if let Some(ids) = ids {
+            if ids.is_empty() {
+                if let Some(key) = cache_key {
+                    self.lookup.lock().insert(key, &[]);
+                }
+                return Ok(Vec::new());
+            }
+            let slots = vec!["?"; ids.len()].join(",");
+            (
+                format!("id IN ({slots})"),
+                ids.into_iter().map(Value::Integer).collect::<Vec<_>>(),
+            )
+        } else {
+            let clauses = (1..=tokens.len())
+                .map(|param| {
+                    format!("(name LIKE ?{param} ESCAPE '!' OR signature LIKE ?{param} ESCAPE '!')")
+                })
+                .collect::<Vec<_>>();
+            let patterns = tokens
+                .iter()
+                .map(|token| Value::Text(format!("%{}%", escape_like_token(token))))
+                .collect();
+            (clauses.join(" OR "), patterns)
+        };
         let sql = format!(
             "SELECT file_path, symbol_id, name, kind, line_start, start_col, line_end, end_col, signature \
-             FROM symbols WHERE kind != 'scss_class_selector' AND ({}) ORDER BY file_path, name LIMIT {}",
-            clauses.join(" OR "),
-            max_rows
+             FROM symbols WHERE kind != 'scss_class_selector' AND ({predicate}) ORDER BY file_path, name, id LIMIT {max_rows}"
         );
         let mut stmt = conn
             .prepare_cached(&sql)
             .context("prepare symbols search")?;
-        let patterns = tokens
-            .iter()
-            .map(|token| format!("%{}%", escape_like_token(token)));
         let rows = stmt
-            .query_map(params_from_iter(patterns), |row| {
+            .query_map(params_from_iter(params), |row| {
                 let file_path: String = row.get(0)?;
                 let symbol_id: Option<String> = row.get(1)?;
                 let name: String = row.get(2)?;
@@ -2017,6 +2107,62 @@ mod tests {
         assert_eq!(found[0].file, "b.rs");
         store.reset()?;
         assert!(lookup(2, 2)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn symbol_text_matches_sql_limits_ties_and_field_boundaries() -> Result<()> {
+        let repo = tempfile::TempDir::new()?;
+        let state = tempfile::TempDir::new()?;
+        let store = SymbolsStore::new(repo.path(), state.path())?;
+        store.connection()?.execute_batch(
+            "INSERT INTO symbols (file_path,name,kind,line_start,start_col,line_end,end_col,signature)
+             VALUES ('z.py','last','fn',1,1,1,10,'one'),
+                    ('a.py','aa','fn',2,1,2,10,'two'),
+                    ('a.py','aa','fn',3,1,3,10,'TWO'),
+                    ('a.py','aa','fn',4,1,4,10,'TWO'),
+                    ('b.py','aa_bb','fn',5,1,5,10,NULL),
+                    ('m.py','one','fn',6,1,6,10,'value' || char(0) || 'hidden'),
+                    ('u.py','ünicode','fn',7,1,7,10,'___');",
+        )?;
+        for query in [
+            "one two",
+            "aa two one",
+            "aatwo",
+            "aa_bb",
+            "hidden",
+            "ünicode",
+            "__",
+            "aa",
+        ] {
+            for (files, symbols) in [(1, 1), (2, 1), (3, 2), (8, 8)] {
+                let search = |q| -> Result<Vec<_>> {
+                    Ok(store
+                        .search_symbols(q, files, symbols)?
+                        .into_iter()
+                        .map(|m| (m.file, serde_json::to_value(m.symbols).unwrap()))
+                        .collect())
+                };
+                // Padding leaves tokens unchanged but forces the uncached SQL path.
+                let padded = format!("{query:>513}");
+                assert_eq!(
+                    search(query)?,
+                    search(&padded)?,
+                    "{query} {files} {symbols}"
+                );
+            }
+        }
+        assert!(store.lookup.lock().text.get().is_some_and(Option::is_some));
+        store.connection()?.execute(
+            "INSERT INTO symbols (file_path,name,kind,line_start,start_col,line_end,end_col,signature)
+             VALUES ('big.py','large_symbol','fn',1,1,1,10,?1)",
+            ["x".repeat(4 * 1024 * 1024)],
+        )?;
+        assert_eq!(
+            store.search_symbols("large_symbol", 1, 1)?[0].file,
+            "big.py"
+        );
+        assert!(store.lookup.lock().text.get().is_some_and(Option::is_none));
         Ok(())
     }
 

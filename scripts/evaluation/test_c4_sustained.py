@@ -5,10 +5,13 @@ from pathlib import Path
 import sys
 import tempfile
 from threading import Barrier, Event
+import time
 import unittest
 from unittest.mock import patch
 
 from c4_sustained import compare, distribution, main, run_block, summarize
+from checkout import digest
+from daemon import serve
 
 
 class SustainedTests(unittest.TestCase):
@@ -39,6 +42,16 @@ class SustainedTests(unittest.TestCase):
         self.assertEqual(exit_status.exception.code, 2)
         self.assertIn("requires --repo and --queries", error.getvalue())
 
+    def test_idle_delay_only_applies_to_fresh_processes(self):
+        args = ["c4_sustained.py", "--before", "a", "--after", "b", "--tokio-crate",
+                "unused", "--out", "unused"]
+        for options in (["--settle-ms", "1"], ["--cold", "--settle-ms", "-1"],
+                        ["--seconds", "60", "--cold"]):
+            with patch("sys.argv", args + options), patch("sys.stderr", new_callable=io.StringIO), \
+                    self.assertRaises(SystemExit) as status:
+                main()
+            self.assertEqual(status.exception.code, 2)
+
     def test_selected_level_balances_pairs_and_counts_changed_pages(self):
         samples = [{"query": "example", "kind": "description", "expected": "file"}]
         clients = {"before": ["old"], "after": ["new"]}
@@ -54,6 +67,86 @@ class SustainedTests(unittest.TestCase):
                          [60, 60, 61, 61, 62, 62, 63, 63])
         with self.assertRaisesRegex(ValueError, "even"):
             compare(clients, {"test": samples}, 1, rounds=3)
+
+    def test_snapshot_precedes_reference_writes_and_isolates_each_dag(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        snapshot = root / "snapshot"
+
+        def index(args, **kwargs):
+            state = Path(args[args.index("--state-dir") + 1])
+            state.mkdir()
+            (state / "dag.db").write_bytes(b"seed")
+
+        def start(args, **kwargs):
+            state = Path(args[args.index("--state-dir") + 1])
+            self.assertEqual((state / "dag.db").read_bytes(), b"seed")
+            self.assertFalse((state / "dag.db-wal").exists())
+            (state / "dag.db").write_bytes(b"private")
+            (state / "dag.db-wal").touch()
+            raise RuntimeError("stop before launch")
+
+        with patch("daemon.subprocess.run", side_effect=index) as build, patch(
+                "daemon.subprocess.Popen", side_effect=start):
+            for name in ("reference", "first", "second"):
+                state_root = root / name
+                state_root.mkdir()
+                options = {"save_index": snapshot} if name == "reference" else {"restore_index": snapshot}
+                with self.assertRaisesRegex(RuntimeError, "stop before launch"):
+                    with serve("unused", root, state_root=state_root, **options):
+                        self.fail("unexpected launch")
+                self.assertEqual((snapshot / "dag.db").read_bytes(), b"seed")
+            build.assert_called_once()
+
+    def test_cold_blocks_use_fresh_clients_and_match_refill_cases(self):
+        samples = [dict(query=q, kind="description", expected="file") for q in ("one", "two")]
+        clients = {"before": ["old"], "after": ["new"]}
+        calls = []
+
+        def restart(build, width, repeat):
+            self.assertEqual(repeat, len(calls) // 2)
+            calls.append([])
+            return [len(calls) - 1]
+
+        def search(client, sample, *, timings=None):
+            if timings is not None:
+                calls[client].append(sample["query"])
+                timings["lexical"] = 2000
+                if sample["query"] == refill_queries[client % 2]:
+                    timings["lexical_refill"] = 1250
+            now = time.perf_counter_ns()
+            return (1, 1, "same"), now, now + (3 if sample["query"] == "one" else 4) * 10**6
+
+        def replay():
+            calls.clear()
+            return compare(clients, {"test": samples}, None, levels=(1,), restart=restart)
+
+        with patch("c4_sustained.search", search), patch("builtins.print"):
+            refill_queries = ["one", "one"]
+            result = replay()
+            self.assertEqual(len(calls), 4)
+            for block in calls:
+                self.assertCountEqual(block, ["one", "two"])
+            for stats in result["levels"]["1"].values():
+                self.assertEqual(stats["refill"], distribution([1.25, 1.25]))
+                self.assertEqual(stats["refill_lexical"], distribution([2, 2]))
+                self.assertEqual(stats["refill_mcp"], distribution([3, 3]))
+                self.assertEqual(stats["pooled"]["test"]["n"], 4)
+
+            self.assertEqual(result["group_digests"], {"test": digest(samples)})
+            self.assertEqual(result["refill_digests"], {"test": digest(samples[:1])})
+            refill_queries[:] = ["two", "two"]
+            swapped = replay()
+            self.assertEqual(swapped["levels"]["1"]["after"]["refill_mcp"], distribution([4, 4]))
+            self.assertEqual(swapped["group_digests"], result["group_digests"])
+            self.assertNotEqual(swapped["refill_digests"], result["refill_digests"])
+            samples[0]["expected"] = "different"
+            self.assertNotEqual(replay()["group_digests"], result["group_digests"])
+            refill_queries[0] = "one"
+            with self.assertRaisesRegex(ValueError, "refill cases"):
+                replay()
+            samples[1]["query"] = " one "
+            with self.assertRaisesRegex(ValueError, "overlapping"):
+                replay()
 
     def test_fast_client_continues_before_slow_response(self):
         started = Barrier(2, timeout=5)
@@ -134,7 +227,33 @@ class EvidenceTests(unittest.TestCase):
     def test_lexical_replay_preserves_reference_pages(self):
         self.check_replay("c4-tokio-load.json", "c4-lexical-load.json")
 
-    def check_replay(self, reference, candidate):
+    def test_cold_replay_preserves_reference_pages(self):
+        self.check_replay("c4-lexical-load.json", "c4-cold-load.json", cold=True)
+        self.check_replay("c4-lexical-load.json", "c4-cold-ready.json", cold=True, settle_ms=1000)
+
+    def test_cold_confirmations_use_the_same_builds_and_queries(self):
+        evidence = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence"
+        initial = json.loads((evidence / "c4-cold-load.json").read_bytes())
+        ready = json.loads((evidence / "c4-cold-ready.json").read_bytes())
+        extended = json.loads((evidence / "c4-cold-confirmation.json").read_bytes())
+        self.assertEqual(set(extended), {"tokio", "docdex"})
+        for corpus, run in extended.items():
+            ref = (ready if corpus == "docdex" else initial)[corpus]
+            self.assertEqual(run["binary_sha256"]["before"],
+                             "52c5377cabc09ee078d437723588f2ad0699ca57ece41fbbf105eb261227e800")
+            for name in ("corpus", "paths_digest", "workload_digest", "mode", "cutoff",
+                         "quality", "settle_ms"):
+                self.assertEqual(run.get(name), ref.get(name))
+            sizes = {"tokio": 44} if corpus == "tokio" else {"history": 310, "docdex": 194}
+            self.check_blocks(run, sizes, {"8"}, 32 if corpus == "tokio" else 24, cold=True)
+            for other in (run, ready[corpus]):
+                self.assertEqual(other["binary_sha256"]["after"], initial[corpus]["binary_sha256"]["after"])
+                for field in ("group_digests", "refill_digests"):
+                    self.assertEqual(other[field], initial[corpus][field])
+                self.assertEqual(other["levels"]["8"]["before"]["blocks"][0]["refill"]["n"],
+                                 initial[corpus]["levels"]["8"]["before"]["blocks"][0]["refill"]["n"])
+
+    def check_replay(self, reference, candidate, *, cold=False, settle_ms=0):
         evidence = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence"
         prior = json.loads((evidence / reference).read_text(encoding="utf8"))
         runs = json.loads((evidence / candidate).read_text(encoding="utf8"))
@@ -155,26 +274,61 @@ class EvidenceTests(unittest.TestCase):
                 for key in ("lost_rank", "lost_top10", "gained_top10", "changed_pages"):
                     self.assertEqual(quality[key], 0)
                 sizes[label] = sum(v["n"] for v in expected.values())
-            self.check_blocks(run, sizes, {"8"}, 4 if corpus == "tokio" else 2)
+            self.assertEqual(run.get("settle_ms", 0), settle_ms)
+            rounds = {"tokio": 4, "docdex": 2}
+            if cold:
+                rounds = {"tokio": 32 if settle_ms else 64, "docdex": 24}
+            self.check_blocks(run, sizes, {"8"}, rounds[corpus], cold=cold)
 
-    def check_blocks(self, run, sizes, widths, rounds):
+    def check_blocks(self, run, sizes, widths, rounds, *, cold=False):
         labels = sizes.keys()
-        self.assertGreaterEqual(run["minimum_block_seconds"], 60)
+        if cold:
+            self.assertIsNone(run["minimum_block_seconds"])
+            self.assertIs(run["fresh_process_per_block"], True)
+            self.assertIs(run["same_index_per_pair"], True)
+            self.assertIs(run["isolated_state_per_block"], True)
+            for field in ("group_digests", "refill_digests"):
+                self.assertEqual(run[field].keys(), labels)
+                for value in run[field].values():
+                    self.assertRegex(value, r"^[0-9a-f]{64}$")
+            if "history" in sizes:
+                self.assertEqual(run["group_digests"]["history"], run["workload_digest"])
+        else:
+            self.assertGreaterEqual(run["minimum_block_seconds"], 60)
         self.assertEqual(set(run["levels"]), widths)
         for width, builds in run["levels"].items():
             self.assertEqual(set(builds), {"before", "after"})
+            if cold:
+                counts = {b["refill"]["n"] for s in builds.values() for b in s["blocks"]}
+                self.assertEqual(len(counts), 1)
+                self.assertTrue(0 < next(iter(counts)) <= sum(sizes.values()))
             for stats in builds.values():
                 blocks = stats["blocks"]
                 self.assertEqual([b["seed"] for b in blocks], list(range(60, 60 + rounds)))
+                if cold:
+                    self.assertEqual(stats["refill"]["n"], sum(b["refill"]["n"] for b in blocks))
+                    for item in [stats, *blocks]:
+                        for k in ("refill", "refill_lexical", "refill_mcp"):
+                            p = item[k]
+                            self.assertEqual(p["n"], item["refill"]["n"])
+                            self.assertTrue(0 < p["p50_ms"] <= p["p95_ms"] <= p["p99_ms"])
                 for block in blocks:
-                    self.assertGreaterEqual(block["seconds"], run["minimum_block_seconds"])
                     self.assertGreater(block["passes"], 0)
                     calls = block["passes"] * sum(sizes.values())
-                    self.assertAlmostEqual(block["requests_s"], calls / block["seconds"], delta=.01)
-                    self.assertGreater(block["mean_in_flight"], int(width) * .8)
+                    if cold:
+                        self.assertEqual(block["passes"], 1)
+                        self.assertGreater(block["seconds"], 0)
+                        self.assertGreater(block["mean_in_flight"], 1)
+                        # Short blocks have proportionally larger rounding errors.
+                        delta = .005 + .0005 * calls / (block["seconds"] - .0005) / block["seconds"]
+                    else:
+                        self.assertGreaterEqual(block["seconds"], run["minimum_block_seconds"])
+                        self.assertGreater(block["mean_in_flight"], int(width) * .8)
+                        delta = .01
+                    self.assertAlmostEqual(block["requests_s"], calls / block["seconds"], delta=delta)
                     self.assertLessEqual(block["mean_in_flight"], int(width))
                     self.assertEqual(len(block["p95_by_third_ms"]), 3)
-                    self.assertTrue(all(x > 0 for x in block["p95_by_third_ms"]))
+                    self.assertTrue(all((cold and x is None) or x > 0 for x in block["p95_by_third_ms"]))
                     self.assertEqual(set(block["latency"]), set(labels))
                     for label in labels:
                         self.assertEqual(block["latency"][label]["n"], sizes[label] * block["passes"])

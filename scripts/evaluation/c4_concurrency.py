@@ -74,13 +74,15 @@ def connect_workers(first, count):
     return clients
 
 
-def search(client, sample, barrier=None, *, limit=10):
+def search(client, sample, barrier=None, *, limit=10, timings=None):
     args = dict(query=sample["query"], limit=limit, repo_only=True)
     if barrier is not None:
         barrier.wait(timeout=30)
     start = time.perf_counter_ns()
     response = client.tool("docdex_search", args, 120)
     end = time.perf_counter_ns()
+    if timings is not None:
+        timings.update(response["meta"]["timings_us"])
     hits = response["hits"]
     if len(hits) > limit:
         raise ValueError("direct search exceeded the requested limit")
