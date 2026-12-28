@@ -2761,11 +2761,7 @@ fn apply_symbol_matches(
 
     // Positive lexical scores only rise during symbol boosting. A full page
     // gives a lower bound before we load any symbol-only candidate's evidence.
-    let lexical_floor = hits.get(..limit).and_then(|page| {
-        page.iter().try_fold(f32::INFINITY, |floor, hit| {
-            hit.score.is_finite().then_some(floor.min(hit.score))
-        })
-    });
+    let lexical_floor = full_page_floor(hits, limit);
     let mut by_path: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let query_tokens = extract_query_tokens(query);
     for (idx, hit) in hits.iter().enumerate() {
@@ -2819,6 +2815,14 @@ fn apply_symbol_matches(
     Ok(())
 }
 
+fn full_page_floor(hits: &[Hit], limit: usize) -> Option<f32> {
+    hits.get(..limit)?
+        .iter()
+        .try_fold(f32::INFINITY, |floor, hit| {
+            hit.score.is_finite().then_some(floor.min(hit.score))
+        })
+}
+
 fn apply_ast_matches(
     indexer: &Indexer,
     hits: &mut Vec<Hit>,
@@ -2847,15 +2851,30 @@ fn apply_ast_matches(
         return Ok(());
     }
 
+    let floor = full_page_floor(hits, limit);
+    let min_weight = ast_query
+        .kinds
+        .iter()
+        .map(|kind| ast_kind_weight(kind))
+        .fold(f32::INFINITY, f32::min);
     let mut by_path: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (idx, hit) in hits.iter().enumerate() {
         by_path.insert(hit.rel_path.clone(), idx);
     }
 
     for ast_match in matches {
-        let weighted_count = ast_weighted_match_count(indexer, &ast_match.file, &ast_query.kinds)
-            .unwrap_or_else(|_| ast_match.match_count.max(1) as f32);
-        let boost = (weighted_count.max(1.0) * AST_SCORE_PER_MATCH).min(AST_SCORE_MAX_BOOST);
+        // Avoid another SQLite grouping when even the lightest matching
+        // kind guarantees the cap. Keep borderline counts on the exact path.
+        let boost = if (ast_match.match_count as f32) * min_weight * AST_SCORE_PER_MATCH
+            > AST_SCORE_MAX_BOOST
+        {
+            AST_SCORE_MAX_BOOST
+        } else {
+            let weighted_count =
+                ast_weighted_match_count(indexer, &ast_match.file, &ast_query.kinds)
+                    .unwrap_or_else(|_| ast_match.match_count.max(1) as f32);
+            (weighted_count.max(1.0) * AST_SCORE_PER_MATCH).min(AST_SCORE_MAX_BOOST)
+        };
         if let Some(idx) = by_path.get(&ast_match.file).copied() {
             let hit = &mut hits[idx];
             let delta = hit.score * AST_SCORE_SCALE + boost;
@@ -2875,9 +2894,9 @@ fn apply_ast_matches(
             }
             continue;
         }
-        if mode == RankingMode::IncludeNewHits {
-            if let Some(hit) = build_ast_hit(indexer, &ast_match, query, &ast_query.labels, boost)?
-            {
+        if mode == RankingMode::IncludeNewHits && !floor.is_some_and(|s| AST_SCORE_BASE + boost < s)
+        {
+            if let Some(hit) = build_ast_hit(indexer, &ast_match, &ast_query.labels, boost)? {
                 by_path.insert(hit.rel_path.clone(), hits.len());
                 hits.push(hit);
             }
@@ -3090,14 +3109,13 @@ fn build_symbol_hit(
 fn build_ast_hit(
     indexer: &Indexer,
     ast_match: &crate::symbols::AstSearchMatch,
-    query: &str,
     labels: &[String],
     boost: f32,
 ) -> Result<Option<Hit>> {
     let rel_path = ast_match.file.as_str();
-    let Some((snapshot, snippet)) =
-        indexer.snapshot_with_snippet(rel_path, Some(query), SYMBOL_SNIPPET_FALLBACK_LINES)?
-    else {
+    // AST hits always display the structural label. Verify the source
+    // without generating a lexical fragment that would be discarded.
+    let Some(snapshot) = indexer.verified_snapshot(rel_path)? else {
         return Ok(None);
     };
     let ast_snippet = if labels.is_empty() {
@@ -3105,43 +3123,21 @@ fn build_ast_hit(
     } else {
         format!("AST: {}", labels.join(", "))
     };
-    let (snippet_text, snippet_origin, snippet_truncated, line_start, line_end) =
-        if !ast_snippet.is_empty() {
-            (ast_snippet, SearchSnippetOrigin::Summary, false, None, None)
-        } else if let Some(snippet) = snippet {
-            (
-                snippet.text,
-                map_snippet_origin(snippet.origin),
-                snippet.truncated,
-                snippet.line_start,
-                snippet.line_end,
-            )
-        } else {
-            (
-                snapshot.summary.clone(),
-                SearchSnippetOrigin::Summary,
-                false,
-                None,
-                None,
-            )
-        };
     let score = AST_SCORE_BASE + boost;
-    let snippet_signal = match snippet_origin {
-        SearchSnippetOrigin::Query => "snippet_origin_query",
-        SearchSnippetOrigin::Preview => "snippet_origin_preview",
-        SearchSnippetOrigin::Summary => "snippet_origin_summary",
-    };
     let score_breakdown = Some(build_hit_score_breakdown(AST_SCORE_BASE, boost, 0.0));
     let provenance = Some(build_hit_provenance(
         &snapshot.doc_id,
         &snapshot.rel_path,
         &snapshot.rel_path,
-        line_start,
-        line_end,
+        None,
+        None,
     ));
     let retrieval_explanation = Some(build_retrieval_explanation(
         "AST-aware ranking boosted this hit based on matched structural node kinds.",
-        vec!["ast_match_boost".to_string(), snippet_signal.to_string()],
+        vec![
+            "ast_match_boost".to_string(),
+            "snippet_origin_summary".to_string(),
+        ],
     ));
     Ok(Some(Hit {
         content_verification: snapshot.content_verification,
@@ -3152,12 +3148,12 @@ fn build_ast_hit(
         doc_type: snapshot.doc_type,
         score,
         summary: snapshot.summary,
-        snippet: snippet_text,
+        snippet: ast_snippet,
         token_estimate: snapshot.token_estimate,
-        snippet_origin: Some(snippet_origin),
-        snippet_truncated: Some(snippet_truncated),
-        line_start,
-        line_end,
+        snippet_origin: Some(SearchSnippetOrigin::Summary),
+        snippet_truncated: Some(false),
+        line_start: None,
+        line_end: None,
         score_breakdown,
         provenance,
         retrieval_explanation,

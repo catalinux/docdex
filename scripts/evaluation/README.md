@@ -409,6 +409,19 @@ inputs outside Git. Compare pooled percentiles and total calls per
 elapsed block second within the same run. Short blocks include the final
 drain and can have an empty time third.
 
+#### C4 tail latency
+
+The [tail report](../../docs/roadmap/evidence/c4-tail.json) uses the cold
+protocol above with eight clients. Compare the candidate with the after
+binary from `c4-cold-load.json` for `immediate` and `ready`, keeping the
+same pair counts and idle intervals. For `review`, compare directly with
+the before binary from `c4-cold-confirmation.json` on Tokio with 64 pairs
+and no idle interval. The separate `confirmation` repeats the idle Tokio
+comparison against the previous commit for 96 pairs. Keep the original
+32 pairs and their outliers. Compare pooled p99 within each series. A
+44-request block has a p99 equal to its maximum, so a count of block wins
+alone does not establish an improvement in the pooled percentile.
+
 ### T11 watcher-free report validation
 
 Run the [reconciliation test](../../docs/roadmap/16-consolidation-plan.md#t11-reconciliere-fara-watcher) in WSL and native Linux at the same revision. Use a fresh directory per platform and keep the revision with the evidence. The test detects WSL from the kernel release. A native Linux CI artifact for the same SHA can supply the Linux report.

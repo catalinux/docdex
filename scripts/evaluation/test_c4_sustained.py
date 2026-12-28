@@ -253,6 +253,34 @@ class EvidenceTests(unittest.TestCase):
                 self.assertEqual(other["levels"]["8"]["before"]["blocks"][0]["refill"]["n"],
                                  initial[corpus]["levels"]["8"]["before"]["blocks"][0]["refill"]["n"])
 
+    def test_tail_replays_use_identical_inputs_and_one_candidate(self):
+        evidence = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence"
+        previous = json.loads((evidence / "c4-cold-confirmation.json").read_bytes())
+        runs = json.loads((evidence / "c4-tail.json").read_bytes())
+        expected = {"immediate": {"tokio": 64, "docdex": 24},
+                    "ready": {"tokio": 32, "docdex": 24}, "review": {"tokio": 64},
+                    "confirmation": {"tokio": 96}}
+        self.assertEqual(runs.keys(), expected.keys())
+        candidate = runs["immediate"]["tokio"]["binary_sha256"]["after"]
+        self.assertRegex(candidate, r"^[0-9a-f]{64}$")
+        for series, corpora in expected.items():
+            self.assertEqual(runs[series].keys(), corpora.keys())
+            for corpus, rounds in corpora.items():
+                run = runs[series][corpus]
+                ref = previous[corpus]
+                baseline = ref["binary_sha256"]["before" if series == "review" else "after"]
+                self.assertNotEqual(candidate, baseline)
+                self.assertEqual(run["binary_sha256"], {"before": baseline, "after": candidate})
+                delay = 1000 if series in ("ready", "confirmation") else 0
+                self.assertEqual(run.get("settle_ms", 0), delay)
+                for key in ("corpus", "paths_digest", "workload_digest", "mode", "cutoff",
+                            "quality", "group_digests", "refill_digests"):
+                    self.assertEqual(run.get(key), ref.get(key))
+                sizes = {"tokio": 44} if corpus == "tokio" else {"history": 310, "docdex": 194}
+                self.check_blocks(run, sizes, {"8"}, rounds, cold=True)
+                count = ref["levels"]["8"]["before"]["blocks"][0]["refill"]["n"]
+                self.assertEqual(run["levels"]["8"]["before"]["refill"]["n"], count * rounds)
+
     def check_replay(self, reference, candidate, *, cold=False, settle_ms=0):
         evidence = Path(__file__).resolve().parents[2] / "docs/roadmap/evidence"
         prior = json.loads((evidence / reference).read_text(encoding="utf8"))

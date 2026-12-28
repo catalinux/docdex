@@ -438,6 +438,7 @@ pub fn repo_id_for_root(repo_root: &Path) -> Result<String> {
 struct SymbolLookupCache {
     version: (i64, i64),
     entries: BTreeMap<(Vec<String>, usize, usize), Vec<SymbolSearchMatch>>,
+    ast: BTreeMap<(Vec<String>, usize), Vec<AstSearchMatch>>,
     text: std::sync::OnceLock<Option<SymbolText>>,
 }
 
@@ -511,6 +512,7 @@ impl SymbolLookupCache {
             .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         if self.version != version {
             self.entries.clear();
+            self.ast.clear();
             self.text.take();
             self.version = version;
         }
@@ -1122,6 +1124,25 @@ impl SymbolsStore {
             return Ok(Vec::new());
         }
         let conn = self.connection()?;
+        // Different descriptions often ask for exactly the same node kinds.
+        // Reuse only raw counts and paths, never the live-file decision.
+        let key = (mode == AstSearchMode::Any
+            && max_files <= 16
+            && kinds.len() <= 32
+            && kinds.iter().all(|kind| kind.len() <= 64)
+            && conn.is_autocommit())
+        .then(|| (kinds.to_vec(), max_files));
+        let _read = key
+            .as_ref()
+            .map(|_| conn.unchecked_transaction())
+            .transpose()?;
+        if let Some(key) = &key {
+            let mut cache = self.lookup.lock();
+            cache.refresh(&conn)?;
+            if let Some(found) = cache.ast.get(key) {
+                return Ok(found.clone());
+            }
+        }
         let mut sql = String::from(
             "SELECT file_path, COUNT(*) as match_count FROM ast_nodes WHERE kind IN (",
         );
@@ -1157,6 +1178,15 @@ impl SymbolsStore {
                 file,
                 match_count: count,
             });
+        }
+        if let Some(key) = key {
+            if out.iter().map(|m| m.file.len()).sum::<usize>() <= 8192 {
+                let mut cache = self.lookup.lock();
+                if cache.ast.len() >= 64 {
+                    cache.ast.clear();
+                }
+                cache.ast.insert(key, out.clone());
+            }
         }
         Ok(out)
     }
@@ -1343,11 +1373,8 @@ impl SymbolsStore {
 
     fn read_meta_text(&self, conn: &Connection, key: &str) -> Result<Option<String>> {
         let value: Option<String> = conn
-            .query_row(
-                "SELECT value FROM symbols_meta WHERE key = ?1",
-                params![key],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT value FROM symbols_meta WHERE key = ?1")?
+            .query_row(params![key], |row| row.get(0))
             .optional()
             .with_context(|| format!("read symbols meta {key}"))?;
         Ok(value)
@@ -2081,6 +2108,43 @@ mod tests {
             }
             previous = Some((symbols, context));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn ast_counts_track_kinds_limits_and_writes_on_either_connection() -> Result<()> {
+        let repo = tempfile::TempDir::new()?;
+        let state = tempfile::TempDir::new()?;
+        let store = SymbolsStore::new(repo.path(), state.path())?;
+        let kinds = vec!["fn".to_string(), "class".to_string()];
+        assert!(store.search_ast_kinds(&kinds, 2)?.is_empty());
+        store.connection()?.execute_batch(
+            "INSERT INTO ast_nodes (file_path,node_id,kind,is_named,line_start,start_col,line_end,end_col)
+             VALUES ('a.rs',1,'fn',1,1,1,1,2), ('a.rs',2,'class',1,3,1,3,2),
+                    ('b.rs',3,'fn',1,1,1,1,2);",
+        )?;
+        let rows = |limit| -> Result<Vec<_>> {
+            Ok(store
+                .search_ast_kinds(&kinds, limit)?
+                .into_iter()
+                .map(|m| (m.file, m.match_count))
+                .collect())
+        };
+        assert_eq!(rows(2)?, [("a.rs".into(), 2), ("b.rs".into(), 1)]);
+        assert_eq!(rows(1)?, [("a.rs".into(), 2)]);
+        assert_eq!(store.search_ast_kinds(&kinds[..1], 2)?[0].match_count, 1);
+        assert_eq!(store.lookup.lock().ast.len(), 3);
+        assert_eq!(
+            store
+                .search_ast_kinds_with_mode(&kinds, 2, AstSearchMode::All)?
+                .len(),
+            1
+        );
+        let writer = Connection::open(&store.db_path)?;
+        writer.execute("DELETE FROM ast_nodes WHERE file_path='a.rs'", [])?;
+        assert_eq!(rows(2)?, [("b.rs".into(), 1)]);
+        store.reset()?;
+        assert!(rows(2)?.is_empty());
         Ok(())
     }
 

@@ -1701,8 +1701,19 @@ mod tests {
                 .load(std::sync::atomic::Ordering::Relaxed)
         };
         let before = hashes();
+        let checks = || {
+            index
+                .live_path_checks
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let start = checks();
         let (refilled, meta) = page(3, LexicalPass::Initial(8))?;
         assert_eq!(hashes() - before, 2, "only verify the final page");
+        assert_eq!(
+            checks() - start,
+            4,
+            "only resolve supported paths on each pass"
+        );
         let (fresh, expected) = page(8, LexicalPass::Regular)?;
         assert_eq!(meta.omissions, expected.omissions);
         assert_eq!(meta.omissions["insufficient_term_support"], 24);
@@ -1712,7 +1723,22 @@ mod tests {
         );
         std::fs::remove_file(path)?;
         std::fs::remove_file(compact)?;
-        assert!(page(3, LexicalPass::Initial(8))?.0.is_empty());
+        let start = checks();
+        let (empty, meta) = page(3, LexicalPass::Initial(8))?;
+        assert!(empty.is_empty());
+        assert_eq!(
+            checks() - start,
+            5,
+            "one live rejection establishes abstention"
+        );
+        assert_eq!(meta.omissions["insufficient_term_support"], 24);
+        for i in 0..24 {
+            std::fs::remove_file(repo.path().join(format!("noise{i}.md")))?;
+        }
+        let (empty, meta) = page(3, LexicalPass::Initial(8))?;
+        assert!(empty.is_empty());
+        assert!(!meta.omissions.contains_key("insufficient_term_support"));
+        assert_eq!(meta.omissions["ineligible"], 26);
         Ok(())
     }
 

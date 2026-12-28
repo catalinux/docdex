@@ -759,6 +759,77 @@ Top 10 ramane 36/36 pe Tokio, 114/114 pe istoric si 186/186 pe controalele
 Docdex, cu toate cele 16 controale negative goale. Cele 196 de cereri
 neetichetate masoara doar stabilitatea si performanta.
 
+### C4 si costul extinderii ferestrei lexicale
+
+**28 decembrie 2026.** [Evaluarea candidatilor](../../src/index/mod.rs)
+aplica regulile statice ale caii inainte de evaluarea descrierii. Un
+candidat fara suficient suport lexical nu necesita rezolvarea caii pe
+disc pentru a fi respins. Fiecare candidat admis in clasament trece prin
+verificarea caii reale, iar verificarea continutului ramane activa.
+
+Pe o pagina goala, o singura cale eligibila dintre cele respinse lexical
+este suficienta pentru a pastra abtinerea de la completarea structurala.
+Daca toate lipsesc, motivul devine `ineligible`. Cand lista contine atat
+cai valide cat si cai disparute, `insufficient_term_support` numara acum
+respingerile lexicale inclusiv pentru documentele a caror existenta nu a
+mai fost verificata. [Testul de regresie](../../src/index/focus.rs)
+acopera si disparitia tuturor fisierelor. Fragmentele independente ale
+paginii extinse folosesc aceiasi lucratori, doar pentru continut verificat.
+Randurile de tabel pastreaza citirea seriala cu antete comune.
+
+Prima varianta a redus p95 pentru extindere pe Docdex dupa repaus cu 36,4%,
+dar a crescut p95 pe istoric cu 9,4% si a redus debitul cu 3,0%. Am
+continuat cu [clasificarea AST](../../src/search/mod.rs). Rezultatele AST
+folosesc eticheta structurala, deci am eliminat crearea fragmentului
+inutil. Scorurile deja plafonate nu mai necesita gruparea pe tip de nod.
+[Stocarea locala](../../src/symbols.rs) reutilizeaza cel mult 64 de
+liste cu numaratori brute si cai pentru modul `Any`. Cache-ul se
+invalideaza la scrieri locale sau externe. Eligibilitatea se verifica
+in continuare la fiecare cautare.
+
+**[Validare release](evidence/c4-tail.json).** Am comparat `ded4487`
+(`00de5f5b`) cu `9052e845` folosind opt clienti si aceleasi amprente
+ale grupurilor si subseturilor cu extindere. Fiecare bloc porneste
+intr-un proces nou, pe propria copie a indexului. Timpii sunt in ms,
+iar debitul reprezinta cereri pe secunda. Pentru Docdex, p95 si p99
+din tabel sunt pe istoric, iar debitul acopera si controalele.
+
+| Proiect | Perechi | p95 MCP | p99 MCP | p95 lexical_refill | Debit |
+|---|---:|---:|---:|---:|---:|
+| Docdex imediat | 24 | 319,40 → 209,46 | 675,32 → 354,15 | 104,56 → 73,10 | 67,91 → 88,12 |
+| Docdex dupa 1 s | 24 | 252,20 → 175,95 | 573,36 → 282,71 | 95,63 → 91,78 | 82,11 → 103,38 |
+| Tokio imediat | 64 | 339,73 → 146,31 | 523,84 → 232,54 | 205,84 → 54,11 | 57,80 → 103,20 |
+| Tokio dupa 1 s | 32 | 326,97 → 190,16 | 882,92 → 1.893,92 | 160,44 → 66,13 | 56,23 → 60,85 |
+| Tokio dupa 1 s, confirmare | 96 | 240,68 → 140,84 | 825,73 → 542,62 | 116,84 → 52,62 | 69,81 → 96,54 |
+
+Pe cele 23 de cereri Docdex cu extindere, p95 al ambelor treceri
+lexicale a scazut cu 28,3% imediat si cu 22,3% dupa repaus. P95 MCP
+pentru aceleasi cereri a scazut cu 25,9% si respectiv 16,4%. Pentru
+`lexical_refill` singur, imbunatatirea dupa repaus a fost mai putin
+stabila, de 4,0% si prezenta in 14 din 24 de perechi. Pe cele 194 de
+controale p95 a scazut cu 28,6% imediat si 20,6% dupa repaus.
+
+In comparatia directa cu varianta din review (`52c5377c`), la pornirea
+imediata pe Tokio, p99 a scazut de la 330,41 la 213,17 ms (53 din 64
+de perechi), p95 de la 237,89 la 134,71 ms si debitul a crescut de la
+66,63 la 117,31 cereri/s. Timpii absoluti au variat mult intre serii,
+inclusiv pentru executabilul de referinta. Comparam doar executiile
+alternative din aceeasi serie.
+
+**Variabilitatea p99 dupa repaus.** O incercare intrerupta la verificarea
+`/healthz` a unui proces temporar a fost reluata integral. In seria completa
+de 32 de perechi Tokio, p99 a scazut in 29 de perechi, dar doua blocuri de
+7,15 si 3,04 secunde au ridicat p99 agregat cu 114,5%. Procesorul era la
+100% imediat dupa serie, fara a putea atribui varfurile unei singure cauze.
+Am pastrat toate blocurile si am repetat separat masuratoarea pe 96 de
+perechi. P99 agregat a scazut cu 34,3% in confirmare, cu imbunatatiri in
+79 de perechi. Varfurile izolate raman de urmarit sub incarcare variabila.
+
+Toate cele 548 de pagini au pastrat identificatorii, caile, ordinea,
+scorurile, liniile si fragmentele. Toate cele 336 de tinte etichetate
+au ramas in Top 10. Cele 16 controale negative au ramas goale, iar cele
+196 de cereri neetichetate contribuie doar la stabilitate si performanta.
+
 ### C4 si numele publice MCP
 
 **Proba exploratorie din 27 decembrie 2026.** La `64b6b09`, am ales cele 19 operatii consecutive din [rutarea MCP](../../src/mcp_server.rs#L1533) pana la [exportul DAG](../../src/mcp_server.rs#L2190). Pentru fiecare am urmarit apelul direct si am verificat definitia cu `docdex_symbols`. Tinta este fisierul care defineste functia apelata. Cele 57 de cautari individuale au folosit aceeasi generatie de index, cu `repo_only=true`, `compact=true` si limita 5.

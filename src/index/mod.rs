@@ -364,6 +364,8 @@ pub struct Indexer {
     #[cfg(test)]
     evidence_hashes: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
+    live_path_checks: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
     pub(crate) reference_scans: Arc<std::sync::atomic::AtomicUsize>,
     file_stamps: Arc<RwLock<Option<BTreeMap<String, FileStamp>>>>,
     _lifecycle_lock: Arc<File>,
@@ -709,12 +711,14 @@ pub enum QueryRewrite {
 }
 
 // DocAddress is meaningful only on the searcher shared by both passes.
-// Retain just the byte counts of unsupported hits for ranking diagnostics.
+// Retain the paths for the empty-page check and byte counts for diagnostics.
+type Unsupported = HashMap<DocAddress, (usize, String)>;
+
 enum LexicalPass<'a> {
     Regular,
     Shadow(&'a std::collections::HashSet<&'a str>),
     Initial(usize),
-    Refill(&'a HashMap<DocAddress, usize>, &'a FocusProbes),
+    Refill(&'a Unsupported, &'a FocusProbes),
 }
 
 // These bounded probes are independent of the requested BM25 window. Keep
@@ -1241,6 +1245,8 @@ impl Indexer {
             focus_words: Arc::default(),
             #[cfg(test)]
             evidence_hashes: Arc::default(),
+            #[cfg(test)]
+            live_path_checks: Arc::default(),
             #[cfg(test)]
             reference_scans: Arc::default(),
             file_stamps: Arc::new(RwLock::new(file_stamps)),
@@ -1847,20 +1853,32 @@ impl Indexer {
     // A persisted lexical or structural index can predate the current exclusions.
     // Encrypted snapshots remain searchable without a plaintext source file.
     fn search_hit_allowed(&self, rel_path: &str) -> bool {
+        self.search_path(rel_path)
+            .is_some_and(|path| self.live_path_allowed(&path))
+    }
+
+    fn search_path(&self, rel_path: &str) -> Option<PathBuf> {
         if !is_safe_rel_path(rel_path) {
-            return false;
+            return None;
         }
         let relative = Path::new(rel_path);
         let path = self.repo_root.join(relative);
         if path.starts_with(&self.canonical_state_dir)
             || !file_path_policy(&path, relative, &self.config).should_index()
         {
-            return false;
+            return None;
         }
+        Some(path)
+    }
+
+    fn live_path_allowed(&self, path: &Path) -> bool {
         // Never consult the current source for an encrypted snapshot.
         if self.config.repo_encryption().is_enabled() {
             return true;
         }
+        #[cfg(test)]
+        self.live_path_checks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Ok(resolved) = path.canonicalize() else {
             return false;
         };
@@ -2266,7 +2284,7 @@ impl Indexer {
         enum Candidate {
             Skip(usize),
             Ineligible,
-            Unsupported(usize),
+            Unsupported(usize, String),
             Match(Hit, Option<generated::Evidence>, usize, Option<usize>),
         }
         let rejected = match &pass {
@@ -2275,8 +2293,8 @@ impl Indexer {
         };
         let evaluate =
             |(position, &(mut score, addr)): (usize, &(f32, DocAddress))| -> Result<Candidate> {
-                if let Some(&bytes) = rejected.and_then(|map| map.get(&addr)) {
-                    return Ok(Candidate::Unsupported(bytes));
+                if let Some((bytes, path)) = rejected.and_then(|map| map.get(&addr)) {
+                    return Ok(Candidate::Unsupported(*bytes, path.clone()));
                 }
                 let retrieved = match searcher.doc(addr) {
                     Ok(doc) => doc,
@@ -2298,15 +2316,14 @@ impl Indexer {
                     .get_first(self.path_field)
                     .and_then(|v| v.as_text().map(|s| s.to_string()))
                     .unwrap_or_default();
-                if !self.search_hit_allowed(&rel_path) {
-                    debug!(
-                        target: "docdexd",
-                        %rel_path,
-                        "skipping missing or excluded search hit"
-                    );
+                let Some(source) = self.search_path(&rel_path) else {
+                    return Ok(Candidate::Ineligible);
+                };
+                // Description support depends only on the pinned document.
+                // Check the live target once it can actually enter ranking.
+                if focus_scores.is_none() && !self.live_path_allowed(&source) {
                     return Ok(Candidate::Ineligible);
                 }
-                let path = rel_path.clone();
                 let kind = self.document_kind_from_doc(&retrieved, &rel_path);
                 let mut type_match = false;
                 let mut declaration_line = None;
@@ -2352,7 +2369,10 @@ impl Indexer {
                         if let Some(weight) = weight {
                             score = weight * 3.0 + score * 0.1;
                         } else if declaration_line.is_none() && keyword_signal.is_none() {
-                            return Ok(Candidate::Unsupported(bytes));
+                            return Ok(Candidate::Unsupported(bytes, rel_path));
+                        }
+                        if !self.live_path_allowed(&source) {
+                            return Ok(Candidate::Ineligible);
                         }
                     } else if kind == DocumentKind::Code
                         && type_hint
@@ -2378,6 +2398,7 @@ impl Indexer {
                             .and_then(|s| s.digest),
                     ));
                 }
+                let path = rel_path.clone();
                 let summary = if shadow_verified.is_some() {
                     String::new()
                 } else {
@@ -2454,11 +2475,8 @@ impl Indexer {
                     query_meta.omit("ineligible", 1);
                     continue;
                 }
-                Candidate::Unsupported(bytes) => {
-                    if matches!(pass, LexicalPass::Initial(_)) {
-                        unsupported.insert(addr, bytes);
-                    }
-                    query_meta.omit("insufficient_term_support", 1);
+                Candidate::Unsupported(bytes, path) => {
+                    unsupported.insert(addr, (bytes, path));
                     bytes
                 }
                 Candidate::Match(hit, info, bytes, line) => {
@@ -2582,6 +2600,17 @@ impl Indexer {
                 return Ok(page);
             }
         }
+        // An empty page suppresses structural fallback only if at least
+        // one live candidate failed the support test. Missing files alone
+        // must never suppress it. Keep long negative scans on the same pool.
+        if !unsupported.is_empty() {
+            let reason = if !results.is_empty() || self.has_live_rejection(&unsupported) {
+                "insufficient_term_support"
+            } else {
+                "ineligible"
+            };
+            query_meta.omit(reason, unsupported.len());
+        }
         let _snippets = crate::search::timing::phase("snippets");
         let snippet_generator = if results.is_empty() {
             None
@@ -2593,39 +2622,16 @@ impl Indexer {
         } else {
             None
         };
-        let mut table_headers = HashMap::new();
         let mut document_lookup = if results.is_empty() {
             None
         } else {
             self.document_lookup()
         };
-        for hit in &mut results {
+        let render = |hit: &mut Hit| -> Result<()> {
             let (address, declaration_line) = addresses[&hit.doc_id];
             let retrieved = searcher.doc(address)?;
             let rel_path = &hit.rel_path;
             let body_text = self.document_body_text(&retrieved, rel_path)?;
-            if let Some(row) = table::Row::from_id(&hit.doc_id, rel_path) {
-                let headers = match table_headers.entry(rel_path.clone()) {
-                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        let header = self
-                            .fetch_document_in(searcher, rel_path)?
-                            .context("missing table header in index snapshot")?;
-                        let header = self.document_body_text(&header, rel_path)?;
-                        entry.insert(table::cells(rel_path, &header)?)
-                    }
-                };
-                row.attach(hit, &body_text, headers, snippet_generator.as_ref())?;
-                if let Some(lookup) = &mut document_lookup {
-                    lookup.attach(hit, Some((headers, &body_text)));
-                }
-                if is_conjunction && Some(address) != injected_path_match {
-                    if let Some(explanation) = &mut hit.retrieval_explanation {
-                        explanation.signals.push(CONJUNCTIVE_TABLE_MATCH.into());
-                    }
-                }
-                continue;
-            }
             let summary = &hit.summary;
             // A dense cluster of common words can push the actual declaration
             // out of a bounded snippet. Anchor only verified code on this reader.
@@ -2749,12 +2755,77 @@ impl Indexer {
                     format!("Ranked by lexical query relevance ({snippet_signal}).");
                 explanation.signals.insert(1, snippet_signal.to_string());
             }
+            Ok(())
+        };
+        // A refill can materialize many independent fragments. Share the
+        // existing worker budget and attach relationships in rank order.
+        // Table rows share headers and keep the serial path.
+        let parallel = focused
+            && matches!(pass, LexicalPass::Refill(..))
+            && results.len() >= 2
+            && results.iter().all(|hit| {
+                hit.content_verification == ContentVerification::Verified
+                    && table::Row::from_id(&hit.doc_id, &hit.rel_path).is_none()
+            });
+        if let Some(pool) = parallel.then(candidate_pool).flatten() {
+            use rayon::prelude::*;
+            pool.install(|| results.par_iter_mut().try_for_each(render))?;
             if let Some(lookup) = &mut document_lookup {
-                lookup.attach(hit, None);
+                for hit in &mut results {
+                    lookup.attach(hit, None);
+                }
+            }
+        } else {
+            let mut table_headers = HashMap::new();
+            for hit in &mut results {
+                let rel_path = &hit.rel_path;
+                if let Some(row) = table::Row::from_id(&hit.doc_id, rel_path) {
+                    let address = addresses[&hit.doc_id].0;
+                    let retrieved = searcher.doc(address)?;
+                    let body_text = self.document_body_text(&retrieved, rel_path)?;
+                    let headers = match table_headers.entry(rel_path.clone()) {
+                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            let header = self
+                                .fetch_document_in(searcher, rel_path)?
+                                .context("missing table header in index snapshot")?;
+                            let header = self.document_body_text(&header, rel_path)?;
+                            entry.insert(table::cells(rel_path, &header)?)
+                        }
+                    };
+                    row.attach(hit, &body_text, headers, snippet_generator.as_ref())?;
+                    if let Some(lookup) = &mut document_lookup {
+                        lookup.attach(hit, Some((headers, &body_text)));
+                    }
+                    if is_conjunction && Some(address) != injected_path_match {
+                        if let Some(explanation) = &mut hit.retrieval_explanation {
+                            explanation.signals.push(CONJUNCTIVE_TABLE_MATCH.into());
+                        }
+                    }
+                } else {
+                    render(hit)?;
+                    if let Some(lookup) = &mut document_lookup {
+                        lookup.attach(hit, None);
+                    }
+                }
             }
         }
         annotate_hits(&mut results);
         Ok((results, query_meta))
+    }
+
+    fn has_live_rejection(&self, unsupported: &Unsupported) -> bool {
+        let live = |(_, path): &(usize, String)| self.search_hit_allowed(path);
+        if let Some(pool) = (unsupported.len() >= 16).then(candidate_pool).flatten() {
+            use rayon::prelude::*;
+            pool.install(|| {
+                let mut entries = unsupported.values();
+                // One successful lookup usually establishes the answer.
+                entries.next().is_some_and(live) || entries.par_bridge().any(live)
+            })
+        } else {
+            unsupported.values().any(live)
+        }
     }
 
     fn document_lookup(&self) -> Option<documents::Lookup<'_>> {
