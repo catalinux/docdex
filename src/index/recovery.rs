@@ -124,17 +124,7 @@ impl<'a> Probe<'a> {
                 {
                     return None;
                 }
-                let mut lines = body.lines().enumerate();
-                let (header, _) =
-                    lines.find(|(_, line)| line.starts_with('|') && contains(line, "id"))?;
-                let (_, separator) = lines.next()?;
-                if !separator.starts_with('|') || !separator.contains("---") {
-                    return None;
-                }
-                let (end, row) = lines.next()?;
-                let estimate = row.split('|').filter_map(|cell| cell.trim().split_once('-'))
-                    .any(|(lo, hi)| matches!((lo.parse::<u32>(), hi.parse::<u32>()), (Ok(a),Ok(b)) if a < b));
-                estimate.then_some((header, end, 1.0))
+                estimate_table(body)
             }
             Self::Usage {
                 module,
@@ -145,6 +135,7 @@ impl<'a> Probe<'a> {
                     return None;
                 }
                 window(
+                    path,
                     body,
                     |line| {
                         let mut mask = 0;
@@ -186,7 +177,7 @@ impl<'a> Probe<'a> {
                         mask(line)
                     }
                 };
-                window(body, evidence, |seen| {
+                window(path, body, evidence, |seen| {
                     let supported = seen | path_mask;
                     let coverage = supported.count_ones() as f32 / parts.len() as f32;
                     let endpoints = 1 | (1 << (parts.len() - 1));
@@ -204,16 +195,103 @@ impl<'a> Probe<'a> {
     }
 }
 
+fn estimate_table(body: &str) -> Option<(usize, usize, f32)> {
+    let mut lines = body.lines().enumerate();
+    while let Some((header, line)) = lines.next() {
+        if !line.starts_with('|') || !contains(line, "id") {
+            continue;
+        }
+        let mut next = lines.clone();
+        let (_, separator) = next.next()?;
+        let (end, row) = next.next()?;
+        if !separator.starts_with('|') || !row.starts_with('|') {
+            continue;
+        }
+        // A range in a version, port or dependency column is not an estimate.
+        let cells = line
+            .split('|')
+            .zip(separator.split('|'))
+            .zip(row.split('|'));
+        let mut id = false;
+        let mut estimate = false;
+        for ((label, rule), value) in cells {
+            if !rule.contains("---") {
+                continue;
+            }
+            if label.trim().eq_ignore_ascii_case("id") && !value.trim().is_empty() {
+                id = true;
+            }
+            if let Some((lo, hi)) = value.trim().split_once('-') {
+                estimate |= matches!((lo.parse::<u32>(), hi.parse::<u32>()), (Ok(a), Ok(b)) if a < b)
+                    && [
+                        "days", "hours", "points", "effort", "estimate", "zile", "ore", "estimare",
+                    ]
+                    .iter()
+                    .any(|term| contains(label, term));
+            }
+        }
+        if id && estimate {
+            return Some((header, end, 1.0));
+        }
+    }
+    None
+}
+
+// Keep line numbers and byte offsets intact. The original source supplies
+// the excerpt, while only non-comment tokens can supply Rust evidence.
+fn rust_without_comments(body: &str) -> Option<String> {
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&tree_sitter_rust::language()).ok()?;
+    let tree = parser.parse(body, None)?;
+    let mut cursor = tree.walk();
+    let mut bytes = body.as_bytes().to_vec();
+    loop {
+        let node = cursor.node();
+        if matches!(node.kind(), "line_comment" | "block_comment") {
+            for byte in &mut bytes[node.byte_range()] {
+                if !matches!(*byte, b'\n' | b'\r') {
+                    *byte = b' ';
+                }
+            }
+        } else if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return String::from_utf8(bytes).ok();
+            }
+        }
+    }
+}
+
 fn window(
+    path: &str,
     body: &str,
     mask: impl Fn(&str) -> u16,
     accept: impl Fn(u16) -> Option<f32>,
+) -> Option<(usize, usize, f32)> {
+    let candidate = scan_window(body, &mask, &accept)?;
+    // Avoid parsing every document nominated by the lexical probe.
+    if path.ends_with(".rs") && (body.contains("//") || body.contains("/*")) {
+        return scan_window(&rust_without_comments(body)?, &mask, &accept);
+    }
+    Some(candidate)
+}
+
+fn scan_window(
+    body: &str,
+    mask: &impl Fn(&str) -> u16,
+    accept: &impl Fn(u16) -> Option<f32>,
 ) -> Option<(usize, usize, f32)> {
     let mut recent = VecDeque::new();
     let mut size = 0;
     for (n, line) in body.lines().enumerate() {
         // Never join the end of one function with a neighbouring definition.
-        if line.trim_start().starts_with("fn ") || line.trim() == "}" {
+        if line.trim() == "}"
+            || line
+                .split_ascii_whitespace()
+                .any(|w| matches!(w, "fn" | "def" | "function"))
+        {
             recent.clear();
             size = 0;
         }
@@ -413,6 +491,9 @@ mod tests {
         assert!(plan.anchor("src/gateway.rs", body).is_some());
         assert!(plan.anchor("src/other.rs", body).is_none());
         assert!(plan
+            .anchor("src/gateway.rs", "let x = SaveRequest {}; // item_count")
+            .is_none());
+        assert!(plan
             .anchor(
                 "src/gateway.rs",
                 &body.replace("SaveRequest", "TrySaveRequest")
@@ -427,12 +508,31 @@ mod tests {
     }
 
     #[test]
+    fn recovery_keeps_function_boundaries_and_ignores_rust_comments() {
+        let probe = Probe::parse("ArchiveEntryReader", 0).unwrap();
+        let path = "src/archive.rs";
+        assert!(probe
+            .anchor(path, "pub fn entry() {}\npub(crate) async fn reader() {}")
+            .is_none());
+        assert!(probe.anchor(path, "/* intro\nentry reader\n*/").is_none());
+        let source =
+            "// entry reader\nconst URL: &str = \"https://example.test\";\nfn entry_reader() {}";
+        assert_eq!(probe.anchor(path, source), Some((2, 2, 1.0)));
+    }
+
+    #[test]
     fn task_estimates_need_a_scoped_table() {
         let plan = Probe::parse("billing tasks effort", 2).unwrap();
         let table = "Task estimates\n| ID | Days |\n|---|---|\n| E1 | 1-3 |";
         assert!(plan.anchor("billing/backlog.md", table).is_some());
         assert!(plan.anchor("sales/backlog.md", table).is_none());
         assert!(plan.anchor("billing/backlog.md", "Task 1-3").is_none());
+        let ports = table.replace("Days", "Ports");
+        assert!(plan.anchor("billing/backlog.md", &ports).is_none());
+        assert_eq!(
+            plan.anchor("billing/backlog.md", &format!("{ports}\n{table}")),
+            Some((5, 7, 1.0))
+        );
         assert!(plan
             .anchor("billing/backlog.md", &table.replace("1-3", "4-2"))
             .is_none());
