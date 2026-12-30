@@ -9,6 +9,7 @@ use tracing::{info, warn};
 use tree_sitter::{Node, Parser};
 use walkdir::WalkDir;
 
+mod build;
 mod parser;
 mod store;
 mod traversal;

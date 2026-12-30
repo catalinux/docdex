@@ -42,6 +42,7 @@ pub enum Relation {
     Implements,
     Calls,
     Builds,
+    BelongsTo,
     Tests,
     Observes,
     Legacy,
@@ -183,6 +184,7 @@ impl ImpactGraphV3 {
         Ok(graph)
     }
 
+    /// Project only imports and legacy relations back to v2 file edges.
     pub fn legacy_edges(&self) -> Vec<ImpactGraphEdge> {
         self.relations
             .iter()
@@ -240,6 +242,7 @@ impl ImpactGraphV3 {
         if index.read_verified_source(path, 8 * 1024 * 1024)?.is_none() {
             return Ok(FileState::Stale);
         }
+        super::build::enrich(self, index.repo_root(), path);
         let (Some(symbols), Some(ast)) = (index.read_symbols(path)?, index.read_ast(path, 50_000)?)
         else {
             return Ok(FileState::Unsupported);

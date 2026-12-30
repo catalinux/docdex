@@ -14,9 +14,9 @@
 
 La ritmul observat pana acum, estimam 10–14 saptamani, cu reperul central in a doua jumatate a lui martie 2027. [Prognoza dupa ritmul din Git](16-consolidation-plan.md#prognoza-dupa-ritmul-din-git) foloseste livrabilele incheiate in ultima saptamana si include T54, T53 si T55. Ritmul poate varia la migrare si la validarile pe mai multe platforme.
 
-[Efortul ramas](16-consolidation-plan.md#efort-ramas-pana-la-10) dupa T23 este de 48–88 zile-inginer, dintre care 44–82 pentru nucleu. Estimarea anterioara de 7–8 luni presupunea 15 zile efective pe luna, fara calibrare dupa livrarile din Git.
+[Efortul ramas](16-consolidation-plan.md#efort-ramas-pana-la-10) dupa T22 este de 45–83 zile-inginer, dintre care 41–77 pentru nucleu. Estimarea anterioara de 7–8 luni presupunea 15 zile efective pe luna, fara calibrare dupa livrarile din Git.
 
-**56 de taskuri in backlog.** 27 finalizate, 8 partiale, 11 neincepute si 10 amanate. Cele [patru extensii](13-implementation-backlog.md#estimarea-extensiilor) adauga **17–28 zile-inginer**, incluse in etapele de mai jos. Cele 17 taskuri deschise din nucleul initial raman separate de extensii.
+**56 de taskuri in backlog.** 28 finalizate, 8 partiale, 10 neincepute si 10 amanate. Cele [patru extensii](13-implementation-backlog.md#estimarea-extensiilor) adauga **17–28 zile-inginer**, incluse in etapele de mai jos. Cele 16 taskuri deschise din nucleul initial raman separate de extensii.
 
 - [15 · Audit si masuratori](15-current-state-audit.md) documenteaza fiecare T01–T52, probele si limitele verificarii. [13 · Backlog](13-implementation-backlog.md) pastreaza criteriile de acceptare si dependintele.
 - [16 · Plan de consolidare](16-consolidation-plan.md) a inceput cu [T47](06-evidence-memory.md). Testele confirma recuperarea versiunii curente la k=1 si k=5. T06 acopera izolarea surselor si revocarea accesului la livrare. [T11](16-consolidation-plan.md#t11-reconciliere-fara-watcher) a trecut pe Windows, Linux si WSL 2.

@@ -1929,13 +1929,15 @@ fn relative_path(from: &Path, to: &Path) -> PathBuf {
 
 fn resolve_js_ts_import(repo_root: &Path, rel_path: &str, import_path: &str) -> Option<String> {
     if !import_path.starts_with('.') {
-        return None;
+        return super::build::resolve(repo_root, rel_path, import_path, js_candidate);
     }
     let base_dir = Path::new(rel_path).parent().unwrap_or(Path::new(""));
-    let raw = Path::new(import_path);
+    js_candidate(repo_root, rel_path, base_dir.join(import_path))
+}
+
+fn js_candidate(repo_root: &Path, rel_path: &str, base: PathBuf) -> Option<String> {
     let mut candidates = Vec::new();
-    let base = base_dir.join(raw);
-    if let Some(extension) = raw.extension() {
+    if let Some(extension) = base.extension() {
         // TypeScript resolves runtime .js/.mjs/.cjs specifiers to source/type
         // files first. Keep literal runtime resolution for JavaScript importers.
         // https://www.typescriptlang.org/docs/handbook/modules/reference.html#file-extension-substitution

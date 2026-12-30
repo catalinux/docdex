@@ -26,7 +26,13 @@ API-ul Rust `ImpactGraphStore::migrate_v3` citeste un snapshot stabil fara a res
 
 `Indexer::typed_impact_graph(paths)` adauga pentru caile selectate definitii fizice, referinte si apeluri sintactice locale, inclusiv implementari Rust simple de trait. Foloseste simbolurile si AST-ul din aceeasi generatie. Pastreaza candidatii omonimi ca ambigui. Numai definitia are incredere numerica explicita. Un fisier schimbat fara reindexare are starea `stale`. Un AST trunchiat, o eroare sintactica sau depasirea bugetului de 50.000 de relatii deduse pe fisier marcheaza rezultatul partial.
 
-Acoperirea este sintactica in fisierul selectat. Numele identice pot ascunde alte definitii. Nu rezolva tipuri intre module si nu confirma dinamic destinatarul unei metode. T21, T22 si T25 raman separate. Clientii HTTP, MCP si CLI pastreaza raspunsul existent.
+Acoperirea este sintactica in fisierul selectat. Numele identice pot ascunde alte definitii. Nu rezolva tipuri intre module si nu confirma dinamic destinatarul unei metode. T21 si T25 raman separate. Clientii HTTP, MCP si CLI pastreaza raspunsul existent.
+
+## T22
+
+In v3, `belongs_to` leaga fisierul de pachet, pachetul de workspace si sursa de tinta Cargo. `builds` leaga pachetul de tinta. Identitatea foloseste calea manifestului. Pentru fisierele selectate, aceste legaturi sunt deduse din manifestele locale la citire. Dupa modificari de configuratie reindexeaza sursele pentru a actualiza importurile persistate.
+
+Suportul include package.json cu workspaces ca lista sau packages, membri literali si * pe segment, tsconfig.json strict cu baseUrl si paths si Cargo.toml cu lib, bin si cai explicite pentru exemple, teste si benchmarkuri. Limite de 1 MiB per manifest si 4096 pasi pentru extinderea membrilor. Nu evaluam extends, exports conditionale, macro-uri sau feature-uri Cargo. O destinatie ambigua nu devine import.
 
 ## Navigare intre simboluri
 

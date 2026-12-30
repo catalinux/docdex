@@ -69,6 +69,30 @@ struct SourceKey {
     reason: Option<String>,
 }
 
+/// Read a bounded workspace manifest without following links outside the repository.
+pub(crate) fn build_manifest(root: &Path, path: &Path) -> Option<serde_json::Value> {
+    use std::io::Read;
+    let file = root.join(path).canonicalize().ok()?;
+    if !file.starts_with(root) || !file.is_file() {
+        return None;
+    }
+    let mut raw = String::new();
+    const LIMIT: u64 = 1024 * 1024;
+    std::fs::File::open(file)
+        .ok()?
+        .take(LIMIT + 1)
+        .read_to_string(&mut raw)
+        .ok()?;
+    if raw.len() as u64 > LIMIT {
+        return None;
+    }
+    if path.ends_with("Cargo.toml") {
+        serde_json::to_value(toml::from_str::<toml::Value>(&raw).ok()?).ok()
+    } else {
+        serde_json::from_str(&raw).ok()
+    }
+}
+
 impl LibsSourceResolver {
     pub fn new(repo_root: PathBuf) -> Self {
         Self { repo_root }

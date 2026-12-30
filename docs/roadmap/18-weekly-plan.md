@@ -149,6 +149,10 @@ Cele patru probe selectate au trecut. Rezultatele si trunchierea coincid inclusi
 
 Verificarea comuna T27, T28, T20 si T23 pe Windows a trecut cu 1.046 de teste Rust de biblioteca in regimul implicit, 63 de teste de integrare din 22 de suite si 213 evaluari Python fara omisiuni. Au trecut si `test_vue_search.py`, `test_vue_scripts.py`, `test_system_contracts.py`, formatarea si verificarea diff-ului. Proba de rollback a detectat initial o scriere la citire, corectata in T27 si reverificata pe ambele generatii. Linux si CI raman neverificate pentru aceasta serie locala.
 
+## T22 · Graf de build
+
+`separates_workspaces_targets_and_aliases` indexeaza doua workspace-uri cu `@lib/ui`, verifica aliasul TS si tinta binara Cargo, apoi verifica refuzul unui nume duplicat si al unui alias care iese din workspace. [Limite si proiectie](07-semantic-graph.md#t22).
+
 ## Calendar
 
 Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in paralel. In aceeasi celula, sageata indica ordinea. Un task dependent incepe pe revizia integrata si verificata a predecesorului. Datele sunt tinte de finalizare.

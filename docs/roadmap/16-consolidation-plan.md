@@ -6,7 +6,7 @@ Obiectivul imediat este ca un agent sa recupereze informatia actuala din repo-ul
 
 ## Efort ramas pana la 1.0
 
-**Dupa T23** raman **48–88 zile-inginer**, inclusiv 4–6 zile pentru T55. Din estimarea de 57–105 zile la `51a4545` am scazut 9–17 zile pentru T27, T28, T20 si T23. Nucleul are 25 de taskuri finalizate, 8 partiale (15–30 zile) si 9 neincepute (27–47 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 44–82 zile. Estimarea include T35 suspendat. Tabelul initial ramane reperul de la `3fecffd`.
+**Dupa T22** raman **45–83 zile-inginer**, inclusiv 4–6 zile pentru T55. Din estimarea de 48–88 zile la `7fb02d7` am scazut 3–5 zile pentru T22. Nucleul are 26 de taskuri finalizate, 8 partiale (15–30 zile) si 8 neincepute (24–42 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 41–77 zile. Estimarea include T35 suspendat. Tabelul initial ramane reperul de la `3fecffd`.
 
 **27 decembrie 2026 · cod la `3fecffd` si [backlog-ul de lucru](13-implementation-backlog.md).** Estimarea ajunge pana la decizia T46, inclusiv candidatul si verificarile de lansare. Pentru ordinea initiala, cu T54, T53 si T55 inainte de 1.0, estimarea initiala a fost de **aproximativ 114 zile-inginer**. Acesta este mijlocul intervalului de 80–147 zile, rotunjit pentru planificare.
 
@@ -65,7 +65,7 @@ T14 si T15 apar in `4d00743`, T47 in `28cf40c`. T06 incepe in `71b5c3c` pe 12 de
 | T43 | 2–4 | Exista controlul resurselor. Masoara profilurile de 10k si 100k fisiere si recuperarea dupa intrerupere. |
 | T44 | 2–4 | Refoloseste probele T06 si T07. Verifica integrat izolarea, logurile, exporturile si pachetul instalat. |
 
-Cele 9 taskuri neincepute din nucleu sunt T21, T22, T32–T35, T38, T45 si T46. T45 si T46 includ deja 5–9 zile pentru candidat si decizie. Cele cinci extensii conditionale T24–T25 si T40–T42 ar adauga 17–30 zile daca se cere suportul integral. T48–T52 si T56 raman in afara estimarii pentru lansare.
+Cele 8 taskuri neincepute din nucleu sunt T21, T32–T35, T38, T45 si T46. T45 si T46 includ deja 5–9 zile pentru candidat si decizie. Cele cinci extensii conditionale T24–T25 si T40–T42 ar adauga 17–30 zile daca se cere suportul integral. T48–T52 si T56 raman in afara estimarii pentru lansare.
 
 **Urmatoarea reestimare.** Dupa C4 si T16, verifica daca avem suficiente proiecte si esecuri istorice pentru experimente, daca pastram T35 si daca putem rula matricea Windows, Linux si macOS. Estimarea presupune acces la aceste medii si la datele de evaluare. Asteptarea accesului, refacerea majora dupa un experiment nereusit si publicarea ulterioara deciziei T46 raman in afara intervalului.
 
