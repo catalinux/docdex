@@ -44,7 +44,16 @@ La scriere, adauga in metadata de exemplu `{"code_evidence":{"path":"src/lib.rs"
 
 ## T28 · Reverificare la consum
 
-La recall, continutul de pe disc trebuie sa corespunda indexului si dovezii T27, inclusiv daca watcher-ul a ratat o editare. `current_only` si contextul automat exclud afirmatiile despre cod fara dovada (`kind=code`), sursele neverificabile, intervalele expirate sau viitoare, conflictele declarate prin `status=disputed` sau `contradictory` si retractarile. Citirea implicita pastreaza istoricul si explica excluderea prin `history_reason` sau marcajul de supersesiune. Faptele vechi fara indicii de cod raman eligibile. T29 va trata deciziile asupra conflictelor.
+La recall, continutul de pe disc trebuie sa corespunda indexului si dovezii T27, inclusiv daca watcher-ul a ratat o editare. `current_only` si contextul automat exclud afirmatiile despre cod fara dovada (`kind=code`), sursele neverificabile, intervalele expirate sau viitoare, conflictele declarate prin `status=disputed` sau `contradictory` si retractarile. Citirea implicita pastreaza istoricul si explica excluderea prin `history_reason` sau marcajul de supersesiune. Faptele vechi fara indicii de cod raman eligibile.
+
+## T29
+
+La salvarea unui fapt de proiect, `metadata.memory_decision` poate contine `{"id":"review-17","action":"dispute","author":"reviewer","reason":"rezultate incompatibile","targets":["<UUID>"]}`. Autorul este declarat de client. ID-ul cererii este local bazei. La repetarea aceluiasi text si acelorasi metadate primesti ID-ul si ora initiala, chiar si dupa compactare. O cerere diferita cu acelasi ID este respinsa.
+
+- `dispute` pastreaza ambele afirmatii in istoric si le exclude din vederea curenta. Decizia ulterioara trebuie sa includa tot grupul.
+- `supersede` inchide tintele si introduce faptul ales. `retract` inchide tintele si pastreaza doar o nota istorica. Timpul deciziei da inceputul efectului. O revenire explicita afirma din nou faptul corect, fara rescrierea trecutului.
+- Foloseste schema v2, fara interval manual ori supersedes simultan. Tintele inexistente, inchise ori mai noi decat decizia anuleaza tranzactia. Scrierea clasica ramane disponibila pentru fapte fara conflict deschis.
+- Compactarea explicita poate elimina textul si vectorii faptelor inchise. Istoricul temporal al textelor eliminate nu se mai poate reconstrui. Tabela `memory_decisions` pastreaza cheia, digestul, ID-urile, autorul, motivul si ora, fara textul faptului. Nu include secrete in motiv. Disputele deschise sunt excluse de la compactare si curatarea automata. Propagarea in proiectiile externe apartine T30.
 
 Wakeup foloseste jurnalul si graful, fara cautare vectoriala. [Legatura explicita](../http_api.md#repo-memory) prin `metadata.code_memory_id` cere dovada valida in proiectul curent. In lipsa ei, episodul si faptele sau muchiile dependente nu intra in context. Se aplica si intervalele si invalidarile din graf. Istoricul brut ramane disponibil. Nu se deduc legaturi din text liber.
 

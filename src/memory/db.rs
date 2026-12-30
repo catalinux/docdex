@@ -15,6 +15,8 @@ use std::sync::Once;
 use tracing::warn;
 use uuid::Uuid;
 
+mod decision;
+
 const MEMORY_WARN_ROWS: i64 = 50_000;
 const MEMORY_PRUNE_TARGET_ROWS: i64 = 45_000;
 const MEMORY_META_EMBED_DIM: &str = "embedding_dim";
@@ -153,7 +155,24 @@ impl MemoryStore {
         let _file_lock = self.lock_exclusive()?;
         let id = Uuid::new_v4();
         let embedding_blob = encode_embedding(embedding);
+        let decision = decision::Decision::parse(&metadata)?;
         let (mut metadata, supersedes) = normalize_supersedes_metadata(metadata, created_at_ms);
+        let (mut conn, _) = self.open_connection(Some(embedding.len()))?;
+        let tx = conn.transaction()?;
+        let temporal = load_schema_version(&tx)? == Some(MEMORY_SCHEMA_VERSION);
+        let mut valid_from_ms = valid_from_ms;
+        if let Some(decision) = decision {
+            anyhow::ensure!(
+                temporal && valid_from_ms.is_none() && valid_to_ms.is_none(),
+                "memory decisions require schema v2 and take effect at recording time"
+            );
+            if let Some(saved) = decision.record(&tx, &mut metadata, content, id, recorded_at_ms)? {
+                return Ok(saved);
+            }
+            if decision.replaces() {
+                valid_from_ms = Some(recorded_at_ms);
+            }
+        }
         let evidence = super::evidence::capture(self.index.upgrade().as_deref(), &mut metadata)
             .map_err(|_| {
                 crate::error::AppError::new(
@@ -162,9 +181,6 @@ impl MemoryStore {
                 )
             })?;
         let metadata_json = serde_json::to_string(&metadata).context("serialize metadata")?;
-        let (mut conn, _) = self.open_connection(Some(embedding.len()))?;
-        let tx = conn.transaction()?;
-        let temporal = load_schema_version(&tx)? == Some(MEMORY_SCHEMA_VERSION);
         anyhow::ensure!(
             temporal || (valid_from_ms.is_none() && valid_to_ms.is_none()),
             crate::error::AppError::new(
@@ -571,6 +587,14 @@ impl MemoryStore {
             if !matches!(metadata_value, Value::Object(_)) {
                 metadata_value = json!({});
             }
+            anyhow::ensure!(
+                metadata_value.get("dispute_members").is_none()
+                    && !matches!(
+                        metadata_value["status"].as_str(),
+                        Some("retracted" | "superseded")
+                    ),
+                "explicit decision required or target already closed"
+            );
             mark_superseded_metadata(&mut metadata_value, superseded_by, superseded_at_ms);
             let metadata_json =
                 serde_json::to_string(&metadata_value).context("serialize metadata")?;
@@ -610,6 +634,9 @@ impl MemoryStore {
                 "DELETE FROM memories
                  WHERE rowid IN (
                     SELECT rowid FROM memories
+                    WHERE CASE WHEN json_valid(metadata) THEN
+                       COALESCE(json_extract(metadata,'$.status'),'') NOT IN ('disputed','contradictory')
+                       ELSE 0 END
                     ORDER BY created_at ASC, rowid ASC
                     LIMIT ?1
                  )",
