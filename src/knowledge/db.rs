@@ -487,6 +487,76 @@ impl KnowledgeStore {
         }))
     }
 
+    // A keyword search and its neighborhood have separate limits. Resolve
+    // projections by primary key instead of guessing their source from the
+    // subset of edges that happened to match the query.
+    pub(crate) fn wakeup_projection_edges(
+        &self,
+        links: &[KnowledgeEntityLinkRecord],
+        episodes: &[KnowledgeEpisodeRecord],
+    ) -> Result<Vec<KnowledgeGraphEdgeRecord>> {
+        if links.is_empty() && episodes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _guard = self.lock.lock();
+        let _file_lock = self.lock_shared()?;
+        let conn = self.open_connection()?;
+        let fields =
+            "SELECT id, fact_id, episode_id, session_id, subject_entity_id, subject_name, relation,
+               object_entity_id, object_name, object_text, category, confidence, summary,
+               valid_from_ms, valid_to_ms, invalidated_at_ms, created_at_ms, updated_at_ms
+               FROM knowledge_edges";
+        let mut by_link = conn.prepare(&format!("{fields} WHERE id=?1"))?;
+        let mut by_summary = conn.prepare(&format!(
+            "{fields} WHERE episode_id=?1 AND summary=?2
+            ORDER BY updated_at_ms DESC, id LIMIT 1"
+        ))?;
+        let mut edges = Vec::new();
+        for link in links {
+            if let Some(id) = link.metadata["edge_id"].as_str() {
+                if let Some(edge) = by_link.query_row([id], map_edge_row).optional()? {
+                    edges.push(edge);
+                }
+            }
+        }
+        for episode in episodes {
+            if let Some(edge) = by_summary
+                .query_row(params![episode.episode_id, episode.summary], map_edge_row)
+                .optional()?
+            {
+                edges.push(edge);
+            }
+        }
+        Ok(edges)
+    }
+
+    pub(crate) fn wakeup_fact_sources(
+        &self,
+        ids: &HashSet<&str>,
+    ) -> Result<HashMap<String, (Option<String>, Value)>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let _guard = self.lock.lock();
+        let _file_lock = self.lock_shared()?;
+        let conn = self.open_connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT e.id, f.provenance_json FROM knowledge_facts f
+             LEFT JOIN knowledge_episodes e ON e.source_type=json_extract(f.provenance_json,'$.source_type')
+             AND e.source_id=json_extract(f.provenance_json,'$.source_id')
+             WHERE f.id=?1 AND json_valid(f.provenance_json)")?;
+        let mut sources = HashMap::new();
+        for &id in ids {
+            let row = stmt
+                .query_row([id], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))
+                .optional()?;
+            if let Some((episode, raw)) = row {
+                sources.insert(id.to_owned(), (episode, serde_json::from_str(&raw)?));
+            }
+        }
+        Ok(sources)
+    }
+
     pub fn episode_records(
         &self,
         episode_ids: &[String],

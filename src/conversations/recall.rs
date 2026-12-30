@@ -593,6 +593,8 @@ fn available_tokens(bundle: &WakeupBundle) -> usize {
     total
 }
 
+/// Verify sources before truncating wakeup context. Exclude expired
+/// projections even when the underlying edge was outside the search window.
 fn load_graph_context(
     knowledge: &KnowledgeStore,
     memory: Option<&crate::memory::MemoryStore>,
@@ -659,6 +661,17 @@ fn load_graph_context(
         }
     }
 
+    let ids = facts
+        .iter()
+        .map(|f| f.fact_id.as_str())
+        .chain(edges.iter().filter_map(|e| e.fact_id.as_deref()))
+        .collect();
+    let mut sources = knowledge.wakeup_fact_sources(&ids)?;
+    for fact in &mut facts {
+        if let Some((episode, _)) = sources.get(&fact.fact_id) {
+            fact.episode_id.clone_from(episode);
+        }
+    }
     let episode_limit = knowledge_limit.min(8).max(1);
     let mut episode_ids = episodes
         .iter()
@@ -668,6 +681,11 @@ fn load_graph_context(
         .iter()
         .filter_map(|item| item.episode_id.as_deref())
         .chain(facts.iter().filter_map(|item| item.episode_id.as_deref()))
+        .chain(
+            links
+                .iter()
+                .filter_map(|link| link.metadata["episode_id"].as_str()),
+        )
         .filter_map(|episode_id| {
             let trimmed = episode_id.trim();
             if trimmed.is_empty() || !episode_ids.insert(trimmed.to_string()) {
@@ -680,37 +698,64 @@ fn load_graph_context(
     // An unresolved episode cannot vouch for a derived fact or edge.
     episodes.extend(knowledge.episode_records(&backfill_ids, backfill_ids.len())?);
     episodes.retain(|e| current_source(&e.metadata, memory));
-    let current: HashSet<_> = episodes.iter().map(|e| &e.episode_id).collect();
+    // Include summaries added by backfill. A session's latest summary may
+    // describe a different fact from the one matching the search.
+    let projections = knowledge.wakeup_projection_edges(&links, &episodes)?;
+    let extra_ids = projections
+        .iter()
+        .filter_map(|e| e.fact_id.as_deref())
+        .filter(|id| !sources.contains_key(*id))
+        .collect();
+    sources.extend(knowledge.wakeup_fact_sources(&extra_ids)?);
+    sources.retain(|_, (_, provenance)| current_source(provenance, memory));
+    let current: HashSet<_> = episodes.iter().map(|e| e.episode_id.as_str()).collect();
     let now = crate::memory::evidence_now_ms();
     let eligible = |id: &Option<String>, from: Option<i64>, to: Option<i64>, end: Option<i64>| {
-        id.as_ref().is_none_or(|id| current.contains(id))
+        id.as_deref().is_none_or(|id| current.contains(id))
             && from.is_none_or(|t| t <= now)
             && to.is_none_or(|t| now < t)
             && end.is_none_or(|t| now < t)
     };
-    edges.retain(|e| {
-        eligible(
-            &e.episode_id,
-            e.valid_from_ms,
-            e.valid_to_ms,
-            e.invalidated_at_ms,
-        )
-    });
+    let current_edge = |e: &KnowledgeGraphEdgeRecord| {
+        e.fact_id.as_ref().is_none_or(|id| sources.contains_key(id))
+            && eligible(
+                &e.episode_id,
+                e.valid_from_ms,
+                e.valid_to_ms,
+                e.invalidated_at_ms,
+            )
+    };
+    // The episode summary can repeat an expired assertion verbatim. Keep
+    // other facts in the same session independent of that summary.
+    let hidden_summaries = edges
+        .iter()
+        .chain(&projections)
+        .filter(|e| !current_edge(e))
+        .filter_map(|e| Some((e.episode_id.clone()?, e.summary.clone())))
+        .collect::<HashSet<_>>();
+    edges.retain(current_edge);
     facts.retain(|e| {
-        eligible(
-            &e.episode_id,
-            e.valid_from_ms,
-            e.valid_to_ms,
-            e.invalidated_at_ms,
-        )
+        sources.contains_key(&e.fact_id)
+            && eligible(
+                &e.episode_id,
+                e.valid_from_ms,
+                e.valid_to_ms,
+                e.invalidated_at_ms,
+            )
     });
     links.retain(|l| {
         current_source(&l.metadata, memory)
-            && l.metadata.get("episode_id").is_none_or(|id| {
-                id.as_str()
-                    .is_some_and(|id| current.iter().any(|e| e.as_str() == id))
+            && l.metadata.get("edge_id").is_none_or(|id| {
+                projections
+                    .iter()
+                    .any(|e| Some(e.edge_id.as_str()) == id.as_str() && current_edge(e))
             })
+            && l.metadata
+                .get("episode_id")
+                .filter(|id| !id.is_null())
+                .is_none_or(|id| id.as_str().is_some_and(|id| current.contains(id)))
     });
+    episodes.retain(|e| !hidden_summaries.contains(&(e.episode_id.clone(), e.summary.clone())));
 
     edges.sort_by(|left, right| {
         right
@@ -855,6 +900,79 @@ mod tests {
 
         assert!(rendered.contains("Wake-up context:"));
         assert!(trace.truncated >= 1);
+    }
+
+    #[test]
+    fn wakeup_checks_each_projection_but_preserves_history() -> anyhow::Result<()> {
+        use crate::knowledge::KnowledgeFactCandidate;
+        let temp = TempDir::new()?;
+        let store = ConversationStore::new(temp.path());
+        let knowledge = KnowledgeStore::new(temp.path());
+        let wake = |subject: &str| {
+            assemble_wakeup_bundle(
+                &store,
+                &knowledge,
+                &MemoryConversationConfig::default(),
+                Some("codex"),
+                Some(subject),
+                3,
+                5,
+                0,
+            )
+        };
+        for (name, until, meta) in [
+            ("orphan", None, json!({"code_memory_id":"missing"})),
+            ("current", None, json!({})),
+            ("past", Some(2000), json!({})),
+        ] {
+            let path = format!("src/{name}.rs");
+            let subject = format!("widget{name}");
+            let fact = KnowledgeFactCandidate {
+                subject: subject.clone(),
+                subject_type_hint: Some("symbol".into()),
+                relation: "located_in".into(),
+                object_text: path.clone(),
+                object_entity: Some(path.clone()),
+                object_type_hint: Some("file".into()),
+                category: "repo_fact".into(),
+                confidence: "high".into(),
+                source_role: "developer".into(),
+                summary: format!("{subject} lives in {path}"),
+                source_metadata: meta,
+                valid_from_ms: Some(1000),
+                valid_to_ms: until,
+                ..Default::default()
+            };
+            assert_eq!(
+                knowledge.store_candidates("shared", 1000, &[fact])?.len(),
+                1
+            );
+            let bundle = wake(&subject)?;
+            let visible = name == "current";
+            let rendered = crate::conversations::render_wakeup_bundle(&bundle, 1024).0;
+            assert_eq!(rendered.contains(&path), visible, "{rendered}");
+            assert_eq!(!bundle.knowledge_facts.is_empty(), visible);
+            assert_eq!(!bundle.knowledge_edges.is_empty(), visible);
+            assert_eq!(!bundle.knowledge_episodes.is_empty(), visible);
+            assert_eq!(!bundle.knowledge_entity_links.is_empty(), visible);
+            assert_eq!(knowledge.query_facts(&subject, None, 10, 0)?.total, 1);
+        }
+        // The last candidate replaced this session's episode metadata. It
+        // must not make an older fact with missing evidence current again.
+        let bundle = wake("widgetorphan")?;
+        assert!(bundle.knowledge_facts.is_empty() && bundle.knowledge_edges.is_empty());
+        assert!(bundle.knowledge_entity_links.is_empty());
+
+        let bundle = wake("widgetcurrent")?;
+        assert_eq!(bundle.knowledge_facts.len(), 1);
+        assert_eq!(bundle.knowledge_edges.len(), 1);
+        assert!(bundle.knowledge_episodes.is_empty());
+        let text = crate::conversations::render_wakeup_bundle(&bundle, 1024).0;
+        assert!(
+            text.contains("src/current.rs") && !text.contains("src/past.rs"),
+            "{text}"
+        );
+        Ok(())
     }
 
     #[test]

@@ -48,6 +48,8 @@ La recall, continutul de pe disc trebuie sa corespunda indexului si dovezii T27,
 
 Wakeup foloseste jurnalul si graful, fara cautare vectoriala. [Legatura explicita](../http_api.md#repo-memory) prin `metadata.code_memory_id` cere dovada valida in proiectul curent. In lipsa ei, episodul si faptele sau muchiile dependente nu intra in context. Se aplica si intervalele si invalidarile din graf. Istoricul brut ramane disponibil. Nu se deduc legaturi din text liber.
 
+La verificarea T28, un fapt fara ID de episod revenea in context chiar daca sursa lui lipsea. [Testul de regresie](../../src/conversations/recall.rs) verifica si cazul in care mai multe fapte impart o sesiune. Wakeup verifica provenienta fiecarui fapt, muchia din care provine o trimitere catre un fisier si valabilitatea afirmatiei reproduse in rezumat. O afirmatie expirata ramane in istoricul interogabil, iar celelalte fapte valabile din sesiune raman disponibile.
+
 ## Teste de blocare
 
 Migrare cu metadata legacy, doua actualizari concurente, eroare intre jurnal si proiectie, reindexare dupa rename, sursa stearsa, query istoric si actual, repo B cu acelasi hash, profil fara embedder si memorie dezactivata. Prag propus: zero fapte expirate prezentate drept verificate in setul de mutatii controlate. Raporteaza separat afirmatiile valide omise, pentru a evita succesul trivial prin raspuns gol.
