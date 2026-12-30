@@ -1,0 +1,474 @@
+{
+  "cached_input": null,
+  "total_input_savings": null,
+  "automatic_context": false,
+  "manifest": {
+    "model": "qwen3.5:4b",
+    "model_sha256": "d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04",
+    "ollama": "0.40.26",
+    "os": "Windows-11-10.0.26300-SP0",
+    "cpu": "Intel64 Family 6 Model 158 Stepping 13, GenuineIntel",
+    "timeout_s": 90,
+    "token_budget": 16000,
+    "binary_sha256": "bd81efbf96fa587e2d53be70c8ff91bdc84d3f25d1e9709c145045e8ad422040",
+    "harness_sha256": "a1de4134d653fa97c30855594fa7888ae5fab588312e2716297aa28d53a452cf",
+    "projects": {
+      "globset-0.4.18": "52dfc19153a48bde0cbd630453615c8151bce3a5adfac7a0aebfbf0a1e1f57e3",
+      "walkdir-2.5.0": "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b"
+    },
+    "seed": 42,
+    "repeats": 3
+  },
+  "warm": {
+    "gains": 3,
+    "regressions": 3,
+    "success_delta_pp_ci95": [
+      -50,
+      50
+    ],
+    "arms": {
+      "A3": {
+        "by_intent": {
+          "implementation": {
+            "n": 6,
+            "passed": 3,
+            "files": 3,
+            "symbols": 3,
+            "reads": 0,
+            "evaluated": 3885,
+            "output": 111,
+            "input_bytes": 12630,
+            "wall_ms": 3186,
+            "failures": {
+              "oracle": 3
+            }
+          },
+          "documentation": {
+            "n": 6,
+            "passed": 3,
+            "files": 3,
+            "symbols": null,
+            "reads": 0,
+            "evaluated": 3897,
+            "output": 84,
+            "input_bytes": 12666,
+            "wall_ms": 2877,
+            "failures": {
+              "oracle": 3
+            }
+          }
+        },
+        "project_passes": {
+          "globset-0.4.18": 3,
+          "walkdir-2.5.0": 3
+        },
+        "different_packets_vs_A4": 12
+      },
+      "A4": {
+        "by_intent": {
+          "implementation": {
+            "n": 6,
+            "passed": 6,
+            "files": 6,
+            "symbols": 6,
+            "reads": 0,
+            "evaluated": 3372,
+            "output": 141,
+            "input_bytes": 10989,
+            "wall_ms": 4249,
+            "failures": {}
+          },
+          "documentation": {
+            "n": 6,
+            "passed": 0,
+            "files": 6,
+            "symbols": null,
+            "reads": 0,
+            "evaluated": 2010,
+            "output": 84,
+            "input_bytes": 7179,
+            "wall_ms": 2311,
+            "failures": {
+              "oracle": 6
+            }
+          }
+        },
+        "project_passes": {
+          "globset-0.4.18": 3,
+          "walkdir-2.5.0": 3
+        },
+        "different_packets_vs_A4": 0
+      },
+      "no_filter": {
+        "by_intent": {
+          "implementation": {
+            "n": 6,
+            "passed": 3,
+            "files": 3,
+            "symbols": 3,
+            "reads": 0,
+            "evaluated": 3315,
+            "output": 129,
+            "input_bytes": 11025,
+            "wall_ms": 3611,
+            "failures": {
+              "oracle": 3
+            }
+          },
+          "documentation": {
+            "n": 6,
+            "passed": 0,
+            "files": 3,
+            "symbols": null,
+            "reads": 0,
+            "evaluated": 3327,
+            "output": 69,
+            "input_bytes": 11061,
+            "wall_ms": 2752,
+            "failures": {
+              "oracle": 6
+            }
+          }
+        },
+        "project_passes": {
+          "globset-0.4.18": 0,
+          "walkdir-2.5.0": 3
+        },
+        "different_packets_vs_A4": 9
+      },
+      "no_budget": {
+        "by_intent": {
+          "implementation": {
+            "n": 6,
+            "passed": 6,
+            "files": 6,
+            "symbols": 6,
+            "reads": 0,
+            "evaluated": 4086,
+            "output": 141,
+            "input_bytes": 13305,
+            "wall_ms": 4828,
+            "failures": {}
+          },
+          "documentation": {
+            "n": 6,
+            "passed": 0,
+            "files": 6,
+            "symbols": null,
+            "reads": 0,
+            "evaluated": 2010,
+            "output": 84,
+            "input_bytes": 7179,
+            "wall_ms": 2484,
+            "failures": {
+              "oracle": 6
+            }
+          }
+        },
+        "project_passes": {
+          "globset-0.4.18": 3,
+          "walkdir-2.5.0": 3
+        },
+        "different_packets_vs_A4": 3
+      },
+      "no_symbols": {
+        "by_intent": {
+          "implementation": {
+            "n": 6,
+            "passed": 6,
+            "files": 6,
+            "symbols": 6,
+            "reads": 0,
+            "evaluated": 3549,
+            "output": 132,
+            "input_bytes": 11451,
+            "wall_ms": 4141,
+            "failures": {}
+          },
+          "documentation": {
+            "n": 6,
+            "passed": 0,
+            "files": 6,
+            "symbols": null,
+            "reads": 0,
+            "evaluated": 1593,
+            "output": 69,
+            "input_bytes": 5514,
+            "wall_ms": 2671,
+            "failures": {
+              "oracle": 6
+            }
+          }
+        },
+        "project_passes": {
+          "globset-0.4.18": 3,
+          "walkdir-2.5.0": 3
+        },
+        "different_packets_vs_A4": 12
+      },
+      "no_graph": {
+        "by_intent": {
+          "implementation": {
+            "n": 6,
+            "passed": 3,
+            "files": 3,
+            "symbols": 3,
+            "reads": 0,
+            "evaluated": 3522,
+            "output": 120,
+            "input_bytes": 11565,
+            "wall_ms": 4531,
+            "failures": {
+              "oracle": 3
+            }
+          },
+          "documentation": {
+            "n": 6,
+            "passed": 0,
+            "files": 6,
+            "symbols": null,
+            "reads": 0,
+            "evaluated": 2010,
+            "output": 84,
+            "input_bytes": 7179,
+            "wall_ms": 2844,
+            "failures": {
+              "oracle": 6
+            }
+          }
+        },
+        "project_passes": {
+          "globset-0.4.18": 0,
+          "walkdir-2.5.0": 3
+        },
+        "different_packets_vs_A4": 6
+      }
+    }
+  },
+  "cold": {
+    "gains": 3,
+    "regressions": 3,
+    "success_delta_pp_ci95": [
+      -50,
+      50
+    ],
+    "arms": {
+      "A3": {
+        "by_intent": {
+          "implementation": {
+            "n": 6,
+            "passed": 3,
+            "files": 3,
+            "symbols": 3,
+            "reads": 0,
+            "evaluated": 3885,
+            "output": 111,
+            "input_bytes": 12630,
+            "wall_ms": 31486,
+            "failures": {
+              "oracle": 3
+            }
+          },
+          "documentation": {
+            "n": 6,
+            "passed": 3,
+            "files": 3,
+            "symbols": null,
+            "reads": 0,
+            "evaluated": 3897,
+            "output": 84,
+            "input_bytes": 12666,
+            "wall_ms": 30529,
+            "failures": {
+              "oracle": 3
+            }
+          }
+        },
+        "project_passes": {
+          "globset-0.4.18": 3,
+          "walkdir-2.5.0": 3
+        },
+        "different_packets_vs_A4": 12
+      },
+      "A4": {
+        "by_intent": {
+          "implementation": {
+            "n": 6,
+            "passed": 6,
+            "files": 6,
+            "symbols": 6,
+            "reads": 0,
+            "evaluated": 3372,
+            "output": 141,
+            "input_bytes": 10989,
+            "wall_ms": 32468,
+            "failures": {}
+          },
+          "documentation": {
+            "n": 6,
+            "passed": 0,
+            "files": 6,
+            "symbols": null,
+            "reads": 0,
+            "evaluated": 2010,
+            "output": 84,
+            "input_bytes": 7179,
+            "wall_ms": 27967,
+            "failures": {
+              "oracle": 6
+            }
+          }
+        },
+        "project_passes": {
+          "globset-0.4.18": 3,
+          "walkdir-2.5.0": 3
+        },
+        "different_packets_vs_A4": 0
+      },
+      "no_filter": {
+        "by_intent": {
+          "implementation": {
+            "n": 6,
+            "passed": 3,
+            "files": 3,
+            "symbols": 3,
+            "reads": 0,
+            "evaluated": 3315,
+            "output": 129,
+            "input_bytes": 11025,
+            "wall_ms": 32922,
+            "failures": {
+              "oracle": 3
+            }
+          },
+          "documentation": {
+            "n": 6,
+            "passed": 0,
+            "files": 3,
+            "symbols": null,
+            "reads": 0,
+            "evaluated": 3327,
+            "output": 69,
+            "input_bytes": 11061,
+            "wall_ms": 30534,
+            "failures": {
+              "oracle": 6
+            }
+          }
+        },
+        "project_passes": {
+          "globset-0.4.18": 0,
+          "walkdir-2.5.0": 3
+        },
+        "different_packets_vs_A4": 9
+      },
+      "no_budget": {
+        "by_intent": {
+          "implementation": {
+            "n": 6,
+            "passed": 6,
+            "files": 6,
+            "symbols": 6,
+            "reads": 0,
+            "evaluated": 4086,
+            "output": 141,
+            "input_bytes": 13305,
+            "wall_ms": 34920,
+            "failures": {}
+          },
+          "documentation": {
+            "n": 6,
+            "passed": 0,
+            "files": 6,
+            "symbols": null,
+            "reads": 0,
+            "evaluated": 2010,
+            "output": 84,
+            "input_bytes": 7179,
+            "wall_ms": 31015,
+            "failures": {
+              "oracle": 6
+            }
+          }
+        },
+        "project_passes": {
+          "globset-0.4.18": 3,
+          "walkdir-2.5.0": 3
+        },
+        "different_packets_vs_A4": 3
+      },
+      "no_symbols": {
+        "by_intent": {
+          "implementation": {
+            "n": 6,
+            "passed": 6,
+            "files": 6,
+            "symbols": 6,
+            "reads": 0,
+            "evaluated": 3549,
+            "output": 132,
+            "input_bytes": 11451,
+            "wall_ms": 30390,
+            "failures": {}
+          },
+          "documentation": {
+            "n": 6,
+            "passed": 0,
+            "files": 6,
+            "symbols": null,
+            "reads": 0,
+            "evaluated": 1593,
+            "output": 69,
+            "input_bytes": 5514,
+            "wall_ms": 30313,
+            "failures": {
+              "oracle": 6
+            }
+          }
+        },
+        "project_passes": {
+          "globset-0.4.18": 3,
+          "walkdir-2.5.0": 3
+        },
+        "different_packets_vs_A4": 12
+      },
+      "no_graph": {
+        "by_intent": {
+          "implementation": {
+            "n": 6,
+            "passed": 3,
+            "files": 3,
+            "symbols": 3,
+            "reads": 0,
+            "evaluated": 3522,
+            "output": 120,
+            "input_bytes": 11565,
+            "wall_ms": 30845,
+            "failures": {
+              "oracle": 3
+            }
+          },
+          "documentation": {
+            "n": 6,
+            "passed": 0,
+            "files": 6,
+            "symbols": null,
+            "reads": 0,
+            "evaluated": 2010,
+            "output": 84,
+            "input_bytes": 7179,
+            "wall_ms": 28779,
+            "failures": {
+              "oracle": 6
+            }
+          }
+        },
+        "project_passes": {
+          "globset-0.4.18": 0,
+          "walkdir-2.5.0": 3
+        },
+        "different_packets_vs_A4": 6
+      }
+    }
+  }
+}

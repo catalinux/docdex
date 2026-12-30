@@ -34,3 +34,36 @@ both evaluated input (`input_tokens`) and additional reused input
 (`cached_tokens`). Never use that mode if the first count already includes
 cached tokens. Total input savings use both counts once, including failed
 trials. The reporter never enables automatic context.
+
+## Independent read-only navigation
+
+Run from the root with Python 3.12+, a local Ollama installation, and the
+Cargo registry cache directory containing both archives pinned in
+[t16_navigation.py](t16_navigation.py). Only verified public packages are
+extracted. The runner never builds the packages or runs their scripts.
+
+```sh
+python -B scripts/evaluation/t16_navigation.py --binary "$BINARY" --cache "$CACHE" --model qwen3.5:4b --out target/evaluation/warm
+python -B scripts/evaluation/t16_navigation.py --binary "$BINARY" --cache "$CACHE" --model qwen3.5:4b --out target/evaluation/cold --cold
+python -B scripts/evaluation/report_t16_navigation.py target/evaluation/warm target/evaluation/cold
+```
+
+Each archive supplies one Rust implementation and one Markdown usage task for
+the same API. The model sees the API name in both prompts. The oracle checks
+file and function together for Rust and expects the example file with no
+symbol for Markdown. Track file accuracy separately. Each trial starts with
+one retrieval call, allows one more bounded read of a listed path and has
+a 90 s deadline. A fresh private Ollama service per cold trial charges model
+loading to the trial. Indexes are read-only during trials. Neither the OS file
+cache nor the machine load is controlled.
+
+A3 projects compact search results. A4 projects verified task context. Each
+of four further variants removes one client-side component from A4. The
+filter selects Rust or Markdown by intent. The soft packet budget is 2,000
+UTF-8 bytes with a 6,000 byte ceiling for the unbudgeted comparison. The
+other two variants remove symbol names or graph edges. Server-side checks
+and caps always apply. A variant may produce the same packet as A4. The
+report counts differing packets, includes failed trials and resamples first
+projects and then tasks, keeping repetitions together. With only two projects
+the bootstrap interval is descriptive. Navigation cannot establish editing
+success, and unknown cache usage precludes a total input savings claim.

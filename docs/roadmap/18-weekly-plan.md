@@ -85,6 +85,25 @@ La 30 decembrie am fixat pentru seria locala [backlog-ul de la d8b80cc](https://
 
 Cele sase operatii din alte trei module includ un alias si doua metode cu nume diferit. Pragul de 17/19 a fost depasit. [Controalele Rust](../../src/index/mcp_routes.rs) verifica abtinerea la rute dinamice, ramuri ambigue, omonime, dovezi vechi si cereri de utilizare. Rezultatul priveste forma explicita de implementare. Pastram `off` implicit. Costul include verificarea surselor in buildul de dezvoltare si necesita masurare release inaintea unei decizii de activare.
 
+### T16 decizia pilotului
+
+**Pastram `task_context` la cerere.** [Pilotul de navigare](evidence/t16-navigation.json) a gasit trei castiguri si trei regresii pereche in fiecare regim. Fiecare grup de trei provine din repetarea aceleiasi cereri. Pragul din [03](03-evaluation-framework.md) exclude regresiile suplimentare. Nu activam contextul automat. T35 ramane suspendat, iar T38 si T45 isi pastreaza dependintele.
+
+[Protocolul reproductibil](../../scripts/evaluation/t16_pilot.md#independent-read-only-navigation) foloseste arhivele publice globset 0.4.18 si walkdir 2.5.0, verificate prin SHA-256, si modelul local `qwen3.5:4b`. Fiecare proiect are o cerere de implementare si una de exemplu Markdown pentru acelasi nume de API. Patru cereri, sase variante in ordine aleatoare, trei repetari si doua regimuri dau 144 de rulari. Executabilul este cel masurat la T53. Rezultatele pe clase au fost identice la cald si la rece.
+
+| Varianta | Implementare cu fisier si simbol | Fisier Markdown | Markdown fara simbol, raspuns complet | Pachete diferite de A4 |
+|---|---:|---:|---:|---:|
+| A3 · cautare compacta | 3/6 | 3/6 | 3/6 | 12/12 |
+| A4 · context | 6/6 | 6/6 | 0/6 | 0/12 |
+| A4 fara filtru de extensie | 3/6 | 3/6 | 0/6 | 9/12 |
+| A4 fara limita de 2.000 de octeti | 6/6 | 6/6 | 0/6 | 3/12 |
+| A4 fara simboluri | 6/6 | 6/6 | 0/6 | 12/12 |
+| A4 fara graf | 3/6 | 6/6 | 0/6 | 6/12 |
+
+Am eliminat componentele pe client, pastrand verificarile si limitele serverului. Nicio citire suplimentara si niciun timeout. Toate esecurile au fost raspunsuri gresite. A4 a gasit toate fisierele Markdown, dar a furnizat un simbol. Intervalul bootstrap descriptiv de 95% pentru diferenta de succes este de la −50 la +50 puncte procentuale, cu reesantionare pe proiect si apoi pe cerere. Pilotul nu masoara succesul editarilor.
+
+A3 si A4 au evaluat 7.782 si respectiv 5.382 de tokeni de intrare in fiecare regim. Ollama nu a separat intrarea reutilizata, deci nu putem verifica economia totala de 10%. Cele 12 rulari pe varianta au durat cumulat 6,063 si 6,560 s la cald, respectiv 62,015 si 60,435 s la rece. Timpii sunt orientativi pe aceasta statie Windows partajata. In timpul unei parti a probelor la rece a rulat si compilarea Rust.
+
 ## Calendar
 
 Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in paralel. In aceeasi celula, sageata indica ordinea. Un task dependent incepe pe revizia integrata si verificata a predecesorului. Datele sunt tinte de finalizare.

@@ -2,11 +2,11 @@
 
 **27 decembrie 2026 · Propunere pe baza [auditului](15-current-state-audit.md)**
 
-Obiectivul imediat este ca un agent sa recupereze informatia actuala din repo-ul potrivit, sa poata vedea cand lipsesc dovezi si sa consume mai putini tokeni la aceeasi calitate. Pastram contextul la cerere pana la decizia T16.
+Obiectivul imediat este ca un agent sa recupereze informatia actuala din repo-ul potrivit, sa poata vedea cand lipsesc dovezi si sa consume mai putini tokeni la aceeasi calitate. Pastram contextul la cerere conform deciziei T16.
 
 ## Efort ramas pana la 1.0
 
-**Dupa T53** raman **68–125 zile-inginer**, inclusiv 4–6 zile pentru T55. Din estimarea de 72–132 zile am scazut 4–7 pentru [T53](18-weekly-plan.md#t53-operatii-independente). Nucleul are 18 taskuri finalizate, 13 partiale (29–57 zile) si 11 neincepute (33–57 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 64–119 zile. Tabelul initial ramane reperul de la `3fecffd`.
+**Dupa T16** raman **65–119 zile-inginer**, inclusiv 4–6 zile pentru T55. Din estimarea de 68–125 zile dupa T53 am scazut 3–6 zile din tabelul lucrarilor partiale pentru T16. Nucleul are 19 taskuri finalizate, 12 partiale (26–51 zile) si 11 neincepute (33–57 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 61–113 zile. Tabelul initial ramane reperul de la `3fecffd`.
 
 **27 decembrie 2026 · cod la `3fecffd` si [backlog-ul de lucru](13-implementation-backlog.md).** Estimarea ajunge pana la decizia T46, inclusiv candidatul si verificarile de lansare. Pentru ordinea initiala, cu T54, T53 si T55 inainte de 1.0, estimarea initiala a fost de **aproximativ 114 zile-inginer**. Acesta este mijlocul intervalului de 80–147 zile, rotunjit pentru planificare.
 
@@ -50,13 +50,12 @@ Intervalele se suprapun. Am folosit data comiterii in ora locala si toate ramuri
 
 T14 si T15 apar in `4d00743`, T47 in `28cf40c`. T06 incepe in `71b5c3c` pe 12 decembrie si se inchide prin `b4b5068` si `5ff1114` pe 25 decembrie. Cele doua variante recente arata cat depinde rezultatul de atribuirea acestui task. Nu extrapolam ritmul initial, care include multe livrabile mici. Un singur commit poate cumula munca mai multor zile.
 
-**Incertitudine.** Cele 10–14 saptamani tin fix efortul central. Daca variaza si efortul intre 80 si 147 de zile, aceleasi ritmuri dau aproximativ 7–18 saptamani. Aceste scenarii nu sunt intervale statistice. Recalculeaza dupa T16, cand putem masura si timpul pentru validare pe mai multe platforme.
+**Incertitudine.** Cele 10–14 saptamani tin fix efortul central. Daca variaza si efortul intre 80 si 147 de zile, aceleasi ritmuri dau aproximativ 7–18 saptamani. Aceste scenarii nu sunt intervale statistice. Dupa T16 actualizam efortul ramas de mai sus. Recalibrarea ritmului asteapta masurarea timpului de validare pe mai multe platforme.
 
 ### Ce lipseste la taskurile partiale
 
 | ID | Zile ramase | Lucrare ramasa dupa probele disponibile |
 |---|---:|---|
-| T16 | 3–6 | [Pilotul la cald](evidence/t16-pilot.json) acopera sapte cazuri sintetice. [Pilotul la rece](evidence/t16-cold-pilot.json) foloseste acelasi set. Masoara intrarea totala si cache-ul pe proiecte independente, izoleaza contributiile si verifica regresiile. |
 | T18 | 4–7 | Integrarea in index are [probe locale](18-weekly-plan.md#actualizare-locala--30-decembrie-2026). Repeta pe Linux si verifica reluarea dupa hibernare. |
 | T19 | 4–7 | Aliasurile pentru functii Rust si Vue au trecut probe locale pe mai multe generatii. Verifica si coexistenta cu indexuri vechi si limitele la schimbarea contextului. |
 | T20 | 2–4 | Porneste de la graful v2. Adauga relatiile tipizate, provenienta, migrarea si paritatea cu versiunile vechi. |
@@ -83,13 +82,13 @@ Ordinea reflecta valoarea urmarita. [Backlog-ul](13-implementation-backlog.md) s
 | 1 | [C4 · precizia cautarii](05-retrieval-engine.md#c4) | [Verificarea la opt clienti](05-retrieval-engine.md#c4-la-opt-clienti-pe-e215fdb) confirma in `focused` 222/222 tinte de regresie, 16 controale negative goale si 114/114 tinte istorice in Top 10. Un negativ real suplimentar a ramas gol in ambele moduri. Cele 196 de cereri fara verdict isi pastreaza etichetele. Pastreaza `off` implicit pana la extinderea setului de negative reale si repetarea masuratorilor pe o masina dedicata. |
 | 1a | T54 · finalizat · 3–5 zile estimate | [Comparatorul](../../scripts/evaluation/mcp_schema.md) a verificat cele trei profiluri la integrare. Referinta recurenta este `3fecffd` cu exportul T05 din `e3a5966`. |
 | 1b | T53 · finalizat · nume MCP → cod | [Proba separata](18-weekly-plan.md#t53-operatii-independente) confirma 19/19 definitii initiale si 6/6 suplimentare pe primul loc. Pastreaza legaturile in `focused`. |
-| 2 | T16 · valoarea contextului dupa T11 si T15 | Compara A4 cu A3. Cere minimum 10% economie de tokeni de intrare fara pierdere de succes sau regresii suplimentare. Raporteaza separat costul cu cache si timpul. |
+| 2 | T16 · finalizat · context la cerere | [Pilotul pe doua proiecte](18-weekly-plan.md#t16-decizia-pilotului) are regresii pereche la Markdown. Economia minima de 10% cu cache inclus ramane nedemonstrata. |
 | 3 | T17 · finalizat | [Reluarea dupa intrerupere si restaurarea](12-migration-strategy.md#t17--restaurare-verificata-pe-windows) au trecut. Repeta proba pe fiecare pachet candidat. |
 | 4–5 | T19 · identitate stabila, in paralel cu T18 · izolare per worktree | Ambele necesita T11 si T17. Verifica redenumiri ambigue si doua checkout-uri cu acelasi HEAD si schimbari opuse. |
 | 6 | T27–T28 · actualitatea memoriei | Limiteaza T26 la istoricul necesar. Dupa T18, T19, T26 si T47, leaga faptele de sursa si opreste injectarea celor neverificabile sau expirate. |
 | 7 | T31–T34 · impact si teste | Dupa dependintele C9, explica selectia si compara cu suita completa. Pastreaza CI complet chiar daca pilotul trece pragul. |
 | 7a | T55 · documentatie afectata · 4–6 zile | Imediat ce T31 identifica simbolurile din ambele revizii, verifica mutari si stergeri in Markdown. Poate avansa in paralel cu T33. |
-| 8 | T35 · context v1, conditionat | Investeste doar dupa o decizie favorabila la T16 si indeplinirea T28, T31 si T33. |
+| 8 | T35 · context v1, suspendat dupa T16 | Reia evaluarea numai cu date despre cache, fara regresii si dupa T28, T31 si T33. T38 si T45 raman conditionate de aceasta decizie. |
 | Ulterior | T26 extins si experimentele T48–T52 | Cere beneficiu masurat inainte de modele noi, extinderea grafului pentru cautare sau invatare continua. |
 | Dupa 1.0 | T56 · explorare vizuala · 6–10 zile | Programeaza interfata locala dupa lansare. Verifica paritatea cu T31, limitele de afisare si retragerea accesului. |
 
@@ -148,7 +147,7 @@ python3 -B "$REPO/scripts/evaluation/validate_t11.py" --wsl wsl.json --linux lin
 2. **C6 · Evaluare · T16.** T11 si T15 au trecut. Compara A3 cu A4 pe aceleasi taskuri, model, prompt, revizie, limite si teste ascunse. Randomizeaza ordinea, minimum trei repetari, separat la rece si la cald. Pastreaza timeout-urile si raporteaza indisponibilitatea. Elimina pe rand filtrele, bugetul, simbolurile si graful pentru a masura contributia fiecaruia.
 3. **C7 · Maintainer · Decizie.** Publica intern rezultatele pereche, intervalele si esecurile pe clase dupa [protocolul A](03-evaluation-framework.md). Tinta este 50–100 taskuri in 8–12 repo-uri autorizate. Cu mai putine date eticheteaza rezultatul drept pilot. Extinde numai la o reducere de cel putin 10% a tokenilor de intrare totali, fara scadere a succesului sau crestere a regresiilor. La variatie mare extinde esantionul. Daca beneficiul lipseste, pastreaza primitivele, restrange sau opreste extinderea si replanifica T35, T38 si T45.
 
-[Comparatia existenta](context-aware-simulator.md) intre varianta compacta si cea cu definitii a economisit 12,41% din tokenii de intrare pe 10 sarcini repetate de trei ori. Primul fisier corect a coborat de la 18 la 16 din 30, perechea fisier–simbol a urcat de la 0 la 7, iar p95 a crescut de la 6,82 la 8,09 s. Fara cazul CSV, costul a crescut cu 33,42%. Acest rezultat justifica o verificare suplimentara. Comparatia A3/A4 si tinta separata de reducere cu 40% fata de catalogul MCP complet raman deschise.
+[Comparatia existenta](context-aware-simulator.md) intre varianta compacta si cea cu definitii a economisit 12,41% din tokenii de intrare pe 10 sarcini repetate de trei ori. Primul fisier corect a coborat de la 18 la 16 din 30, perechea fisier–simbol a urcat de la 0 la 7, iar p95 a crescut de la 6,82 la 8,09 s. Fara cazul CSV, costul a crescut cu 33,42%. Acest rezultat justifica o verificare suplimentara. Dupa [pilotul A3/A4](18-weekly-plan.md#t16-decizia-pilotului) pastram contextul la cerere. Tinta separata de reducere cu 40% fata de catalogul MCP complet ramane deschisa.
 
 ## Dependinte pentru consolidare
 
