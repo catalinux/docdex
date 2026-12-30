@@ -56,9 +56,9 @@ T14 si T15 apar in `4d00743`, T47 in `28cf40c`. T06 incepe in `71b5c3c` pe 12 de
 
 | ID | Zile ramase | Lucrare ramasa dupa probele disponibile |
 |---|---:|---|
-| T16 | 3–6 | [Pilotul la cald](evidence/t16-pilot.json) acopera sapte cazuri sintetice. Masoara intrarea totala si cache-ul, repeta la rece si pe alte proiecte, izoleaza contributiile si verifica regresiile. |
-| T18 | 4–7 | Prototipul separa modificarile si stergerile in memorie. Integreaza baza autorizata cu indexul, citirea si ciclul de viata al worktree-urilor. Verifica izolarea prin cautare. |
-| T19 | 4–7 | Exista comparatia intre doua seturi de simboluri. Verifica extragerea din cod real, inclusiv Vue, persistenta aliasurilor si identitatea dupa mai multe generatii. |
+| T16 | 3–6 | [Pilotul la cald](evidence/t16-pilot.json) acopera sapte cazuri sintetice. [Pilotul la rece](evidence/t16-cold-pilot.json) foloseste acelasi set. Masoara intrarea totala si cache-ul pe proiecte independente, izoleaza contributiile si verifica regresiile. |
+| T18 | 4–7 | Integrarea in index are [probe locale](18-weekly-plan.md#actualizare-locala--30-decembrie-2026). Repeta pe Linux si verifica reluarea dupa hibernare. |
+| T19 | 4–7 | Aliasurile pentru functii Rust si Vue au trecut probe locale pe mai multe generatii. Verifica si coexistenta cu indexuri vechi si limitele la schimbarea contextului. |
 | T20 | 2–4 | Porneste de la graful v2. Adauga relatiile tipizate, provenienta, migrarea si paritatea cu versiunile vechi. |
 | T23 | 1–3 | Exista cache pentru graf. Masoara adiacenta, reutilizarea pe generatie, memoria si evacuarea. |
 | T29 | 2–3 | Exista inlocuirea faptelor. Verifica atomicitatea, conflictele concurente, reluarea si revenirea. |
@@ -82,7 +82,7 @@ Ordinea reflecta valoarea urmarita. [Backlog-ul](13-implementation-backlog.md) s
 |---|---|---|
 | 1 | [C4 · precizia cautarii](05-retrieval-engine.md#c4) | [Reverificarea](05-retrieval-engine.md#c4-trafic-mcp-si-concurenta) confirma 222/222 tinte de regresie, 16 controale negative goale si 114/114 tinte istorice pe ruta individuala. Din [196 cereri fara verdict](evidence/c4-negative-audit.json), niciuna nu a primit automat eticheta negativa. Pastreaza modul experimental pana la confirmarea negativelor reale si a [latentei la opt clienti](05-retrieval-engine.md#c4-la-opt-clienti-dupa-gruparea-scrierilor-dag) pe o masina dedicata. |
 | 1a | T54 · finalizat · 3–5 zile estimate | [Comparatorul](../../scripts/evaluation/mcp_schema.md) a verificat cele trei profiluri la integrare. Referinta recurenta este `3fecffd` cu exportul T05 din `e3a5966`. |
-| 1b | T53 · nume MCP → cod · 4–7 zile | Dupa T05, T10 si T12, fixeaza [reperul pe 19 operatii](05-retrieval-engine.md#c4-si-numele-publice-mcp). Tinta este 17/19 pe primul loc la cereri de implementare, fara legaturi certe in cazurile ambigue. |
+| 1b | T53 · nume MCP → cod · 4–7 zile | Partial. [Testul MCP](../../scripts/evaluation/test_surfaces.py) verifica 19 operatii pe o selectie de surse reale. [Pe proiectul complet](18-weekly-plan.md#actualizare-locala--30-decembrie-2026) au trecut 19/19. Mai trebuie cazuri independente si masurarea separata a costului. Tinta este 17/19 pe primul loc la cereri de implementare, fara legaturi certe in cazurile ambigue. |
 | 2 | T16 · valoarea contextului dupa T11 si T15 | Compara A4 cu A3. Cere minimum 10% economie de tokeni de intrare fara pierdere de succes sau regresii suplimentare. Raporteaza separat costul cu cache si timpul. |
 | 3 | T17 · finalizat | [Reluarea dupa intrerupere si restaurarea](12-migration-strategy.md#t17--restaurare-verificata-pe-windows) au trecut. Repeta proba pe fiecare pachet candidat. |
 | 4–5 | T19 · identitate stabila, in paralel cu T18 · izolare per worktree | Ambele necesita T11 si T17. Verifica redenumiri ambigue si doua checkout-uri cu acelasi HEAD si schimbari opuse. |

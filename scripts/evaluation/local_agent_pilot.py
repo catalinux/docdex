@@ -1,6 +1,6 @@
 """Experimental local-model A3/A4 pilot on synthetic fixtures, not a release gate."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -100,6 +100,16 @@ def model_adapter(request, model, seed):
     return generate
 
 
+@contextmanager
+def cold_trial(executable, model, expected_digest, seed):
+    # One private service per arm, with no request to the model before timing.
+    with local_ollama(executable) as (request, tags):
+        if not any(item.get("name") == model and item.get("digest") == expected_digest
+                   for item in tags.get("models", [])):
+            raise RuntimeError("local pilot model changed between trials")
+        yield model_adapter(request, model, seed)
+
+
 def task_text(case):
     _, _, prompt, hint, before, after, *_ = case
     text = f"Task: {prompt}\nSearch hint: {hint}."
@@ -156,9 +166,10 @@ def run(args):
         if not model or not model.get("digest"):
             raise ValueError("model is not installed locally; no download attempted")
         version = request("/api/version").get("version")
-        generate = model_adapter(request, args.model, args.seed)
-        # Model loading is excluded from all trials; this is a warm-model pilot.
-        generate([{"role": "user", "content": 'Return the JSON object {"ok":true}.'}], 300)
+        cold = getattr(args, "cold_model", False)
+        if not cold:
+            warm = model_adapter(request, args.model, args.seed)
+            warm([{"role": "user", "content": 'Return the JSON object {"ok":true}.'}], 300)
         source = simulator_manifest(binary, SimpleNamespace(
             query_mode="hint", generated_ranking=args.generated_ranking, timeout=args.timeout,
             budget=args.token_budget, repeats=args.repeats, seed=args.seed, context_aware=False))
@@ -173,7 +184,7 @@ def run(args):
                 "token_budget": args.token_budget, "timeout_s": args.timeout, "max_turns": args.max_turns,
                 "context_prefetch": prefetch_context, "context_routing": route_context,
                 "generated_ranking": args.generated_ranking,
-                "model_warmup": True, "regression_tests": "not_run", "network": "local model; cloud disabled",
+                "model_warmup": not cold, "regression_tests": "not_run", "network": "local model; cloud disabled",
                 "input_token_semantics": "Ollama prompt_eval_count summed; cached tokens unknown",
                 "model_options": {"seed": args.seed, "temperature": 0, "num_ctx": 8192,
                                   "num_predict": 256, "format": "json", "think": False},
@@ -189,7 +200,9 @@ def run(args):
                         with tempfile.TemporaryDirectory(prefix="docdex-agent-pilot-") as temp:
                             repo = Path(temp).resolve() / "repo"
                             restore(repo, case[0])
-                            with serve(binary, repo, args.generated_ranking) as client:
+                            trial = (cold_trial(ollama_path, args.model, model["digest"], args.seed)
+                                     if cold else nullcontext(warm))
+                            with trial as generate, serve(binary, repo, args.generated_ranking) as client:
                                 start = time.monotonic()
                                 tools = FixtureTools(repo, snapshot(case[0]), client, arm)
                                 route = tools.initial_action(case[2], case[3]) if arm == "A4" and route_context else None
@@ -201,7 +214,8 @@ def run(args):
                                 row = {"case": case[0], "arm": arm, "run": rep, "success": success,
                                        "failure": result["failure"] or (None if success else "oracle"),
                                        "wall_ms": round((time.monotonic() - start) * 1000, 3),
-                                       "build": client.build, "cached_tokens": None, "cost": None,
+                                       "build": client.build, "model_warmup": not cold,
+                                       "cached_tokens": None, "cost": None,
                                        **result}
                                 if not success and row["failure"] is None:
                                     row["failure"] = "oracle"
@@ -220,6 +234,8 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--ollama", default="ollama")
     parser.add_argument("--model", required=True)
+    parser.add_argument("--cold-model", action="store_true",
+                        help="Start a fresh local model service per arm and time the first model load")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--case", action="append")
     parser.add_argument("--paired-cases", action="store_true", help="Use the seven isolated T16 cases")

@@ -57,7 +57,7 @@ impl Indexer {
             return Ok(None);
         }
         let (source, generation) = self.observe_generation(|| {
-            let Some(stamp) = self.indexed_stamp(path) else {
+            let Some(stamp) = self.evidence_stamp(path) else {
                 return Ok(None);
             };
             let Some(expected) = stamp.digest else {
@@ -96,6 +96,17 @@ impl Indexer {
     pub(super) fn indexed_stamp(&self, path: &str) -> Option<FileStamp> {
         self.file_stamps.read().as_ref()?.get(path).cloned()
     }
+
+    fn evidence_stamp(&self, path: &str) -> Option<FileStamp> {
+        let stamp = self.indexed_stamp(path)?;
+        if let Some(view) = self.overlay.read().as_ref() {
+            let digest = view.read_digest(Path::new(path)).ok()??;
+            if hex::encode(stamp.digest?) != digest {
+                return None;
+            }
+        }
+        Some(stamp)
+    }
     pub(super) fn evidence_current(&self, path: &str) -> bool {
         self.verify_evidence(path).is_some()
     }
@@ -107,7 +118,10 @@ impl Indexer {
                 VerificationReason::EncryptedSnapshot,
             ));
         }
-        let Some(stamp) = self.indexed_stamp(path) else {
+        let Some(stamp) = self.evidence_stamp(path) else {
+            if self.overlay.read().is_some() {
+                return None;
+            }
             return Some(ContentVerification::unverified(
                 VerificationReason::MissingStamp,
             ));

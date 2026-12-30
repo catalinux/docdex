@@ -98,6 +98,32 @@ pub struct WorktreeOverlay {
 }
 
 impl WorktreeOverlay {
+    /// Reconstruct local changes from a complete, root-scoped manifest.
+    /// A shared base never supplies evidence for files absent from this root.
+    pub(crate) fn reconcile<T>(
+        &mut self,
+        files: &BTreeMap<String, T>,
+        digest: impl Fn(&T) -> Option<[u8; 32]>,
+    ) -> Result<()> {
+        let mut changes = BTreeMap::new();
+        for (path, stamp) in files {
+            safe_relative(Path::new(path))?;
+            if let Some(value) = digest(stamp) {
+                let value = hex::encode(value);
+                if self.base.digests.get(path) != Some(&value) {
+                    changes.insert(path.clone(), OverlayEntry::Digest(value));
+                }
+            }
+        }
+        for path in self.base.digests.keys() {
+            if files.get(path).and_then(&digest).is_none() {
+                changes.insert(path.clone(), OverlayEntry::Tombstone);
+            }
+        }
+        self.changes = changes;
+        Ok(())
+    }
+
     pub fn for_repo(repo_root: &Path, revision: &str, base: Arc<OverlayBase>) -> Result<Self> {
         let (repository, worktree) = identity(repo_root)?;
         base.check(revision, &repository, &worktree)?;

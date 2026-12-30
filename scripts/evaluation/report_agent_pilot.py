@@ -22,6 +22,10 @@ def summarize(manifest, rows, *, aggregate_only=False):
         raise ValueError("missing case category")
     expected = {(case, arm, n) for case in cases for arm in arms for n in range(1, repeats + 1)}
     routing = manifest.get("context_routing", False)
+    measured_cache = manifest.get("input_token_semantics") == "evaluated_plus_cached"
+    warm = manifest.get("model_warmup", True)
+    if type(warm) is not bool:
+        raise ValueError("invalid warmup policy")
     observed = {}
     builds = set()
     for row in rows:
@@ -42,8 +46,14 @@ def summarize(manifest, rows, *, aggregate_only=False):
         if (not isinstance(counts, dict) or type(counts.get("task_context")) is not int
                 or counts["task_context"] < 0 or counts["task_context"] > row["mcp_calls"]):
             raise ValueError("missing tool counts")
-        if row.get("cached_tokens") is not None or not isinstance(row.get("build"), dict):
-            raise ValueError("unsupported cache measurement or build identity")
+        cached = row.get("cached_tokens")
+        if measured_cache:
+            if type(cached) is not int or cached < 0:
+                raise ValueError("missing or invalid cache measurement")
+        elif cached is not None:
+            raise ValueError("undeclared cache measurement")
+        if row.get("model_warmup", True) is not warm or not isinstance(row.get("build"), dict):
+            raise ValueError("inconsistent warmup policy or build identity")
         if routing:
             allowed = ("baseline",) if key[1] == "A3" else ("open", "task_context", "fallback")
             if row.get("initial_route") not in allowed:
@@ -65,6 +75,9 @@ def summarize(manifest, rows, *, aggregate_only=False):
             "output_tokens": sum(row["output_tokens"] for row in selected),
             "context_calls": sum(row["tool_counts"].get("task_context", 0) for row in selected),
         }
+        if measured_cache:
+            cached = sum(row["cached_tokens"] for row in selected)
+            summary[arm].update(cached_tokens=cached, total_input_tokens=summary[arm]["input_evaluated"] + cached)
         failed = [row for row in selected if not row["success"]]
         if aggregate_only:
             summary[arm].update(
@@ -123,8 +136,14 @@ def summarize(manifest, rows, *, aggregate_only=False):
                     nav[field] += item[arm][field]
     result = {"arms": summary, "cases": len(cases), "repeats": repeats, "by_class": by_class,
               "cached_tokens": None, "total_input_tokens": None, "release_gate": "not_assessed",
-              "limitations": ["synthetic fixtures", "regression tests not run", "model prewarmed",
-                              "cached input unknown", "repetitions are not independent cases"]}
+              "limitations": ["synthetic fixtures", "regression tests not run",
+                              "model prewarmed" if warm else "cold model per arm; OS cache uncontrolled",
+                              "repetitions are not independent cases"]}
+    if measured_cache:
+        for field in ("cached_tokens", "total_input_tokens"):
+            result[field] = sum(summary[arm][field] for arm in arms)
+    else:
+        result["limitations"].append("cached input unknown")
     if aggregate_only:
         a3_input = summary["A3"]["input_evaluated"]
         a4_input = summary["A4"]["input_evaluated"]
@@ -137,6 +156,12 @@ def summarize(manifest, rows, *, aggregate_only=False):
             "interpretation": "evaluated prompt tokens only, cached input is unknown",
             "rollout_gate": "not_assessed",
         }
+        if measured_cache:
+            baseline, candidate = (summary[arm]["total_input_tokens"] for arm in arms)
+            result["aggregate_only"].update(
+                interpretation="prompt savings use evaluated tokens; total input includes cached tokens once",
+                total_input_savings_percent=round((baseline - candidate) * 100 / baseline, 3) if baseline else None,
+            )
     else:
         result["by_case"] = by_case
     return result

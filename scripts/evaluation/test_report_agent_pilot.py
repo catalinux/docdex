@@ -17,6 +17,39 @@ def fixture():
 
 
 class AgentReportTests(unittest.TestCase):
+    def test_explicit_cache_counts_are_added_once_including_failed_trials(self):
+        manifest, rows = fixture()
+        manifest["input_token_semantics"] = "evaluated_plus_cached"
+        rows[0]["cached_tokens"] = 20
+        rows[1].update(cached_tokens=0, success=False, failure="timeout")
+        report = summarize(manifest, rows, aggregate_only=True)
+        self.assertEqual(report["arms"]["A3"]["total_input_tokens"], 50)
+        self.assertEqual(report["arms"]["A4"]["total_input_tokens"], 30)
+        self.assertEqual(report["total_input_tokens"], 80)
+        self.assertEqual(report["aggregate_only"]["total_input_savings_percent"], 40)
+        self.assertEqual(report["aggregate_only"]["prompt_token_savings_percent"], 0)
+        self.assertEqual(report["aggregate_only"]["rollout_gate"], "not_assessed")
+        rows[0].update(input_tokens=0, cached_tokens=0)
+        self.assertIsNone(summarize(manifest, rows, aggregate_only=True)["aggregate_only"]["total_input_savings_percent"])
+
+    def test_rejects_mixed_cache_and_warmup_measurements(self):
+        manifest, rows = fixture()
+        rows[0]["cached_tokens"] = 5
+        with self.assertRaises(ValueError):
+            summarize(manifest, rows)
+        manifest["input_token_semantics"] = "evaluated_plus_cached"
+        for invalid in [None, -1, True, 2.5]:
+            rows[1]["cached_tokens"] = invalid
+            with self.assertRaises(ValueError):
+                summarize(manifest, rows)
+        rows[1]["cached_tokens"] = 0
+        manifest["model_warmup"] = False
+        rows[0]["model_warmup"] = False
+        with self.assertRaises(ValueError):
+            summarize(manifest, rows)
+        rows[1]["model_warmup"] = False
+        self.assertNotIn("model prewarmed", summarize(manifest, rows)["limitations"])
+
     def test_includes_failures_and_preserves_unknown_input(self):
         manifest, rows = fixture()
         rows[1].update(success=False, failure="timeout")

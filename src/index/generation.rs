@@ -1,4 +1,25 @@
 use super::*;
+use crate::repo_manager::overlay::{OverlayBase, WorktreeOverlay};
+
+pub(super) fn local_overlay(
+    root: &Path,
+    generation: &IndexGeneration,
+    files: Option<&BTreeMap<String, FileStamp>>,
+) -> Result<Option<WorktreeOverlay>> {
+    let (Some(revision), Some(files)) = (generation.revision.as_deref(), files) else {
+        return Ok(None);
+    };
+    if generation.encrypted || generation.partial || !root.join(".git").is_file() {
+        return Ok(None);
+    }
+    // Linked checkouts start private. Never infer authorization from a matching HEAD.
+    let digests = files
+        .iter()
+        .filter_map(|(path, stamp)| stamp.digest.map(|d| (path.clone(), hex::encode(d))))
+        .collect();
+    let base = OverlayBase::new(revision, &[root], digests)?;
+    Ok(Some(WorktreeOverlay::for_repo(root, revision, base)?))
+}
 
 const FRESHNESS_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 const HEAD_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
@@ -182,6 +203,19 @@ impl IndexGeneration {
             && self.lexical_opstamp == old.lexical_opstamp
             && self.encrypted == old.encrypted
     }
+    pub(super) fn head_changed(&self, root: &Path) -> bool {
+        if self.encrypted || !root.join(".git").exists() {
+            return false;
+        }
+        git_command(root)
+            .args(HEAD_ARGS)
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .is_some_and(|head| self.revision.as_deref() != Some(head.trim()))
+    }
+
     fn git_state(&mut self, root: &Path) {
         self.revision = None;
         self.dirty = None;
@@ -210,6 +244,46 @@ impl IndexGeneration {
 }
 
 impl Indexer {
+    /// Explicit opt-in for callers holding an authorized immutable snapshot.
+    /// Only digests are shared. Lexical documents and symbol stores stay local.
+    pub fn bind_worktree_base(&self, base: Arc<OverlayBase>) -> Result<()> {
+        let _gate = self.indexing_gate.acquire()?;
+        let generation = self.generation();
+        anyhow::ensure!(
+            !generation.partial && !generation.encrypted && !self.is_read_only(),
+            "a complete writable plaintext index is required"
+        );
+        let revision = generation
+            .revision
+            .as_deref()
+            .context("missing indexed revision")?;
+        let mut overlay = WorktreeOverlay::for_repo(&self.repo_root, revision, base)?;
+        let files = self.file_stamps.read();
+        overlay.reconcile(files.as_ref().context("missing manifest")?, |stamp| {
+            stamp.digest
+        })?;
+        *self.overlay.write() = Some(overlay);
+        Ok(())
+    }
+
+    fn refresh_overlay(
+        &self,
+        generation: &IndexGeneration,
+        files: Option<&BTreeMap<String, FileStamp>>,
+    ) -> Result<()> {
+        let mut current = self.overlay.write();
+        if let (Some(overlay), Some(files)) = (current.as_mut(), files) {
+            if !generation.partial
+                && !generation.encrypted
+                && generation.revision.as_ref() == Some(&overlay.key().revision)
+            {
+                return overlay.reconcile(files, |stamp| stamp.digest);
+            }
+        }
+        *current = local_overlay(&self.repo_root, generation, files)?;
+        Ok(())
+    }
+
     pub(crate) async fn search_freshness(
         &self,
         generation: &IndexGeneration,
@@ -341,6 +415,7 @@ impl Indexer {
         }
         published.partial |=
             record.files.is_none() || (!published.encrypted && self.symbols_store.is_none());
+        self.refresh_overlay(&published, record.files.as_ref())?;
         *self.file_stamps.write() = record.files;
         *current = published;
         Ok(())
@@ -363,9 +438,12 @@ impl Indexer {
     }
     pub(super) fn publish_generation(&self) -> Result<()> {
         let mut g = self.generation.lock().clone();
-        g.id = uuid::Uuid::new_v4().to_string();
+        let previous = std::mem::replace(&mut g.id, uuid::Uuid::new_v4().to_string());
         g.lexical_opstamp = self.index.load_metas()?.opstamp;
         g.git_state(&self.repo_root);
+        if let Some(store) = &self.symbols_store {
+            store.publish_lineages(&previous, &g.id, g.partial)?;
+        }
         let record = IndexReadyRecord {
             generation: Some(g.clone()),
             indexed_at_epoch_ms: std::time::SystemTime::now()
@@ -374,6 +452,7 @@ impl Indexer {
             docs_indexed: self.num_docs(),
             files: self.file_stamps.read().clone(),
         };
+        self.refresh_overlay(&g, record.files.as_ref())?;
         let mut file = tempfile::NamedTempFile::new_in(self.config.state_dir())?;
         {
             let mut buffered = std::io::BufWriter::new(&mut file);
@@ -402,6 +481,110 @@ fn cached_worktree(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn worktree_search_isolates_edits_deletes_switches_and_cleanup() -> Result<()> {
+        let parent = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let repo = parent.path().join("repo");
+        let linked = parent.path().join("linked");
+        fs::create_dir(&repo)?;
+        let git = |root: &Path, args: &[&str]| -> Result<()> {
+            let output = git_command(root)
+                .args([
+                    "-c",
+                    "user.name=Docdex",
+                    "-c",
+                    "user.email=test@example.com",
+                ])
+                .args(args)
+                .output()?;
+            anyhow::ensure!(
+                output.status.success(),
+                "git: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Ok(())
+        };
+        git(&repo, &["init", "-q"])?;
+        // Include both registry exclusions so mounting leaves tracked files clean.
+        fs::write(repo.join(".gitignore"), "/.docdex/\n/.docdex-state/\n")?;
+        fs::write(repo.join("one.rs"), "fn commonneedle() {}\n")?;
+        git(&repo, &["add", "one.rs", ".gitignore"])?;
+        git(&repo, &["commit", "-qm", "base"])?;
+        git(
+            &repo,
+            &["worktree", "add", "--detach", linked.to_str().unwrap()],
+        )?;
+        let open = |root: &Path| -> Result<Indexer> {
+            let config = IndexConfig::with_overrides(
+                root,
+                Some(state.path().to_owned()),
+                vec![],
+                vec![],
+                true,
+            )?;
+            let index = Indexer::with_config(root.to_owned(), config)?;
+            index.reindex_all_blocking()?;
+            Ok(index)
+        };
+        let a = open(&repo)?;
+        let b = open(&linked)?;
+        let head = a.generation().revision.unwrap();
+        let base = OverlayBase::new(
+            &head,
+            &[&repo, &linked],
+            BTreeMap::from([(
+                "one.rs".into(),
+                hex::encode(a.indexed_stamp("one.rs").unwrap().digest.unwrap()),
+            )]),
+        )?;
+        a.bind_worktree_base(base.clone())?;
+        b.bind_worktree_base(base.clone())?;
+        assert!(b
+            .bind_worktree_base(OverlayBase::new(&head, &[&repo], BTreeMap::new())?)
+            .is_err());
+        let check = |index: &Indexer, needle: &str, found: bool| -> Result<()> {
+            let hits = index.search(needle, 5)?;
+            assert_eq!(hits.iter().any(|h| h.path == "one.rs"), found, "{needle}");
+            Ok(())
+        };
+        check(&b, "commonneedle", true)?;
+        fs::write(repo.join("one.rs"), "fn leftneedle() {}\n")?;
+        fs::remove_file(linked.join("one.rs"))?;
+        a.reconcile_all_blocking()?;
+        b.reconcile_all_blocking()?;
+        check(&a, "leftneedle", true)?;
+        check(&b, "leftneedle", false)?;
+        check(&b, "commonneedle", false)?;
+        assert!(!b
+            .overlay
+            .read()
+            .as_ref()
+            .unwrap()
+            .contains(Path::new("one.rs"))?);
+        fs::write(linked.join("one.rs"), "fn rightneedle() {}\n")?;
+        b.reconcile_all_blocking()?;
+        check(&a, "rightneedle", false)?;
+        check(&b, "rightneedle", true)?;
+        let reader = Indexer::with_config_read_only(linked.clone(), b.config().clone())?;
+        git(&linked, &["commit", "--allow-empty", "-qm", "another HEAD"])?;
+        assert!(b.needs_reconciliation()?);
+        b.reconcile_all_blocking()?;
+        assert_ne!(b.generation().revision.as_deref(), Some(head.as_str()));
+        assert_eq!(reader.generation(), b.generation());
+        drop(reader);
+        assert!(b.bind_worktree_base(base.clone()).is_err());
+        check(&b, "rightneedle", true)?;
+        git(&linked, &["restore", "one.rs"])?;
+        b.reconcile_all_blocking()?;
+        check(&b, "commonneedle", true)?;
+        check(&b, "rightneedle", false)?;
+        drop(b);
+        git(&repo, &["worktree", "remove", linked.to_str().unwrap()])?;
+        check(&a, "leftneedle", true)?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn search_freshness_observes_head_after_publication() -> Result<()> {

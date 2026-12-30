@@ -9,6 +9,7 @@ mod focus;
 mod generated;
 mod generation;
 mod indexing_stats;
+mod mcp_routes;
 mod recovery;
 pub use indexing_stats::IndexingRun;
 pub(crate) mod intent;
@@ -362,6 +363,7 @@ pub struct Indexer {
     query_snippets: Arc<QuerySnippetCache>,
     focus_scores: Arc<focus::ScoreCache>,
     focus_words: Arc<Mutex<focus::WordCache>>,
+    mcp_routes: Arc<Mutex<mcp_routes::RouteCache>>,
     #[cfg(test)]
     evidence_hashes: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
@@ -369,6 +371,7 @@ pub struct Indexer {
     #[cfg(test)]
     pub(crate) reference_scans: Arc<std::sync::atomic::AtomicUsize>,
     file_stamps: Arc<RwLock<Option<BTreeMap<String, FileStamp>>>>,
+    overlay: Arc<RwLock<Option<crate::repo_manager::overlay::WorktreeOverlay>>>,
     _lifecycle_lock: Arc<File>,
 }
 
@@ -561,7 +564,7 @@ pub(crate) fn annotate_hits(hits: &mut [Hit]) {
                 "exact_path"
             } else if hit.doc_id.starts_with("libs:") {
                 "library"
-            } else if has("symbol_match_boost") {
+            } else if has("symbol_match_boost") || has("mcp_handler_definition") {
                 "symbol"
             } else if has("ast_match_boost") {
                 "ast"
@@ -1215,6 +1218,7 @@ impl Indexer {
         generation.partial |= config.state_dir().join("index.pending").exists()
             || file_stamps.is_none()
             || (!generation.encrypted && symbols_store.is_none());
+        let overlay = generation::local_overlay(&repo_root, &generation, file_stamps.as_ref())?;
         Ok(Self {
             repo_root,
             canonical_state_dir: config
@@ -1244,6 +1248,7 @@ impl Indexer {
             query_snippets: Arc::default(),
             focus_scores: Arc::default(),
             focus_words: Arc::default(),
+            mcp_routes: Arc::default(),
             #[cfg(test)]
             evidence_hashes: Arc::default(),
             #[cfg(test)]
@@ -1251,6 +1256,7 @@ impl Indexer {
             #[cfg(test)]
             reference_scans: Arc::default(),
             file_stamps: Arc::new(RwLock::new(file_stamps)),
+            overlay: Arc::new(RwLock::new(overlay)),
             _lifecycle_lock: lifecycle_lock,
         })
     }
@@ -2830,6 +2836,13 @@ impl Indexer {
                 }
             }
         }
+        if focused && matches!(query_meta.rewrite, QueryRewrite::None) {
+            if let Some(hit) = self.mcp_handler_hit(searcher, raw, &results) {
+                results.retain(|candidate| candidate.doc_id != hit.doc_id);
+                results.insert(0, hit);
+                results.truncate(limit);
+            }
+        }
         annotate_hits(&mut results);
         Ok((results, query_meta))
     }
@@ -3115,7 +3128,10 @@ impl Indexer {
     pub fn needs_reconciliation(&self) -> Result<bool> {
         let _operation =
             crate::resources::Operation::enter(&self.repo_root, "reconciliation_check");
-        if self.generation().partial {
+        let generation = self.generation();
+        if generation.partial
+            || (self.overlay.read().is_some() && generation.head_changed(&self.repo_root))
+        {
             return Ok(true);
         }
         let Some(stamps) = self.file_stamps.read().clone() else {
@@ -3180,7 +3196,17 @@ impl Indexer {
             let paths = previous
                 .keys()
                 .chain(current.keys().filter(|key| !previous.contains_key(*key)));
-            return self.apply_paths(paths.map(|key| self.repo_root.join(key)));
+            let before = self.generation();
+            self.apply_paths(paths.map(|key| self.repo_root.join(key)))?;
+            // Empty commits and switches between identical trees have no file event.
+            if self.generation().id == before.id && before.head_changed(&self.repo_root) {
+                self.begin_update(false)?;
+                // Read-only peers use the lexical opstamp to notice publications.
+                self.writer()?.lock().commit()?;
+                self.reader.reload()?;
+                self.publish_generation()?;
+            }
+            return Ok(());
         }
         let mut changed = false;
         for (path, stamp) in &current {

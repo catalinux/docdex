@@ -1,0 +1,203 @@
+{
+  "aggregate_only": {
+    "interpretation": "evaluated prompt tokens only, cached input is unknown",
+    "paired_runs": 7,
+    "prompt_token_delta_A4_minus_A3": -21673,
+    "prompt_token_savings_percent": 60.297,
+    "rollout_gate": "not_assessed",
+    "success_gains_A4": 1,
+    "success_regressions_A4": 0
+  },
+  "arms": {
+    "A3": {
+      "context_calls": 0,
+      "failures": {
+        "oracle": 1
+      },
+      "input_evaluated": 35944,
+      "mcp_calls": 7,
+      "navigation": {
+        "first_file_correct": 5,
+        "first_symbol_correct": 4,
+        "graded_runs": 6,
+        "initial_routes": {
+          "baseline": 7
+        }
+      },
+      "output_tokens": 413,
+      "runs": 7,
+      "successes": 6,
+      "tool_calls": 16,
+      "wall_ms": 68185.647
+    },
+    "A4": {
+      "context_calls": 7,
+      "failures": {},
+      "input_evaluated": 14271,
+      "mcp_calls": 8,
+      "navigation": {
+        "first_file_correct": 6,
+        "first_symbol_correct": 6,
+        "graded_runs": 6,
+        "initial_routes": {
+          "task_context": 7
+        }
+      },
+      "output_tokens": 341,
+      "runs": 7,
+      "successes": 7,
+      "tool_calls": 14,
+      "wall_ms": 66114.537
+    }
+  },
+  "by_class": {
+    "api": {
+      "A3_successes": 1,
+      "A4_successes": 1,
+      "cases": 1,
+      "navigation": {
+        "A3": {
+          "first_file_correct": 1,
+          "first_symbol_correct": 1,
+          "graded_runs": 1
+        },
+        "A4": {
+          "first_file_correct": 1,
+          "first_symbol_correct": 1,
+          "graded_runs": 1
+        }
+      },
+      "runs_per_arm": 1
+    },
+    "bug": {
+      "A3_successes": 2,
+      "A4_successes": 2,
+      "cases": 2,
+      "navigation": {
+        "A3": {
+          "first_file_correct": 1,
+          "first_symbol_correct": 1,
+          "graded_runs": 1
+        },
+        "A4": {
+          "first_file_correct": 1,
+          "first_symbol_correct": 1,
+          "graded_runs": 1
+        }
+      },
+      "runs_per_arm": 2
+    },
+    "resume": {
+      "A3_successes": 1,
+      "A4_successes": 1,
+      "cases": 1,
+      "navigation": {
+        "A3": {
+          "first_file_correct": 1,
+          "first_symbol_correct": 1,
+          "graded_runs": 1
+        },
+        "A4": {
+          "first_file_correct": 1,
+          "first_symbol_correct": 1,
+          "graded_runs": 1
+        }
+      },
+      "runs_per_arm": 1
+    },
+    "symbol": {
+      "A3_successes": 1,
+      "A4_successes": 1,
+      "cases": 1,
+      "navigation": {
+        "A3": {
+          "first_file_correct": 1,
+          "first_symbol_correct": 1,
+          "graded_runs": 1
+        },
+        "A4": {
+          "first_file_correct": 1,
+          "first_symbol_correct": 1,
+          "graded_runs": 1
+        }
+      },
+      "runs_per_arm": 1
+    },
+    "test": {
+      "A3_successes": 0,
+      "A4_successes": 1,
+      "cases": 1,
+      "navigation": {
+        "A3": {
+          "first_file_correct": 0,
+          "first_symbol_correct": 0,
+          "graded_runs": 1
+        },
+        "A4": {
+          "first_file_correct": 1,
+          "first_symbol_correct": 1,
+          "graded_runs": 1
+        }
+      },
+      "runs_per_arm": 1
+    },
+    "trace": {
+      "A3_successes": 1,
+      "A4_successes": 1,
+      "cases": 1,
+      "navigation": {
+        "A3": {
+          "first_file_correct": 1,
+          "first_symbol_correct": 0,
+          "graded_runs": 1
+        },
+        "A4": {
+          "first_file_correct": 1,
+          "first_symbol_correct": 1,
+          "graded_runs": 1
+        }
+      },
+      "runs_per_arm": 1
+    }
+  },
+  "cached_tokens": null,
+  "cases": 7,
+  "limitations": [
+    "synthetic fixtures",
+    "regression tests not run",
+    "cold model per arm; OS cache uncontrolled",
+    "repetitions are not independent cases",
+    "cached input unknown"
+  ],
+  "release_gate": "not_assessed",
+  "repeats": 1,
+  "total_input_tokens": null,
+  "protocol": {
+    "binary_sha256": "60b4b881f57bc5a4d565f2d9c659e3de79be6624f0217bd0c0e8d9e4f9da619b",
+    "case_set": "a3_a4",
+    "context_routing": true,
+    "generated_ranking": "off",
+    "harness_sha256": "2177d5b2efd1893c0be7400216c032a189fbf77b20ad125dc0d1049fa095edde",
+    "max_turns": 12,
+    "model": "qwen3.5:4b",
+    "model_digest": "d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04",
+    "model_options": {
+      "format": "json",
+      "num_ctx": 8192,
+      "num_predict": 256,
+      "seed": 42,
+      "temperature": 0,
+      "think": false
+    },
+    "model_warmup": false,
+    "ollama_version": "0.40.26",
+    "regression_tests": "not_run",
+    "repeats": 1,
+    "seed": 42,
+    "source_dirty": true,
+    "source_head": "df5ffab1eac3b2eafc96311d15eee2bc63efd7fb",
+    "worktree_sha256": "a5499128522934a1272b29d8a81923d48341f93fdc76002f864005f577ea27bf",
+    "timeout_s": 120,
+    "token_budget": 16000
+  }
+}

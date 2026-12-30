@@ -255,8 +255,12 @@ class AgentDriverTests(unittest.TestCase):
                                case=["vue"], repeats=1, seed=7, timeout=30, token_budget=1000, max_turns=8,
                                generated_ranking="on")
 
+        services = []
+        warmups = []
+
         @contextmanager
         def fake_ollama(_):
+            services.append(True)
             yield lambda *_args, **_kwargs: {"version": "test"}, {"models": [{"name": "local:fixture", "digest": "fixture"}]}
 
         @contextmanager
@@ -270,6 +274,7 @@ class AgentDriverTests(unittest.TestCase):
         def fake_adapter(*_):
             def generate(messages, _remaining):
                 if len(messages) == 1:
+                    warmups.append(True)
                     return '{"ok":true}', 1, 1
                 if len(messages) == 2:
                     action = {"action": "search", "query": "cartLimit"}
@@ -291,6 +296,15 @@ class AgentDriverTests(unittest.TestCase):
              patch.object(local_agent_pilot.platform, "platform", return_value="test"), \
              patch.object(local_agent_pilot.platform, "processor", return_value="test"):
             local_agent_pilot.run(args)
+            self.assertEqual((len(services), len(warmups)), (1, 1))
+            args.cold_model = True
+            args.out = output.with_name("cold")
+            local_agent_pilot.run(args)
+            # One inventory probe and two fresh services; no extra warmup call.
+            self.assertEqual((len(services), len(warmups)), (4, 1))
+            cold_rows = [json.loads(line) for line in (args.out / "runs.jsonl").read_text().splitlines()]
+            self.assertEqual([row["model_warmup"] for row in cold_rows], [False, False])
+            self.assertFalse(json.loads((args.out / "manifest.json").read_text())["model_warmup"])
         rows = [json.loads(line) for line in (output / "runs.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual({row["arm"] for row in rows}, {"A3", "A4"})
         self.assertTrue(all(row["success"] for row in rows))

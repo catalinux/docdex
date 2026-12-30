@@ -1460,7 +1460,7 @@ pub(crate) async fn filter_local_hits_with_llm(
 ) -> Vec<Hit> {
     let exact = hits
         .iter()
-        .position(|hit| exact_indexed_path(query, hit))
+        .position(|hit| exact_indexed_path(query, hit) || hit.is_verified_mcp_handler(query))
         .map(|index| hits.remove(index));
     // The index checked the full table row. Excerpts and an optional LLM
     // can see only part of that record.
@@ -4253,7 +4253,7 @@ fn build_completion(query: &str, hits: &[Hit]) -> String {
 pub(crate) fn local_match_ratio(query: &str, hits: &[Hit]) -> Option<f32> {
     if hits
         .first()
-        .is_some_and(|hit| exact_indexed_path(query, hit))
+        .is_some_and(|hit| exact_indexed_path(query, hit) || hit.is_verified_mcp_handler(query))
     {
         return Some(1.0);
     }

@@ -4,6 +4,8 @@
 
 ## Ce avem si ce urmeaza
 
+**[30 decembrie · verificari locale](18-weekly-plan.md#actualizare-locala--30-decembrie-2026).** T18 si T19 au probe integrate in index. Pilotul T16 la rece a trecut 7/7 cu context si 6/7 fara context. La T53, modul experimental `focused` a indicat definitia corecta pe primul loc in 19/19 cereri explicite de implementare pe proiectul complet. Costul si generalizarea raman de verificat.
+
 **[C4 · calitatea cautarii](05-retrieval-engine.md#c4-trafic-mcp-si-concurenta)** a recuperat cele 12 ratari pe ruta individuala. `focused` gaseste 114/114 tinte istorice in Top 10 si pastreaza 222/222 tinte de regresie Docdex si Tokio. [La opt clienti](05-retrieval-engine.md#c4-la-opt-clienti-dupa-gruparea-scrierilor-dag), cele 548 de pagini au ramas identice dupa gruparea scrierilor DAG. Pastram `off` implicit pana la verificarea controalelor negative reale si a latentei pe o masina dedicata. T54, [T17](12-migration-strategy.md#t17--restaurare-verificata-pe-windows), T26 si [T11](16-consolidation-plan.md#t11-reconciliere-fara-watcher) sunt finalizate. T15 a fost reverificat. T16, T18 si T19 au [primele rezultate](18-weekly-plan.md#progres-in-saptamana-2). Vezi [prioritatile](16-consolidation-plan.md#prioritati).
 
 **[Validare C4 · 28 decembrie](05-retrieval-engine.md#c4-si-recuperarea-paginilor-goale).** La cele sase cereri ramase fara rezultat in [auditul initial](05-retrieval-engine.md#c4-la-1-4-si-8-clienti), `focused` aduce pe primul loc toate cele sase fisiere identificate la analiza. Celelalte 498 de pagini Docdex si toate cele 44 de pagini Tokio raman identice. Variatia p99 pe masina partajata cere verificare pe o masina dedicata. Modul implicit ramane `off`.
@@ -14,7 +16,7 @@ La ritmul observat pana acum, estimam 10–14 saptamani, cu reperul central in a
 
 [Efortul ramas](16-consolidation-plan.md#efort-ramas-pana-la-10) este de 72–132 zile-inginer dupa inchiderea T54, T17, T26 si T11 sau 64–119 pentru nucleu. Estimarea anterioara de 7–8 luni presupunea 15 zile efective pe luna, fara calibrare dupa livrarile din Git.
 
-**56 de taskuri in backlog.** 19 finalizate, 13 partiale, 14 neincepute si 10 amanate. Cele [patru extensii](13-implementation-backlog.md#estimarea-extensiilor) adauga **17–28 zile-inginer**, incluse in etapele de mai jos. Cele 24 de taskuri deschise din nucleul initial raman separate de extensii.
+**56 de taskuri in backlog.** 19 finalizate, 14 partiale, 13 neincepute si 10 amanate. Cele [patru extensii](13-implementation-backlog.md#estimarea-extensiilor) adauga **17–28 zile-inginer**, incluse in etapele de mai jos. Cele 24 de taskuri deschise din nucleul initial raman separate de extensii.
 
 - [15 · Audit si masuratori](15-current-state-audit.md) documenteaza fiecare T01–T52, probele si limitele verificarii. [13 · Backlog](13-implementation-backlog.md) pastreaza criteriile de acceptare si dependintele.
 - [16 · Plan de consolidare](16-consolidation-plan.md) a inceput cu [T47](06-evidence-memory.md). Testele confirma recuperarea versiunii curente la k=1 si k=5. T06 acopera izolarea surselor si revocarea accesului la livrare. [T11](16-consolidation-plan.md#t11-reconciliere-fara-watcher) a trecut pe Windows, Linux si WSL 2.
@@ -32,7 +34,7 @@ Am integrat restul ideilor in planul existent. [T20 si T25](07-semantic-graph.md
 
 ## Ordinea de implementare si estimarile actualizate
 
-Dupa inchiderea **T54**, urmeaza **T53** pe un set de cautari fixat. Dupa T31 urmeaza **T55**. Programam **T56** dupa lansarea 1.0. [Planul de consolidare](16-consolidation-plan.md#prioritati) arata ce poate avansa in paralel. Extensiile nu introduc conditii noi de lansare.
+Dupa inchiderea **T54**, **T53** a intrat in [validare locala](18-weekly-plan.md#actualizare-locala--30-decembrie-2026). Dupa T31 urmeaza **T55**. Programam **T56** dupa lansarea 1.0. [Planul de consolidare](16-consolidation-plan.md#prioritati) arata ce poate avansa in paralel. Extensiile nu introduc conditii noi de lansare.
 
 Intervalele includ lucrarile deja executate. Coloana Extensie arata contributia fiecarui task nou la totalul etapei.
 

@@ -1,4 +1,5 @@
 mod css;
+mod lineage;
 mod scss;
 mod vue;
 
@@ -598,13 +599,27 @@ impl SymbolsStore {
         let mut conn = self.connection()?;
         let tx = conn.transaction()?;
         tx.execute_batch("DELETE FROM symbols; DELETE FROM symbols_files; DELETE FROM ast_nodes; DELETE FROM ast_files; DELETE FROM symbols_meta WHERE key = 'symbols_reindex_required';")?;
+        tx.execute_batch(
+            "DELETE FROM lineage_sources;
+            INSERT OR REPLACE INTO symbols_meta VALUES ('lineage_rebuild', '1');",
+        )?;
         tx.commit().context("reset symbols store")
     }
 
     pub fn upsert_symbols(&self, rel_path: &str, payload: &SymbolsResponseV1) -> Result<()> {
+        self.upsert_from_source(rel_path, payload, None)
+    }
+
+    pub(crate) fn upsert_from_source(
+        &self,
+        rel_path: &str,
+        payload: &SymbolsResponseV1,
+        source: Option<&str>,
+    ) -> Result<()> {
         let mut conn = self.connection()?;
         let tx = conn.transaction().context("start symbols transaction")?;
         self.upsert_symbols_tx(&tx, rel_path, payload)?;
+        lineage::replace(&tx, &self.repo_id, rel_path, &payload.symbols, source)?;
         tx.commit().context("commit symbols transaction")?;
         Ok(())
     }
@@ -939,6 +954,19 @@ impl SymbolsStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Fetch at most two rows so an ambiguous method cannot become a
+    /// unique match through search ranking or per-file truncation.
+    pub(crate) fn unique_rust_function(&self, name: &str) -> Result<Option<(String, usize)>> {
+        let conn = self.connection()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT file_path, line_start FROM symbols
+             WHERE name = ?1 AND kind = 'function' AND file_path LIKE '%.rs' LIMIT 2",
+        )?;
+        let mut rows = stmt.query_map([name], |r| Ok((r.get(0)?, r.get::<_, u32>(1)? as usize)))?;
+        let first = rows.next().transpose()?;
+        Ok(first.filter(|_| rows.next().is_none()))
+    }
+
     pub fn search_symbols(
         &self,
         query: &str,
@@ -1227,7 +1255,12 @@ impl SymbolsStore {
     }
 
     pub fn delete_symbols(&self, rel_path: &str) -> Result<()> {
-        let conn = self.connection()?;
+        let mut connection = self.connection()?;
+        let conn = connection.transaction()?;
+        conn.execute(
+            "DELETE FROM lineage_sources WHERE file_path = ?1",
+            [rel_path],
+        )?;
         conn.execute(
             "DELETE FROM symbols WHERE file_path = ?1",
             params![rel_path],
@@ -1248,6 +1281,7 @@ impl SymbolsStore {
             params![rel_path],
         )
         .context("delete ast outcome")?;
+        conn.commit()?;
         Ok(())
     }
 
@@ -1257,6 +1291,7 @@ impl SymbolsStore {
         // WAL permits symbols/AST reads during incremental index writes.
         conn.pragma_update(None, "journal_mode", "WAL")?;
         self.init_schema(&conn)?;
+        lineage::init(&conn)?;
         self.validate_migration_steps()?;
         let version = self
             .read_schema_version(&conn)?
@@ -2630,15 +2665,10 @@ pub fn match_symbol_lineages(
             if context.trim().is_empty() || after_context.get(&new.symbol_id)? != context {
                 return None;
             }
-            let mut digest = Sha256::new();
-            for part in [repo_id, &shape, context] {
-                digest.update((part.len() as u64).to_le_bytes());
-                digest.update(part.as_bytes());
-            }
             Some(SymbolLineageMatch {
                 before_symbol_id: old.symbol_id.clone(),
                 after_symbol_id: new.symbol_id.clone(),
-                lineage_id: format!("lineage-{}", hex::encode(digest.finalize())),
+                lineage_id: lineage::identity(repo_id, &shape, context),
             })
         })
         .collect()
