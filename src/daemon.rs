@@ -15,7 +15,6 @@ use crate::libs;
 use crate::llm::local_library::load_local_library;
 use crate::mcp;
 use crate::memory::repo_state_root_from_state_dir;
-use crate::memory::MemoryStore;
 use crate::metrics;
 use crate::ollama::OllamaEmbedder;
 use crate::personal_preferences::PersonalPreferencesStore;
@@ -689,7 +688,7 @@ pub async fn serve(
     })?;
     let legacy_repo_id = repo_manager::fingerprint::legacy_repo_id_for_root(indexer.repo_root());
     let memory = memory_embedder.clone().map(|embedder| search::MemoryState {
-        store: MemoryStore::new(indexer.state_dir()),
+        store: indexer.memory_store(),
         embedder,
         repo_id: repo_id.clone(),
     });

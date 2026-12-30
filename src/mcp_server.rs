@@ -805,7 +805,7 @@ impl McpService {
                 hints,
             )?;
             Some(McpMemoryState {
-                store: MemoryStore::new(indexer.state_dir()),
+                store: indexer.memory_store(),
                 embedder: OllamaEmbedder::with_target(
                     target,
                     Duration::from_millis(embedding_timeout_ms),

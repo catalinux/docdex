@@ -29,6 +29,7 @@ static SQLITE_VEC_INIT: Once = Once::new();
 
 #[derive(Clone)]
 pub struct MemoryStore {
+    index: std::sync::Weak<crate::index::Indexer>,
     path: PathBuf,
     lock: Arc<parking_lot::Mutex<()>>,
     lock_path: PathBuf,
@@ -66,10 +67,30 @@ impl MemoryStore {
         let _ = crate::state_layout::ensure_state_dir_secure(&lock_dir);
         let lock_path = crate::memory::memory_lock_path(state_dir);
         Self {
+            index: Default::default(),
             path,
             lock: Arc::new(parking_lot::Mutex::new(())),
             lock_path,
         }
+    }
+
+    pub(crate) fn with_index(mut self, index: &Arc<crate::index::Indexer>) -> Self {
+        self.index = Arc::downgrade(index);
+        self
+    }
+
+    pub(crate) fn refresh_sources(
+        &self,
+        index: &crate::index::Indexer,
+        paths: Option<&[String]>,
+    ) -> Result<()> {
+        if !self.path.is_file() || paths == Some(&[]) {
+            return Ok(());
+        }
+        let _guard = self.lock.lock();
+        let _file_lock = self.lock_exclusive()?;
+        let (mut conn, _) = self.open_connection(None)?;
+        super::evidence::refresh(&mut conn, index, paths)
     }
 
     pub fn path(&self) -> &Path {
@@ -97,6 +118,8 @@ impl MemoryStore {
         Ok(stored_dim)
     }
 
+    /// Optional metadata.code_evidence binds a path and optional symbol_id
+    /// to source verified by the repository index at write time.
     pub fn store(
         &self,
         content: &str,
@@ -128,7 +151,14 @@ impl MemoryStore {
         let _file_lock = self.lock_exclusive()?;
         let id = Uuid::new_v4();
         let embedding_blob = encode_embedding(embedding);
-        let (metadata, supersedes) = normalize_supersedes_metadata(metadata, created_at_ms);
+        let (mut metadata, supersedes) = normalize_supersedes_metadata(metadata, created_at_ms);
+        let evidence = super::evidence::capture(self.index.upgrade().as_deref(), &mut metadata)
+            .map_err(|_| {
+                crate::error::AppError::new(
+                    crate::error::ERR_INVALID_ARGUMENT,
+                    "invalid or unverifiable code_evidence",
+                )
+            })?;
         let metadata_json = serde_json::to_string(&metadata).context("serialize metadata")?;
         let (mut conn, _) = self.open_connection(Some(embedding.len()))?;
         let tx = conn.transaction()?;
@@ -153,6 +183,10 @@ impl MemoryStore {
         )
         .context("insert memory record")?;
         let rowid = tx.last_insert_rowid();
+        if let Some(anchor) = evidence {
+            super::evidence::init(&tx)?;
+            anchor.save(&tx, &id.to_string())?;
+        }
         if temporal {
             tx.execute("UPDATE memories SET recorded_at_ms=?2,valid_from_ms=?3,valid_to_ms=?4 WHERE rowid=?1",
                 params![rowid, recorded_at_ms, valid_from_ms, valid_to_ms])?;
@@ -252,9 +286,10 @@ impl MemoryStore {
         let query_json = embedding_to_json(query_embedding).context("serialize query embedding")?;
         let mut stmt = conn
             .prepare(
-                "SELECT m.id, m.content, m.created_at, m.metadata, v.distance
+                "SELECT m.id, m.content, m.created_at, m.metadata, v.distance, e.anchor, e.status
                  FROM memory_vec v
                  JOIN memories m ON m.rowid = v.rowid
+                 LEFT JOIN memory_evidence e ON e.memory_id = m.id
                  WHERE v.embedding MATCH ?1 AND k = ?2
                  ORDER BY v.distance ASC, m.created_at DESC, m.id ASC",
             )
@@ -262,10 +297,16 @@ impl MemoryStore {
         let mut nearest = |limit: usize| -> Result<Vec<MemoryCandidate>> {
             let rows = stmt.query_map(params![query_json, i64::try_from(limit)?], |row| {
                 let raw: String = row.get(3)?;
-                let metadata = serde_json::from_str::<Value>(&raw)
+                let mut metadata = serde_json::from_str::<Value>(&raw)
                     .ok()
                     .filter(Value::is_object)
                     .unwrap_or_else(|| json!({}));
+                if let Some(anchor) = row.get::<_, Option<String>>(5)? {
+                    let mut evidence =
+                        serde_json::from_str::<Value>(&anchor).unwrap_or_else(|_| json!({}));
+                    evidence["status"] = Value::String(row.get(6)?);
+                    metadata["code_evidence"] = evidence;
+                }
                 Ok(MemoryCandidate {
                     id: row.get(0)?,
                     content: row.get(1)?,
@@ -585,6 +626,20 @@ fn ensure_schema(conn: &Connection, embedding_dim: Option<usize>) -> Result<Opti
         _ => ensure_schema_version(conn)?,
     }
 
+    // Reads of a migrated bundle must preserve its manifest for rollback.
+    // The persistent relation is created only by the first anchored write.
+    if embedding_dim.is_none()
+        && !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='memory_evidence')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        conn.execute_batch(
+            "CREATE TEMP VIEW memory_evidence AS
+            SELECT NULL AS memory_id, NULL AS path, NULL AS anchor, NULL AS status WHERE 0",
+        )?;
+    }
     let stored_dim = load_embedding_dim(conn)?;
     if let (Some(stored), Some(requested)) = (stored_dim, embedding_dim) {
         if stored != requested {

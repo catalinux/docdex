@@ -36,6 +36,12 @@ Exemplu: luni s-a schimbat o regula, iar miercuri a fost observata. Pentru marti
 4. Pentru conflict pastreaza ambele afirmatii ca disputed. Un timestamp mai nou nu rezolva singur conflictul. La decizie explicita treci in superseded sau retracted. Nu schimba regulile profilelor pe baza unui commit.
 5. Compactarea incepe cu preview. Stergerea autorizata trebuie propagata la proiectii, vectori, KG, cache si capsule gestionate local. Nu promite revocarea copiilor deja exportate. Jurnalul nu pastreaza text sters printr-o copie ascunsa.
 
+## T27 · Dovezi de cod
+
+La scriere, adauga in metadata de exemplu `{"code_evidence":{"path":"src/lib.rs","symbol_id":"..."}}`. Omite `symbol_id` pentru fisierul intreg. Poti trimite digestul asteptat in `digest`. Serverul cere o cale relativa, permisa si sincronizata cu indexul, de cel mult 8 MiB. Respinge locatori neverificabili inainte de a inlocui alta afirmatie. Faptele fara locator raman compatibile. Tabela persistenta apare la prima scriere cu dovada. La citire, bazele fara legaturi folosesc o vedere temporara pentru a pastra identic manifestul de rollback. Verificarea compara octetii inainte si dupa recall si include proba de restaurare `daemon_stores_read_both_generations_and_keep_legacy_writes_compatible`.
+
+[Implementarea](../../src/memory/evidence.rs) pastreaza in aceeasi tranzactie sursa verificata, proiectul, worktree-ul, generatia, digestul si, pentru simbol, intervalul si identitatea disponibila. Tabela aditiva `memory_evidence` are index invers pe cale si o cheie externa care elimina legatura la stergerea faptului. La publicarea indexului cu memoria activa, revede caile atinse inclusiv la stergere, sau toate legaturile la reconstructie. Urmareste mutarile demonstrate de T19. Fara identitate unica cere acelasi digest al fisierului. Un marcaj persistent este rezultatul ultimei verificari, nu o garantie la citire.
+
 ## Teste de blocare
 
 Migrare cu metadata legacy, doua actualizari concurente, eroare intre jurnal si proiectie, reindexare dupa rename, sursa stearsa, query istoric si actual, repo B cu acelasi hash, profil fara embedder si memorie dezactivata. Prag propus: zero fapte expirate prezentate drept verificate in setul de mutatii controlate. Raporteaza separat afirmatiile valide omise, pentru a evita succesul trivial prin raspuns gol.

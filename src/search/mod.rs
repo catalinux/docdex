@@ -1380,6 +1380,9 @@ pub(crate) async fn memory_store_handler(
         Ok(Err(err)) => {
             state.metrics.inc_error();
             if let Some(app) = err.downcast_ref::<AppError>() {
+                if app.code == crate::error::ERR_INVALID_ARGUMENT {
+                    return json_error(StatusCode::BAD_REQUEST, app.code, app.message.clone());
+                }
                 if app.code == crate::error::ERR_REPO_STATE_MISMATCH {
                     return json_error(StatusCode::CONFLICT, app.code, app.message.clone());
                 }

@@ -223,7 +223,7 @@ impl Indexer {
     }
 
     pub(super) fn apply_paths(&self, paths: impl IntoIterator<Item = PathBuf>) -> Result<()> {
-        let mut changed = false;
+        let mut changed = Vec::new();
         for path in paths {
             let Ok(key) = self.rel_path(&path) else {
                 continue;
@@ -241,22 +241,22 @@ impl Indexer {
                 FileState::Unchanged => continue,
                 FileState::Missing | FileState::Excluded if old.is_none() => continue,
                 FileState::Missing | FileState::Excluded => {
-                    if !changed {
+                    if changed.is_empty() {
                         self.begin_update(false)?;
                     }
                     self.delete_file_uncoordinated(path, false)?;
                 }
                 FileState::Changed(stamp, content) => {
-                    if !changed {
+                    if changed.is_empty() {
                         self.begin_update(false)?;
                     }
-                    self.replace_document(&path, key, stamp, content)?;
+                    self.replace_document(&path, key.clone(), stamp, content)?;
                 }
             }
-            changed = true;
+            changed.push(key);
         }
-        if changed {
-            self.publish_generation()?;
+        if !changed.is_empty() {
+            self.publish_generation(Some(&changed))?;
         }
         Ok(())
     }

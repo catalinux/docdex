@@ -376,6 +376,7 @@ pub struct Indexer {
     pub(crate) reference_scans: Arc<std::sync::atomic::AtomicUsize>,
     file_stamps: Arc<RwLock<Option<BTreeMap<String, FileStamp>>>>,
     overlay: Arc<RwLock<Option<crate::repo_manager::overlay::WorktreeOverlay>>>,
+    memory_sources: Arc<std::sync::OnceLock<crate::memory::MemoryStore>>,
     _lifecycle_lock: Arc<File>,
 }
 
@@ -1280,6 +1281,7 @@ impl Indexer {
             reference_scans: Arc::default(),
             file_stamps: Arc::new(RwLock::new(file_stamps)),
             overlay: Arc::new(RwLock::new(overlay)),
+            memory_sources: Default::default(),
             _lifecycle_lock: lifecycle_lock,
         })
     }
@@ -1631,7 +1633,7 @@ impl Indexer {
             self.write_impact_graph(impact_edges.into_iter().collect(), impact_diagnostics)?;
         }
         *self.file_stamps.write() = Some(stamps);
-        self.publish_generation()?;
+        self.publish_generation(None)?;
         if let Err(err) = self.ensure_run_tests_config() {
             warn!(
                 target: "docdexd",
@@ -1793,9 +1795,9 @@ impl Indexer {
         if publish {
             self.begin_update(false)?;
         }
-        self.replace_document(&path, rel, stamp, content)?;
+        self.replace_document(&path, rel.clone(), stamp, content)?;
         if publish {
-            self.publish_generation()?;
+            self.publish_generation(Some(&[rel]))?;
         }
         Ok(decision)
     }
@@ -1869,7 +1871,7 @@ impl Indexer {
             stamps.remove(&rel);
         }
         if publish {
-            self.publish_generation()?;
+            self.publish_generation(Some(&[rel]))?;
         }
         Ok(())
     }
@@ -3227,7 +3229,7 @@ impl Indexer {
                 // Read-only peers use the lexical opstamp to notice publications.
                 self.writer()?.lock().commit()?;
                 self.reader.reload()?;
-                self.publish_generation()?;
+                self.publish_generation(Some(&[]))?;
             }
             return Ok(());
         }
@@ -3253,7 +3255,7 @@ impl Indexer {
             self.delete_file_uncoordinated(self.repo_root.join(deleted), false)?;
         }
         if changed {
-            self.publish_generation()?;
+            self.publish_generation(None)?;
         }
         Ok(())
     }

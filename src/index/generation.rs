@@ -445,7 +445,15 @@ impl Indexer {
         }
         Ok(())
     }
-    pub(super) fn publish_generation(&self) -> Result<()> {
+    // Keep an unbound store in the index so no Arc cycle retains the writer.
+    pub(crate) fn memory_store(self: &Arc<Self>) -> crate::memory::MemoryStore {
+        self.memory_sources
+            .get_or_init(|| crate::memory::MemoryStore::new(self.state_dir()))
+            .clone()
+            .with_index(self)
+    }
+
+    pub(super) fn publish_generation(&self, changed: Option<&[String]>) -> Result<()> {
         let mut g = self.generation.lock().clone();
         let previous = std::mem::replace(&mut g.id, uuid::Uuid::new_v4().to_string());
         g.lexical_opstamp = self.index.load_metas()?.opstamp;
@@ -472,6 +480,11 @@ impl Indexer {
         file.persist(self.index_ready_path())?;
         *self.generation.lock() = g;
         fs::remove_file(self.pending_path())?;
+        if let Some(store) = self.memory_sources.get() {
+            if let Err(err) = store.refresh_sources(self, changed) {
+                warn!(target:"docdexd",error=?err,"memory source refresh deferred to recall");
+            }
+        }
         Ok(())
     }
 }

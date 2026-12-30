@@ -63,7 +63,17 @@ pub async fn run_store(
     );
     let repo_id = repo_manager::repo_fingerprint_sha256(&repo_root)?;
     let metadata = memory::inject_repo_metadata(metadata, &repo_id);
-    let store = memory::MemoryStore::new(index_config.state_dir());
+    let reader = metadata
+        .get("code_evidence")
+        .map(|_| {
+            index::Indexer::with_config_read_only(repo_root, index_config.clone())
+                .map(std::sync::Arc::new)
+        })
+        .transpose()?;
+    let store = reader
+        .as_ref()
+        .map(|index| index.memory_store())
+        .unwrap_or_else(|| memory::MemoryStore::new(index_config.state_dir()));
     let created_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_millis() as i64;

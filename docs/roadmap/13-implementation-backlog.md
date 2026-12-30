@@ -2,7 +2,7 @@
 
 **Sprint 1 · 27 decembrie 2026** · [Audit si dovezi pentru T01–T52](15-current-state-audit.md) · [Plan de consolidare](16-consolidation-plan.md) · [Pregatirea lansarii](17-release-readiness.md)
 
-**56 de taskuri.** 23 finalizate, 10 partiale, 13 neincepute si 10 amanate. Dintre cele 13 neincepute, doua provin din [comparatia cu proiectele GitHub](#estimarea-extensiilor). La schimbarea unui statut actualizeaza dovada, totalurile din README si planul de consolidare. Pastreaza rezultatele istorice ale auditului.
+**56 de taskuri.** 24 finalizate, 10 partiale, 12 neincepute si 10 amanate. Dintre cele 12 neincepute, doua provin din [comparatia cu proiectele GitHub](#estimarea-extensiilor). La schimbarea unui statut actualizeaza dovada, totalurile din README si planul de consolidare. Pastreaza rezultatele istorice ale auditului.
 
 Pentru T01–T52 pastram ID-urile, dependintele si estimarile initiale. Am precizat criteriile de acceptare dupa comparatia cu proiectele GitHub. Zilele includ cod, teste, review si documentatie pentru un inginer familiarizat cu proiectul. Caile Rust sunt relative la src.
 
@@ -60,7 +60,7 @@ P0 acopera etapele 0 si 1. P1 acopera etapele 2–5. T43–T46 sunt obligatorii 
 | ID | Stare | Dupa | Zile | Livrabil si zona | Implementare | Acceptare si regresie |
 |---|---|---|---|---|---|---|
 | T26 | Finalizat | T17 | 4-7 | **Evenimente temporale** · memory/db + knowledge/db | Modeleaza perioada de validitate si timpul de inregistrare. Backfill cu timp necunoscut explicit, fara a reinventa KG. | Interogari curente si istorice disting faptul corectat retroactiv de ce se stia la data veche. [POST /v1/memory/temporal](../http_api.md#repo-memory) foloseste `memories_at` si `query_facts_at`. [CI la `9384b10`](https://github.com/catalinux/docdex/actions/runs/52138666007) confirma pe Linux si Windows corectia retroactiva, limitele intervalelor, izolarea si istoricul faptelor din graf. |
-| T27 | Neinceput | T18, T19, T26, T47 | 3-5 | **Leaga dovezile** · memory/ops + symbols | Salveaza digest, locator, lineage si generatie. Index invers pentru a gasi faptele afectate, inclusiv la stergere. | Schimbarea unui simbol marcheaza doar dependentele relevante. Mutarea ambigua cere verificare. |
+| T27 | Finalizat | T18, T19, T26, T47 | 3-5 | **Leaga dovezile** · memory/ops + symbols | [Dovezi verificate si index invers](06-evidence-memory.md#t27--dovezi-de-cod). Teste pe simboluri vecine, mutare, ambiguitate si stergere. | Schimbarea unui simbol marcheaza doar dependentele relevante. Mutarea ambigua cere verificare. |
 | T28 | Neinceput | T27 | 3-5 | **Invalidare la citire** · memory + conversations/recall | Verifica sursa la recall si wakeup. Marcheaza datele lipsa, vechi sau contradictorii si separa istoricul. | Editare in afara watcher-ului nu reinjecteaza faptul ca actual. Cu memoria oprita profilul ramane utilizabil. |
 | T29 | Partial | T26, T28 | 3-5 | **Conflicte si supersesiune** · memory/db + knowledge | Inregistreaza tranzactional decizia, autorul si motivul. Defineste reguli explicite pentru retractare si compactare. | Replay, scriere repetata, conflict concurent si rollback dau aceeasi vedere curenta fara pierdere tacita. |
 | T30 | Partial | T29 | 2-4 | **Decizii si control utilizator** · memory_layers + cli | Expune inspectie, corectie, export si stergere in scope. Leaga decizii ADR de surse si respecta expirarea. | Stergerea elimina si proiectiile, cache si exportul viitor. Deciziile retrase apar doar in istoric permis. |

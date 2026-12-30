@@ -4,7 +4,6 @@ use crate::conversations::{
 use crate::delegation_telemetry;
 use crate::index::{IndexConfig, Indexer};
 use crate::libs;
-use crate::memory::MemoryStore;
 use crate::metrics::{DelegationMetrics, DelegationTelemetrySnapshot};
 use crate::ollama::OllamaEmbedder;
 use crate::repo_manager;
@@ -728,7 +727,7 @@ impl RepoManager {
                 .map(Arc::new)
         };
         let memory = self.memory_embedder.clone().map(|embedder| MemoryState {
-            store: MemoryStore::new(indexer.state_dir()),
+            store: indexer.memory_store(),
             embedder,
             repo_id: repo_id.clone(),
         });

@@ -258,6 +258,13 @@ impl Indexer {
         &self,
         physical: &str,
     ) -> anyhow::Result<Option<doc_symbols::SymbolLineageMatch>> {
+        Ok(self.verified_symbol_location(physical)?.map(|(_, m)| m))
+    }
+
+    pub(crate) fn verified_symbol_location(
+        &self,
+        physical: &str,
+    ) -> anyhow::Result<Option<(String, doc_symbols::SymbolLineageMatch)>> {
         self.ensure_code_intelligence_allowed()?;
         let Some(store) = &self.symbols_store else {
             return Ok(None);
@@ -270,7 +277,7 @@ impl Indexer {
             return Ok(None);
         };
         self.read_structural_evidence(&path, || {
-            Ok((self.generation() == generation).then_some(matched))
+            Ok((self.generation() == generation).then_some((path.clone(), matched)))
         })
     }
 

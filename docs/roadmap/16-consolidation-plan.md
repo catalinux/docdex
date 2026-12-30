@@ -6,7 +6,7 @@ Obiectivul imediat este ca un agent sa recupereze informatia actuala din repo-ul
 
 ## Efort ramas pana la 1.0
 
-**Dupa T19** raman **57–105 zile-inginer**, inclusiv 4–6 zile pentru T55. Din estimarea de 68–125 zile dupa T53 am scazut 11–20 zile din tabelul lucrarilor partiale pentru T16, T18 si T19. Nucleul are 21 taskuri finalizate, 10 partiale (18–37 zile) si 11 neincepute (33–57 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 53–99 zile. Tabelul initial ramane reperul de la `3fecffd`.
+**Dupa T27** raman **54–100 zile-inginer**, inclusiv 4–6 zile pentru T55. Din estimarea de 57–105 zile la `51a4545` am scazut 3–5 zile pentru T27. Nucleul are 22 de taskuri finalizate, 10 partiale (18–37 zile) si 10 neincepute (30–52 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 50–94 zile. Estimarea include T35 suspendat. Tabelul initial ramane reperul de la `3fecffd`.
 
 **27 decembrie 2026 · cod la `3fecffd` si [backlog-ul de lucru](13-implementation-backlog.md).** Estimarea ajunge pana la decizia T46, inclusiv candidatul si verificarile de lansare. Pentru ordinea initiala, cu T54, T53 si T55 inainte de 1.0, estimarea initiala a fost de **aproximativ 114 zile-inginer**. Acesta este mijlocul intervalului de 80–147 zile, rotunjit pentru planificare.
 
@@ -67,7 +67,7 @@ T14 si T15 apar in `4d00743`, T47 in `28cf40c`. T06 incepe in `71b5c3c` pe 12 de
 | T43 | 2–4 | Exista controlul resurselor. Masoara profilurile de 10k si 100k fisiere si recuperarea dupa intrerupere. |
 | T44 | 2–4 | Refoloseste probele T06 si T07. Verifica integrat izolarea, logurile, exporturile si pachetul instalat. |
 
-Cele 11 taskuri neincepute din nucleu sunt T21, T22, T27, T28, T32–T35, T38, T45 si T46. T45 si T46 includ deja 5–9 zile pentru candidat si decizie. Cele cinci extensii conditionale T24–T25 si T40–T42 ar adauga 17–30 zile daca se cere suportul integral. T48–T52 si T56 raman in afara estimarii pentru lansare.
+Cele 10 taskuri neincepute din nucleu sunt T21, T22, T28, T32–T35, T38, T45 si T46. T45 si T46 includ deja 5–9 zile pentru candidat si decizie. Cele cinci extensii conditionale T24–T25 si T40–T42 ar adauga 17–30 zile daca se cere suportul integral. T48–T52 si T56 raman in afara estimarii pentru lansare.
 
 **Urmatoarea reestimare.** Dupa C4 si T16, verifica daca avem suficiente proiecte si esecuri istorice pentru experimente, daca pastram T35 si daca putem rula matricea Windows, Linux si macOS. Estimarea presupune acces la aceste medii si la datele de evaluare. Asteptarea accesului, refacerea majora dupa un experiment nereusit si publicarea ulterioara deciziei T46 raman in afara intervalului.
 
@@ -83,7 +83,7 @@ Ordinea reflecta valoarea urmarita. [Backlog-ul](13-implementation-backlog.md) s
 | 2 | T16 · finalizat · context la cerere | [Pilotul pe doua proiecte](18-weekly-plan.md#t16-decizia-pilotului) are regresii pereche la Markdown. Economia minima de 10% cu cache inclus ramane nedemonstrata. |
 | 3 | T17 · finalizat | [Reluarea dupa intrerupere si restaurarea](12-migration-strategy.md#t17--restaurare-verificata-pe-windows) au trecut. Repeta proba pe fiecare pachet candidat. |
 | 4–5 | T18 si T19 · finalizate | [Izolarea T18](18-weekly-plan.md#t18-izolarea-worktree-urilor) si [identitatea T19](18-weekly-plan.md#t19-identitatea-functiilor) au trecut local. Repeta pe Linux la urmatoarea rulare CI. |
-| 6 | T27–T28 · actualitatea memoriei | Limiteaza T26 la istoricul necesar. Dupa T18, T19, T26 si T47, leaga faptele de sursa si opreste injectarea celor neverificabile sau expirate. |
+| 6 | T27–T28 · actualitatea memoriei | T27 leaga sursa verificata de fapt. T28 trebuie sa reverifice la consum, chiar daca watcher-ul a ratat schimbarea. |
 | 7 | T31–T34 · impact si teste | Dupa dependintele C9, explica selectia si compara cu suita completa. Pastreaza CI complet chiar daca pilotul trece pragul. |
 | 7a | T55 · documentatie afectata · 4–6 zile | Imediat ce T31 identifica simbolurile din ambele revizii, verifica mutari si stergeri in Markdown. Poate avansa in paralel cu T33. |
 | 8 | T35 · context v1, suspendat dupa T16 | Reia evaluarea numai cu date despre cache, fara regresii si dupa T28, T31 si T33. T38 si T45 raman conditionate de aceasta decizie. |

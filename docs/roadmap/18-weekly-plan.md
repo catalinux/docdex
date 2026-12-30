@@ -122,6 +122,12 @@ Mutarea, redenumirea si adaugarea de linii pastreaza identitatea in acelasi cont
 
 Pe Windows au trecut 1.037 de teste Rust din suita standard si 17 teste de integrare pentru simboluri, Vue, AST, graf si migrare. Evaluarea Python pe executabilul recompilat a trecut 213/213 teste, inclusiv PDF si OCR. Probele noi nu au fost rulate pe Linux. Rezultatele CI de la `e215fdb` din sectiunea T18 includ doar probele anterioare de identitate.
 
+### T27 dovezi de cod
+
+Lista fixata la `51a4545`, arbore `docs/roadmap` `346d0097c9df343f87cc44613ba60b574c1855d5`, este T27 (T18, T19, T26, T47), T28 (T27), T20 (T17, T19), T23 (T03, T20). Calendarul initial ramane mai jos.
+
+Pe Windows, 20 de teste Rust selectate pentru memorie, simboluri, worktree si hibernare au trecut. [Testele T27](../../src/memory/evidence.rs) modifica o singura functie din doua, muta si redenumesc, creeaza o copie ambigua si sterg sursa. O dovada invalida nu inlocuieste faptul existent.
+
 ## Calendar
 
 Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in paralel. In aceeasi celula, sageata indica ordinea. Un task dependent incepe pe revizia integrata si verificata a predecesorului. Datele sunt tinte de finalizare.
