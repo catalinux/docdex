@@ -26,7 +26,11 @@ API-ul Rust `ImpactGraphStore::migrate_v3` citeste un snapshot stabil fara a res
 
 `Indexer::typed_impact_graph(paths)` adauga pentru caile selectate definitii fizice, referinte si apeluri sintactice locale, inclusiv implementari Rust simple de trait. Foloseste simbolurile si AST-ul din aceeasi generatie. Pastreaza candidatii omonimi ca ambigui. Numai definitia are incredere numerica explicita. Un fisier schimbat fara reindexare are starea `stale`. Un AST trunchiat, o eroare sintactica sau depasirea bugetului de 50.000 de relatii deduse pe fisier marcheaza rezultatul partial.
 
-Acoperirea este sintactica in fisierul selectat. Numele identice pot ascunde alte definitii. Nu rezolva tipuri intre module si nu confirma dinamic destinatarul unei metode. T21 si T25 raman separate. Clientii HTTP, MCP si CLI pastreaza raspunsul existent.
+Acoperirea este sintactica in fisierul selectat. Numele identice pot ascunde alte definitii. Nu rezolva tipuri intre module si nu confirma dinamic destinatarul unei metode. T25 ramane separat. Clientii HTTP, MCP si CLI pastreaza raspunsul existent.
+
+## T21
+
+Indexarea Vue urmareste blocurile script si script setup JS/TS, atributele src si directivele SCSS literale. In grafurile v3, locatia este prima aparitie verificata pentru perechea destinatie si tip de import. Liniile si coloanele in octeti incep la 1 in componenta originala. Expresiile dinamice necunoscute produc diagnostic cu linie, fara continutul expresiei. Dependintele nu atribuie simbolurile unui script extern componentei. Blocurile neacceptate ori invalide produc un diagnostic, iar legaturile din template si configuratiile de bundler nu sunt evaluate.
 
 ## T22
 

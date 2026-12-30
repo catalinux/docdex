@@ -4,11 +4,13 @@ use tree_sitter::{Language, Node, Parser, Point, Tree};
 
 pub(super) const VERSION: &str = "1";
 
-struct ScriptBlock<'a> {
-    content: &'a str,
+pub(crate) struct ScriptBlock<'a> {
+    pub(crate) content: &'a str,
     tag: &'a str,
     origin: Point,
-    language: SourceLanguage,
+    pub(crate) offset: usize,
+    pub(crate) language: SourceLanguage,
+    pub(crate) src: Option<(&'a str, std::ops::Range<usize>)>,
 }
 
 // Vue ends an interpolation at the first closing delimiter. Hide its template text
@@ -171,6 +173,10 @@ pub(crate) fn template_class_at(
 }
 
 fn script_blocks(content: &str) -> Result<Vec<ScriptBlock<'_>>> {
+    component_blocks(content, false)
+}
+
+pub(crate) fn component_blocks(content: &str, dependencies: bool) -> Result<Vec<ScriptBlock<'_>>> {
     let tree = parse_component(content)?;
     let root = tree.root_node();
     let mut cursor = root.walk();
@@ -179,7 +185,8 @@ fn script_blocks(content: &str) -> Result<Vec<ScriptBlock<'_>>> {
         if element.is_error() {
             return Err(anyhow!("cannot delimit malformed top-level Vue blocks"));
         }
-        if element.kind() != "script_element" {
+        let style = element.kind() == "style_element";
+        if element.kind() != "script_element" && !(dependencies && style) {
             continue;
         }
         let mut children = element.walk();
@@ -197,6 +204,7 @@ fn script_blocks(content: &str) -> Result<Vec<ScriptBlock<'_>>> {
         }
         let mut lang = String::new();
         let mut script_type = String::new();
+        let mut src = None;
         let mut attributes = start.walk();
         for attribute in start.named_children(&mut attributes) {
             if attribute.kind() != "attribute" {
@@ -210,12 +218,12 @@ fn script_blocks(content: &str) -> Result<Vec<ScriptBlock<'_>>> {
                 .named_child(1)
                 .and_then(|node| super::node_text(content, node))
                 .unwrap_or("")
-                .trim_matches(&['\'', '"'][..])
-                .to_ascii_lowercase();
+                .trim_matches(&['\'', '"'][..]);
             match name.to_ascii_lowercase().as_str() {
+                "src" if dependencies => src = Some((value, attribute.byte_range())),
                 "src" => return Err(anyhow!("external Vue script src is not supported")),
-                "lang" => lang = value,
-                "type" => script_type = value,
+                "lang" => lang = value.to_ascii_lowercase(),
+                "type" if !style => script_type = value.to_ascii_lowercase(),
                 _ => {}
             }
         }
@@ -230,6 +238,8 @@ fn script_blocks(content: &str) -> Result<Vec<ScriptBlock<'_>>> {
             return Err(anyhow!("unsupported Vue script type: {script_type}"));
         }
         let language = match lang.as_str() {
+            _ if style && (src.is_some() || lang == "scss") => SourceLanguage::Scss,
+            _ if style => continue,
             "" | "js" | "javascript" => SourceLanguage::JavaScript,
             "ts" | "typescript" => SourceLanguage::TypeScript,
             _ => return Err(anyhow!("unsupported Vue script lang: {lang}")),
@@ -238,6 +248,8 @@ fn script_blocks(content: &str) -> Result<Vec<ScriptBlock<'_>>> {
             .get(start.end_byte()..end.start_byte())
             .context("invalid Vue script source range")?;
         blocks.push(ScriptBlock {
+            src,
+            offset: start.end_byte(),
             content: body,
             tag: super::node_text(content, start).context("read Vue script tag")?,
             origin: start.end_position(),

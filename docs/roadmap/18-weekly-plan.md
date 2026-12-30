@@ -153,6 +153,10 @@ Verificarea comuna T27, T28, T20 si T23 pe Windows a trecut cu 1.046 de teste Ru
 
 `separates_workspaces_targets_and_aliases` indexeaza doua workspace-uri cu `@lib/ui`, verifica aliasul TS si tinta binara Cargo, apoi verifica refuzul unui nume duplicat si al unui alias care iese din workspace. [Limite si proiectie](07-semantic-graph.md#t22).
 
+## T21 · Dependinte Vue
+
+`vue_graph_preserves_locations_and_workspace_boundaries` verifica importuri din script setup, componenta dinamica, src extern si partial SCSS prin alias. Fixture-ul include CRLF, UTF-8, doua pachete omonime, traversarea inversa si o expresie necunoscuta pe linia 5. [Contractul Vue](07-semantic-graph.md#t21).
+
 ## Calendar
 
 Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in paralel. In aceeasi celula, sageata indica ordinea. Un task dependent incepe pe revizia integrata si verificata a predecesorului. Datele sunt tinte de finalizare.

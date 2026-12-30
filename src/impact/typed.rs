@@ -239,8 +239,25 @@ impl ImpactGraphV3 {
     }
 
     fn extract(&mut self, index: &crate::index::Indexer, path: &str) -> Result<FileState> {
-        if index.read_verified_source(path, 8 * 1024 * 1024)?.is_none() {
+        let Some((source, _, _)) = index.read_verified_source(path, 8 * 1024 * 1024)? else {
             return Ok(FileState::Stale);
+        };
+        if language_for_path(path) == Some(SourceLanguage::Vue) {
+            let (_, locations) =
+                super::parser::vue_edges(index.repo_root(), index.state_dir(), path, &source);
+            for edge in self
+                .relations
+                .iter_mut()
+                .filter(|e| e.path == path && e.relation == Relation::Imports)
+            {
+                if let Some(range) = locations.get(&(edge.target.clone(), edge.legacy_kind.clone()))
+                {
+                    edge.range = Some(range.clone());
+                    edge.generator = Some("vue-sfc-v1".into());
+                    edge.generation = self.generation.clone();
+                    edge.resolution = Resolution::Syntactic;
+                }
+            }
         }
         super::build::enrich(self, index.repo_root(), path);
         let (Some(symbols), Some(ast)) = (index.read_symbols(path)?, index.read_ast(path, 50_000)?)

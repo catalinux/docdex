@@ -46,6 +46,7 @@ fn impact_extractor(rel_path: &str) -> Option<(SourceLanguage, ImpactExtractor)>
             |root, state, path, text, _| extract_python_import_edges(root, state, path, text)
         }
         SourceLanguage::JavaScript | SourceLanguage::TypeScript => extract_js_ts_import_edges,
+        SourceLanguage::Vue => |root, state, path, text, _| vue_edges(root, state, path, text).0,
         SourceLanguage::Scss => {
             |root, state, path, text, _| extract_scss_import_edges(root, state, path, text)
         }
@@ -258,7 +259,7 @@ fn extract_js_ts_import_edges(
         };
     };
     let root = tree.root_node();
-    let mut imports: Vec<ImportRef> = Vec::new();
+    let mut imports = Vec::new();
     let mut bindings: HashMap<String, StringEval> = HashMap::new();
     seed_js_ts_bindings(rel_path, &mut bindings);
     collect_js_ts_imports(content, root, language, &mut imports, &mut bindings);
@@ -266,7 +267,7 @@ fn extract_js_ts_import_edges(
         repo_root,
         state_dir,
         rel_path,
-        imports,
+        imports.into_iter().filter_map(|(_, item)| item).collect(),
         resolve_js_ts_import,
     )
 }
@@ -277,6 +278,11 @@ fn extract_scss_import_edges(
     rel_path: &str,
     content: &str,
 ) -> ImpactEdgeBuildResult {
+    let imports = scss_imports(content).map(|(_, item)| item).collect();
+    build_edges(repo_root, state_dir, rel_path, imports, resolve_scss_import)
+}
+
+fn scss_imports(content: &str) -> impl Iterator<Item = (std::ops::Range<usize>, ImportRef)> + '_ {
     // shortcut: scan the first literal URL per directive, use Sass parsing for broader syntax.
     static IMPORTS: Lazy<regex::Regex> = Lazy::new(|| {
         regex::Regex::new(
@@ -290,35 +296,37 @@ fn extract_scss_import_edges(
         .expect("valid SCSS import expression")
     });
 
-    let imports = IMPORTS
-        .captures_iter(content)
-        .filter_map(|capture| {
-            let path = capture
-                .name("double")
-                .or_else(|| capture.name("single"))?
-                .as_str();
-            if path.is_empty() || path.starts_with('/') || path.contains([':', '?', '#']) {
-                return None;
-            }
-            if Path::new(path)
-                .extension()
-                .is_some_and(|ext| !ext.eq_ignore_ascii_case("scss"))
-            {
-                return None;
-            }
-            Some(ImportRef {
+    IMPORTS.captures_iter(content).filter_map(|capture| {
+        let path = capture
+            .name("double")
+            .or_else(|| capture.name("single"))?
+            .as_str();
+        if path.is_empty() || path.starts_with('/') || path.contains([':', '?', '#']) {
+            return None;
+        }
+        if Path::new(path)
+            .extension()
+            .is_some_and(|ext| !ext.eq_ignore_ascii_case("scss"))
+        {
+            return None;
+        }
+        Some((
+            capture.get(0)?.range(),
+            ImportRef {
                 path: ImportPath::Exact(path.to_string()),
                 kind: "import",
                 language: SourceLanguage::Scss,
-            })
-        })
-        .collect();
-    build_edges(repo_root, state_dir, rel_path, imports, resolve_scss_import)
+            },
+        ))
+    })
 }
 
 fn resolve_scss_import(repo_root: &Path, rel_path: &str, import_path: &str) -> Option<String> {
     let base_dir = Path::new(rel_path).parent()?;
-    let mut path = base_dir.join(import_path);
+    scss_candidate(repo_root, rel_path, base_dir.join(import_path))
+}
+
+fn scss_candidate(repo_root: &Path, _file: &str, mut path: PathBuf) -> Option<String> {
     if path.extension().is_none() {
         path.set_extension("scss");
     }
@@ -506,11 +514,14 @@ fn parse_tree(
     parser.parse(content, None)
 }
 
+mod vue;
+pub(super) use vue::vue_edges;
+type LocatedImport = (std::ops::Range<usize>, Option<ImportRef>);
 fn collect_js_ts_imports(
     content: &str,
     node: Node,
     language: SourceLanguage,
-    imports: &mut Vec<ImportRef>,
+    imports: &mut Vec<LocatedImport>,
     bindings: &mut HashMap<String, StringEval>,
 ) {
     match node.kind() {
@@ -519,11 +530,14 @@ fn collect_js_ts_imports(
                 if let Some(eval) = string_literal_eval(content, source) {
                     if let Some(path) = eval_to_import_path(eval) {
                         let kind = "import";
-                        imports.push(ImportRef {
-                            path,
-                            kind,
-                            language,
-                        });
+                        imports.push((
+                            node.byte_range(),
+                            Some(ImportRef {
+                                path,
+                                kind,
+                                language,
+                            }),
+                        ));
                     }
                 }
             }
@@ -531,28 +545,29 @@ fn collect_js_ts_imports(
         "call_expression" => {
             if let Some(name) = call_function_name(content, node) {
                 if let Some(kind) = js_dynamic_import_kind(name.as_str()) {
-                    if let Some(arg) =
-                        first_argument_import_path(content, node, &|id| bindings.get(id).cloned())
-                    {
-                        imports.push(ImportRef {
-                            path: arg,
+                    let arg =
+                        first_argument_import_path(content, node, &|id| bindings.get(id).cloned());
+                    imports.push((
+                        node.byte_range(),
+                        arg.map(|path| ImportRef {
+                            path,
                             kind,
                             language,
-                        });
-                    }
+                        }),
+                    ));
                 }
             }
         }
         "import_call" => {
-            if let Some(arg) =
-                first_argument_import_path(content, node, &|id| bindings.get(id).cloned())
-            {
-                imports.push(ImportRef {
-                    path: arg,
+            let arg = first_argument_import_path(content, node, &|id| bindings.get(id).cloned());
+            imports.push((
+                node.byte_range(),
+                arg.map(|path| ImportRef {
+                    path,
                     kind: "import",
                     language,
-                });
-            }
+                }),
+            ));
         }
         "variable_declarator" => {
             if let Some(name_node) = node.child_by_field_name("name") {

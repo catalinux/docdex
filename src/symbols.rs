@@ -1,7 +1,7 @@
 mod css;
 mod lineage;
 mod scss;
-mod vue;
+pub(crate) mod vue;
 
 // Private evidence collected on the original parse, never part of SymbolsResponseV1.
 pub(crate) type LineageContexts = BTreeMap<String, String>;
@@ -119,10 +119,10 @@ pub struct SymbolRange {
     pub end_col: u32,
 }
 
-struct SourceLines(Vec<usize>);
+pub(crate) struct SourceLines(Vec<usize>);
 
 impl SourceLines {
-    fn new(source: &str) -> Self {
+    pub(crate) fn new(source: &str) -> Self {
         Self(
             std::iter::once(0)
                 .chain(source.match_indices('\n').map(|(i, _)| i + 1))
@@ -135,7 +135,7 @@ impl SourceLines {
         (line as u32, (offset - self.0[line - 1] + 1) as u32)
     }
 
-    fn range(&self, start: usize, end: usize) -> SymbolRange {
+    pub(crate) fn range(&self, start: usize, end: usize) -> SymbolRange {
         let (start_line, start_col) = self.position(start);
         let (end_line, end_col) = self.position(end);
         SymbolRange {
