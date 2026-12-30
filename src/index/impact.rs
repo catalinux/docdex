@@ -6,6 +6,29 @@ use std::collections::HashMap;
 use super::Indexer;
 
 impl Indexer {
+    /// Export the file graph with structural evidence for the selected paths.
+    /// No legacy file or response is rewritten during this operation.
+    pub fn typed_impact_graph(&self, paths: &[String]) -> Result<crate::impact::ImpactGraphV3> {
+        self.ensure_code_intelligence_allowed()?;
+        let generation = self.generation();
+        anyhow::ensure!(!generation.partial, "incomplete index generation");
+        let mut graph = ImpactGraphStore::new(self.state_dir()).migrate_v3()?;
+        let repo_id = crate::symbols::repo_id_for_root(self.repo_root())?;
+        anyhow::ensure!(
+            graph.repo_id.as_ref().is_none_or(|id| id == &repo_id),
+            "impact graph belongs to another repository"
+        );
+        graph.repo_id = Some(repo_id);
+        graph.worktree = Some(generation.worktree.clone());
+        graph.generation = Some(generation.id.clone());
+        for path in paths.iter().collect::<BTreeSet<_>>() {
+            anyhow::ensure!(super::is_safe_rel_path(path), "invalid graph path");
+            graph.enrich(self, path)?;
+        }
+        anyhow::ensure!(self.generation() == generation, "index generation changed");
+        Ok(graph)
+    }
+
     pub(super) fn write_impact_graph(
         &self,
         edges: Vec<ImpactGraphEdge>,

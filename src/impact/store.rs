@@ -518,6 +518,45 @@ fn parse_impact_graph(path: &Path, value: serde_json::Value) -> Result<ParsedImp
 }
 
 impl ImpactGraphStore {
+    /// Migrate a stable legacy snapshot in memory. Keep even the entries
+    /// without edges or diagnostics, which the legacy query path flattens.
+    pub fn migrate_v3(&self) -> Result<super::ImpactGraphV3> {
+        self.ensure_exists()?;
+        let (raw, _) = read_impact_graph_with_stable_fingerprint(&self.path)?;
+        let value: serde_json::Value = serde_json::from_str(&raw)?;
+        let mut repo_id = value
+            .get("repo_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let mut sources = BTreeSet::new();
+        let mut diagnostics = HashMap::new();
+        let edges = match parse_store_payload(value)? {
+            ImpactGraphStorePayload::Edges(edges) => edges,
+            ImpactGraphStorePayload::Entries { mut entries, .. } => {
+                for entry in &mut entries {
+                    if !entry.repo_id.is_empty() {
+                        anyhow::ensure!(
+                            repo_id.get_or_insert_with(|| entry.repo_id.clone()) == &entry.repo_id,
+                            "mixed repository identities in impact graph"
+                        );
+                    }
+                    sources.insert(entry.source.clone());
+                    if let Some(diag) = entry.diagnostics.take() {
+                        diagnostics.insert(entry.source.clone(), diag);
+                    }
+                }
+                flatten_store_edges(entries)
+            }
+        };
+        Ok(super::ImpactGraphV3::migrate(
+            repo_id,
+            sources,
+            edges,
+            diagnostics,
+        ))
+    }
+
     pub fn new(state_dir: &Path) -> Self {
         Self {
             path: impact_graph_path(state_dir),

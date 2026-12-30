@@ -12,6 +12,8 @@ use walkdir::WalkDir;
 mod parser;
 mod store;
 mod traversal;
+pub mod typed;
+pub use typed::ImpactGraphV3;
 
 const HARD_MAX_EDGES: usize = 10_000;
 const HARD_MAX_DEPTH: usize = 100;

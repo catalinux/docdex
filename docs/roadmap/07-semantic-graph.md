@@ -1,6 +1,6 @@
 # 07 · Identitate si graf semantic
 
-T19–T25. Schema curenta este **v2** in [impact.rs](../../src/impact.rs#L25), cu normalizare a versiunilor vechi in [store.rs](../../src/impact/store.rs#L660). Noul format v3 necesita o migratie explicita. Nu redenumi pur si simplu versiunea curenta.
+T19–T25. Stocarea si raspunsul implicit pastreaza **v2**. [Migratorul](../../src/impact/store.rs) normalizeaza v1 si v2. [Graful tipizat](../../src/impact/typed.rs) se genereaza separat, la cerere.
 
 ## Identitate pe doua niveluri
 
@@ -19,6 +19,14 @@ Noduri pentru fisier, simbol, pachet, tinta de build, test si contract. O relati
 | SCIP | Import pilot TS, Python si C# | Compara referintele cu oracolul si refuza commitul gresit |
 | LSP | TS si Rust la cerere | Deadline, anulare, raspuns intarziat si cleanup pe Windows |
 | Framework | Extindere Vue template, Angular, PHP si C# dupa masurare | Publica nivelul efectiv pentru fiecare limbaj |
+
+### T20 graf separat
+
+API-ul Rust `ImpactGraphStore::migrate_v3` citeste un snapshot stabil fara a rescrie fisierul. Pastreaza inclusiv noduri izolate, diagnosticele si etichetele de import. Fara dovezi originale lasa necunoscute generatia relatiei, generatorul, intervalul si increderea. `ImpactGraphV3::from_json` verifica schema, capetele relatiilor si intervalul de incredere. `legacy_response` proiecteaza numai relatiile intre fisiere si aplica aceleasi controale ca v2.
+
+`Indexer::typed_impact_graph(paths)` adauga pentru caile selectate definitii fizice, referinte si apeluri sintactice locale, inclusiv implementari Rust simple de trait. Foloseste simbolurile si AST-ul din aceeasi generatie. Pastreaza candidatii omonimi ca ambigui. Numai definitia are incredere numerica explicita. Un fisier schimbat fara reindexare are starea `stale`. Un AST trunchiat, o eroare sintactica sau depasirea bugetului de 50.000 de relatii deduse pe fisier marcheaza rezultatul partial.
+
+Acoperirea este sintactica in fisierul selectat. Numele identice pot ascunde alte definitii. Nu rezolva tipuri intre module si nu confirma dinamic destinatarul unei metode. T21, T22 si T25 raman separate. Clientii HTTP, MCP si CLI pastreaza raspunsul existent.
 
 ## Navigare intre simboluri
 

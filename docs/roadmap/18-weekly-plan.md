@@ -132,6 +132,10 @@ Pe Windows, 20 de teste Rust selectate pentru memorie, simboluri, worktree si hi
 
 Pe Windows au trecut 100 de teste Rust selectate si 9 integrari din sase suite. [Probele T28](../../src/memory/evidence.rs) acopera editarea fara watcher, stergerea, intervalele expirate si viitoare, conflictul declarat, completarea la k=1 si jurnalul legat cu si fara query. Decizia independenta ramane vizibila. `cli_profile_save_http`, `profile_http_list_search` si `memory_profile_http_contracts` folosesc `DOCDEX_ENABLE_MEMORY=0`.
 
+### T20 graf tipizat
+
+Pe Windows au trecut 49 de teste Rust selectate si 15 integrari pentru indexarea grafului, migrare si simboluri. [Testele v3](../../src/impact/typed.rs) compara JSON-ul proiectat cu raspunsul vechi pentru 2 versiuni × 3 radacini × 3 configuratii, inclusiv ciclu, nod izolat, diagnostice, limita si filtru. Roundtrip-ul este stabil. Proba Rust distinge definitia, referinta, apelul, doua implementari si doua metode omonime. O editare fara reindexare retrage relatiile sintactice ale fisierului.
+
 ## Calendar
 
 Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in paralel. In aceeasi celula, sageata indica ordinea. Un task dependent incepe pe revizia integrata si verificata a predecesorului. Datele sunt tinte de finalizare.
