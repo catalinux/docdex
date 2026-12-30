@@ -326,6 +326,63 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn indexer_retries_blocked_metadata_on_create_and_reopen() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let source = repo.path().join("one.rs");
+        let config = IndexConfig::with_overrides(
+            repo.path(),
+            Some(state.path().to_owned()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let open = || Indexer::with_config(repo.path().to_owned(), config.clone());
+        let block_metadata = |index: &Indexer| -> Result<()> {
+            let reader = OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(index.state_dir().join("meta.json"))?;
+            *index.config().metadata_blocker.lock() = Some(reader);
+            Ok(())
+        };
+
+        fs::write(&source, "pub fn alpha() {}")?;
+        let index = open()?;
+        block_metadata(&index)?;
+        index
+            .reindex_all_blocking()
+            .context("commit new index under contention")?;
+        assert!(config.metadata_blocker.lock().is_none());
+        let first = index.generation();
+        assert!(!first.partial);
+        drop(index);
+
+        let index = open()?;
+        assert_eq!(index.generation(), first);
+        reconciliation_snapshot(&index, "reopen after blocked creation", Some("alpha"))?;
+        fs::write(&source, "pub fn bravo() {}")?;
+        block_metadata(&index)?;
+        index
+            .verify_batch("", 32)
+            .context("commit reopened index under contention")?;
+        assert!(config.metadata_blocker.lock().is_none());
+        let updated = index.generation();
+        assert!(!updated.partial);
+        assert_ne!(updated.id, first.id);
+        drop(index);
+
+        let reader = Indexer::with_config_read_only(repo.path().to_owned(), config)?;
+        assert_eq!(reader.generation(), updated);
+        reconciliation_snapshot(&reader, "reopen after blocked update", Some("bravo"))?;
+        Ok(())
+    }
+
+    #[test]
     fn verified_source_requires_current_indexed_bytes_and_complete_generation() -> Result<()> {
         let repo = tempfile::tempdir()?;
         let state = tempfile::tempdir()?;
@@ -339,8 +396,10 @@ mod tests {
             vec![],
             true,
         )?;
-        let index = Indexer::with_config(root, config)?;
-        index.reindex_all_blocking()?;
+        let index = Indexer::with_config(root, config).context("open source verification index")?;
+        index
+            .reindex_all_blocking()
+            .context("index initial source")?;
 
         let (text, digest, generation) = index.read_verified_source("one.rs", 100)?.unwrap();
         assert_eq!(text, "pub fn alpha() {}");
@@ -355,7 +414,9 @@ mod tests {
 
         fs::write(&source, "pub fn bravo() {}")?;
         assert!(index.read_verified_source("one.rs", 100)?.is_none());
-        index.verify_batch("", 32)?;
+        index
+            .verify_batch("", 32)
+            .context("publish changed source")?;
         assert_eq!(
             index.read_verified_source("one.rs", 100)?.unwrap().0,
             "pub fn bravo() {}"

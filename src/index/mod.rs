@@ -21,6 +21,8 @@ mod impact;
 pub(crate) mod libs;
 mod symbols;
 pub(crate) mod table;
+#[cfg(windows)]
+mod windows_directory;
 
 use crate::error::{
     repo_resolution_details, AppError, ERR_BACKOFF_REQUIRED, ERR_INTERNAL_ERROR,
@@ -329,6 +331,8 @@ impl QuerySnippetCache {
 #[derive(Clone)]
 pub struct IndexConfig {
     state_dir: PathBuf,
+    #[cfg(all(test, windows))]
+    metadata_blocker: Arc<Mutex<Option<File>>>,
     excluded_dir_names: Vec<String>,
     excluded_relative_prefixes: Vec<String>,
     symbols_enabled: bool,
@@ -995,6 +999,8 @@ impl IndexConfig {
         let ignore_matcher = build_ignore_matcher(repo_root, &excluded_dir_names).map(Arc::new);
         Ok(Self {
             state_dir,
+            #[cfg(all(test, windows))]
+            metadata_blocker: Arc::default(),
             excluded_dir_names,
             excluded_relative_prefixes,
             symbols_enabled: true,
@@ -1032,6 +1038,17 @@ impl IndexConfig {
     pub fn repo_encryption(&self) -> &RepoEncryptionConfig {
         &self.repo_encryption
     }
+}
+
+fn repo_index_directory(config: &IndexConfig) -> tantivy::Result<impl Directory> {
+    let directory = MmapDirectory::open(config.state_dir())?;
+    #[cfg(windows)]
+    let directory = windows_directory::WindowsDirectory {
+        inner: directory,
+        #[cfg(test)]
+        metadata_blocker: config.metadata_blocker.clone(),
+    };
+    Ok(directory)
 }
 
 impl Indexer {
@@ -1115,12 +1132,18 @@ impl Indexer {
         }
         let (schema, _, _, _, _, _, _, _, _, _, _, _) = build_schema();
         let index = if config.state_dir().join("meta.json").exists() {
-            Index::open_in_dir(config.state_dir())
+            repo_index_directory(&config)
+                .and_then(Index::open)
                 .map_err(|_| stale_index_error(config.state_dir(), Some(&repo_root)))?
         } else if read_only {
             return Err(stale_index_error(config.state_dir(), Some(&repo_root)).into());
         } else {
-            Index::create_in_dir(config.state_dir(), schema.clone())?
+            let directory = repo_index_directory(&config)?;
+            // Preserve create_in_dir's protection against a concurrent creator.
+            if Index::exists(&directory)? {
+                return Err(tantivy::TantivyError::IndexAlreadyExists.into());
+            }
+            Index::create(directory, schema.clone(), Default::default())?
         };
         if !read_only {
             ensure_state_dir_secure(config.state_dir())?;
