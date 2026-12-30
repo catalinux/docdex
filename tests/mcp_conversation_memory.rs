@@ -124,6 +124,104 @@ fn mcp_conversation_import_and_wakeup_work_over_http_transport() -> Result<(), B
 }
 
 #[test]
+fn two_clients_reauthorize_capsules_between_steps() -> Result<(), Box<dyn Error>> {
+    let repo = TempDir::new()?;
+    let state = TempDir::new()?;
+    let home = TempDir::new()?;
+    write_basic_repo(repo.path())?;
+    write_basic_config(home.path(), &home.path().join(".docdex/state"))?;
+    let port = pick_free_port().ok_or("no port for capsule test")?;
+    let mut server = TestServerHarness::spawn_basic(
+        state.path(),
+        home.path(),
+        repo.path(),
+        "127.0.0.1",
+        port,
+        true,
+    )?;
+    let a = Client::builder().timeout(Duration::from_secs(15)).build()?;
+    let b = Client::builder().timeout(Duration::from_secs(15)).build()?;
+    let call =
+        |client: &Client, name: &str, args: Value| -> Result<Value, Box<dyn Error>> {
+            let body=client.post(format!("http://127.0.0.1:{port}/v1/mcp")).json(&json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}
+        })).send()?.json()?;
+            Ok(body)
+        };
+    use sha2::{Digest, Sha256};
+    let readme = hex::encode(Sha256::digest(std::fs::read(
+        repo.path().join("README.md"),
+    )?));
+    parse_tool_result(&call(&a, "docdex_index", json!({"paths":["README.md"]}))?)?;
+    let imported = parse_tool_result(&call(
+        &a,
+        "docdex_conversation_import",
+        json!({
+            "agent_id":"one","transcript_text":"user: private transcript",
+            "metadata":{"approval":"publish","profile":"private profile","handoff":{
+               "task":"Check build","evidence_refs":{"README.md":readme},"events":[{"kind":"decision","text":"Keep local build","at_ms":12},
+               {"kind":"rejected","text":"password=NEVER_SHOW","at_ms":14},
+               {"kind":"verification","scope":"unit","command":"cargo test","build":"debug","duration_ms":55,"result":"passed","at_ms":15}]
+            }}
+        }),
+    )?)?;
+    let session = &imported["session_id"];
+    let step = |client: &Client, req: Value| {
+        call(
+            client,
+            "docdex_wakeup",
+            json!({"agent_id":if std::ptr::eq(client,&a){"one"}else{"two"},"capsule":req}),
+        )
+    };
+    let exported = step(&a, json!({"operation":"export","session_id":session}))?;
+    assert!(exported.get("error").is_none(), "{exported}");
+    let manifest = parse_tool_result(&exported)?["manifest"].clone();
+    assert_eq!(manifest["schema"], "docdex.capsule.v1");
+    for term in [
+        "NEVER_SHOW",
+        "private",
+        "publish",
+        "Keep local build",
+        "cargo test",
+    ] {
+        assert!(!exported.to_string().contains(term), "{term}");
+    }
+    let import = parse_tool_result(&step(
+        &b,
+        json!({"operation":"import","manifest":manifest}),
+    )?)?;
+    let summary = parse_tool_result(&step(
+        &a,
+        json!({"operation":"summary","manifest":manifest}),
+    )?)?;
+    assert_eq!(import, summary);
+    assert_eq!(summary["evidence_refs"]["README.md"], readme);
+    assert_eq!(import["status"], "current");
+    let timeline = parse_tool_result(&step(
+        &b,
+        json!({"operation":"timeline","manifest":manifest}),
+    )?)?;
+    assert_eq!(timeline["events"], manifest["events"]);
+    let details =
+        json!({"operation":"details","manifest":manifest,"ids":[timeline["events"][0]["id"]]});
+    let selected = parse_tool_result(&step(&b, details.clone())?)?;
+    assert!(selected.to_string().contains("Keep local build"));
+    assert!(!selected.to_string().contains("cargo test"));
+    let mut forged = details.clone();
+    forged["manifest"]["task"] = json!("replace");
+    assert!(step(&b, forged)?.get("error").is_some());
+    parse_tool_result(&call(
+        &a,
+        "docdex_conversation_redact",
+        json!({"session_id":session}),
+    )?)?;
+    let denied = step(&b, details)?;
+    assert!(denied.get("error").is_some() && !denied.to_string().contains("Keep local build"));
+    server.shutdown();
+    Ok(())
+}
+
+#[test]
 fn mcp_wakeup_includes_startup_diary_episodes_when_enabled() -> Result<(), Box<dyn Error>> {
     let repo = TempDir::new()?;
     let state_root = TempDir::new()?;

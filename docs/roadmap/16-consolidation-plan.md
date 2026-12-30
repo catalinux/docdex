@@ -6,7 +6,7 @@ Obiectivul imediat este ca un agent sa recupereze informatia actuala din repo-ul
 
 ## Efort ramas pana la 1.0
 
-**Dupa T29** raman **40–75 zile-inginer**, inclusiv 4–6 zile pentru T55. Din estimarea de 48–88 zile la `7fb02d7` am scazut 8–13 zile pentru T22, T21 si T29. Nucleul are 28 de taskuri finalizate, 7 partiale (13–27 zile) si 7 neincepute (21–37 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 36–69 zile. Estimarea include T35 suspendat. Tabelul initial ramane reperul de la `3fecffd`.
+**Dupa T37** raman **38–71 zile-inginer**, inclusiv 4–6 zile pentru T55. Din estimarea de 48–88 zile la `7fb02d7` am scazut 10–17 zile pentru T22, T21, T29 si T37. Nucleul are 29 de taskuri finalizate, 6 partiale (11–23 zile) si 7 neincepute (21–37 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 34–65 zile. Estimarea include T35 suspendat. Tabelul initial ramane reperul de la `3fecffd`.
 
 **27 decembrie 2026 · cod la `3fecffd` si [backlog-ul de lucru](13-implementation-backlog.md).** Estimarea ajunge pana la decizia T46, inclusiv candidatul si verificarile de lansare. Pentru ordinea initiala, cu T54, T53 si T55 inainte de 1.0, estimarea initiala a fost de **aproximativ 114 zile-inginer**. Acesta este mijlocul intervalului de 80–147 zile, rotunjit pentru planificare.
 
@@ -59,7 +59,6 @@ T14 si T15 apar in `4d00743`, T47 in `28cf40c`. T06 incepe in `71b5c3c` pe 12 de
 | T30 | 1–3 | Exista operatii pe straturile de memorie. Verifica retragerea deciziilor din toate proiectiile, cache-urile si exporturile. |
 | T31 | 3–5 | Exista diff si traversare. Completeaza traseele intre simboluri si valideaza impactul pe ambele revizii. |
 | T36 | 1–3 | Exista istoricul de sesiune. Leaga eroarea de cauza, modificare si test, inclusiv pentru solutii expirate. |
-| T37 | 2–4 | Exista sincronizare si explicatii. Mai trebuie capsula portabila, reluarea progresiva si revocarea intre doi clienti. |
 | T39 | 2–4 | Exista capabilitati si context v0. Verifica negocierea, paritatea intre transporturi, erorile si anularea. |
 | T43 | 2–4 | Exista controlul resurselor. Masoara profilurile de 10k si 100k fisiere si recuperarea dupa intrerupere. |
 | T44 | 2–4 | Refoloseste probele T06 si T07. Verifica integrat izolarea, logurile, exporturile si pachetul instalat. |

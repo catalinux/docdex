@@ -395,6 +395,8 @@ pub(super) struct ConversationImportArgs {
 #[derive(Deserialize)]
 pub(super) struct WakeupArgs {
     #[serde(default)]
+    pub(super) capsule: Option<serde_json::Value>,
+    #[serde(default)]
     pub(super) agent_id: Option<String>,
     #[serde(default)]
     pub(super) query: Option<String>,

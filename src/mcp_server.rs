@@ -6242,6 +6242,14 @@ impl McpServer {
                 input_schema: json!({
                     "type": "object",
                     "properties": {
+                        "capsule": {
+                            "type":"object", "description":"Read-only repository handoff. Export curated metadata.handoff by session_id, then supply the manifest for each step. Details require selected timeline ids.",
+                            "properties":{
+                                "operation":{"type":"string","enum":["export","import","summary","timeline","details"]},
+                                "session_id":{"type":"string"},"manifest":{"type":"object"},
+                                "ids":{"type":"array","items":{"type":"string"},"maxItems":32}
+                            }, "required":["operation"],"additionalProperties":false
+                        },
                         "agent_id": { "type": "string", "description": "Optional agent id to scope working memory" },
                         "query": { "type": "string", "description": "Optional current task/query for transcript snippet recall" },
                         "max_tokens": { "type": "integer", "minimum": 1, "description": "Optional render budget; capped by server config" },

@@ -814,6 +814,8 @@ fn truncate_to_tokens(text: &str, max_tokens: usize) -> (String, usize) {
     (out, count)
 }
 
+pub(crate) mod capsule;
+
 fn estimate_tokens(text: &str) -> usize {
     text.split_whitespace()
         .filter(|token| !token.is_empty())

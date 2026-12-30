@@ -868,6 +868,35 @@ impl McpServer {
             args.conversation_namespace.clone(),
         )?;
         let conversations = scope.conversations();
+        if let Some(request) = args.capsule {
+            if !matches!(&scope, McpConversationScope::Repo { .. }) {
+                return Err(AppError::new(
+                    ERR_INVALID_ARGUMENT,
+                    "capsules require repository scope",
+                )
+                .into());
+            }
+            let store = conversations.store.clone();
+            let config = conversations.config.clone();
+            let index = self.indexer.clone();
+            let projection = tokio::task::spawn_blocking(move || {
+                crate::conversations::recall::capsule::project(
+                    &store,
+                    &config,
+                    &index,
+                    request,
+                    crate::memory::evidence_now_ms(),
+                )
+            })
+            .await?;
+            return projection.map_err(|_| {
+                AppError::new(
+                    ERR_INVALID_ARGUMENT,
+                    "capsule unavailable, invalid or stale",
+                )
+                .into()
+            });
+        }
         if matches!(args.max_tokens, Some(0)) {
             return Err(
                 AppError::new(ERR_INVALID_ARGUMENT, "max_tokens must be greater than 0").into(),

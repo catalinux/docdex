@@ -2,7 +2,7 @@
 
 **Sprint 1 · 27 decembrie 2026** · [Audit si dovezi pentru T01–T52](15-current-state-audit.md) · [Plan de consolidare](16-consolidation-plan.md) · [Pregatirea lansarii](17-release-readiness.md)
 
-**56 de taskuri.** 30 finalizate, 7 partiale, 9 neincepute si 10 amanate. Dintre cele 9 neincepute, doua provin din [comparatia cu proiectele GitHub](#estimarea-extensiilor). La schimbarea unui statut actualizeaza dovada, totalurile din README si planul de consolidare. Pastreaza rezultatele istorice ale auditului.
+**56 de taskuri.** 31 finalizate, 6 partiale, 9 neincepute si 10 amanate. Dintre cele 9 neincepute, doua provin din [comparatia cu proiectele GitHub](#estimarea-extensiilor). La schimbarea unui statut actualizeaza dovada, totalurile din README si planul de consolidare. Pastreaza rezultatele istorice ale auditului.
 
 Pentru T01–T52 pastram ID-urile, dependintele si estimarile initiale. Am precizat criteriile de acceptare dupa comparatia cu proiectele GitHub. Zilele includ cod, teste, review si documentatie pentru un inginer familiarizat cu proiectul. Caile Rust sunt relative la src.
 
@@ -81,7 +81,7 @@ P0 acopera etapele 0 si 1. P1 acopera etapele 2–5. T43–T46 sunt obligatorii 
 
 | ID | Stare | Dupa | Zile | Livrabil si zona | Implementare | Acceptare si regresie |
 |---|---|---|---|---|---|---|
-| T37 | Partial | T07, T18, T28 | 3-5 | **Capsula de sesiune** · conversations/recall + mcp | Exporta starea minima, dovezi, decizii, rezultate si necunoscute. Reautorizeaza importul si fiecare pas din [sumar → cronologie → detalii](09-session-continuity.md#protocol). | Doi clienti rezolva aceleasi referinte la aceeasi revizie. O revocare intre pasi blocheaza detaliile. Fara secrete, profil implicit sau aprobari transferate. |
+| T37 | Finalizat | T07, T18, T28 | 3-5 | **Capsula de sesiune** · conversations/recall + mcp | [Capsula MCP](../../src/conversations/recall/capsule.rs) revalideaza sesiunea, generatia si referintele la export, import, sumar, cronologie si detalii. [Format si limite](09-session-continuity.md#t37). | Doi clienti rezolva aceleasi referinte la aceeasi revizie. O revocare intre pasi blocheaza detaliile. Fara secrete, profil implicit sau aprobari transferate. |
 | T38 | Neinceput | T35, T37 | 2-4 | **Delta de context** · project_map + conversations | Compara manifeste si trimite adaugiri, eliminari si inlocuiri. Solicita baza intreaga la mismatch. | Aplicarea delta reproduce manifestul complet. Verifica redenumirea si retragerea dovezii vechi. Revocarea accesului invalideaza cache. |
 | T39 | Partial | T05, T30, T31, T37 | 3-5 | **Fatada MCP optionala** · mcp_server + capabilities + npm | Negociaza cele sase operatii din 02, cu validare per mod si politica separata pentru scriere. | Paritate HTTP/IPC/stdio, client vechi, client minim si capabilitate dezactivata. Snapshot pentru erori si anulare. |
 | T40 | Amanat | T07, T33 | 3-5 | **Observatii runtime** · impact + tests | Importa numai la cerere rapoarte locale de coverage/test cu build_id. Separa muchiile observate de cele deduse. | Trace expirat nu restrange testele. Compara incremental recall si cost cu graful static. |

@@ -362,6 +362,23 @@ impl ConversationStore {
         })
     }
 
+    // Load only curated metadata. A redaction or deletion revokes access on the next read.
+    pub(crate) fn capsule_source(&self, id: &str) -> Result<Option<(String, i64, String)>> {
+        let _guard = self.lock.lock();
+        let _file_lock = self.lock_shared()?;
+        let conn = self.open_connection()?;
+        Ok(conn
+            .query_row(
+                "SELECT source,imported_at_ms,json_extract(metadata,'$.handoff')
+             FROM conversation_sessions WHERE id=?1 AND redacted_at_ms IS NULL
+               AND json_type(metadata,'$.handoff')='object'
+               AND length(json_extract(metadata,'$.handoff'))<=32768",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    }
+
     pub fn read_session(&self, session_id: &str) -> Result<Option<ConversationSessionRecord>> {
         let session_id = session_id.trim();
         if session_id.is_empty() {

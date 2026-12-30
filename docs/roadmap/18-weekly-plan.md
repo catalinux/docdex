@@ -161,6 +161,12 @@ Verificarea comuna T27, T28, T20 si T23 pe Windows a trecut cu 1.046 de teste Ru
 
 `dispute_resolution_and_retraction_replay_across_compaction` verifica istoricul la momente diferite, inchiderea intregului conflict si reluarea dupa redeschidere si compactare. `competing_writers_and_interrupted_decision` foloseste doua instante si un trigger de rollback dupa modificarea tintei. [Contract](06-evidence-memory.md#t29).
 
+## T37 · Capsula de sesiune
+
+`two_clients_reauthorize_capsules_between_steps` foloseste doua instante client MCP, verifica identitatea referintelor, selectia unui eveniment si refuzul dupa redactare. `scoped_capsule_rechecks_evidence_time_and_source` acopera expirarea, o alta identitate de proiect, dezactivarea accesului, schimbarea pe disc si redenumirea. [Protocol](09-session-continuity.md#t37).
+
+Verificare comuna pe Windows pentru T22, T21, T29 si T37, pornind de la `7fb02d7`. Au trecut 1.053 de teste Rust de biblioteca, 57 de teste din 12 suite de integrare si 213 teste Python pe executabilul compilat local. Cele trei probe de performanta marcate `ignored` nu au rulat. Au trecut formatarea Rust si verificarea diff-ului. Validarea pe Linux ramane pentru CI dupa push.
+
 ## Calendar
 
 Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in paralel. In aceeasi celula, sageata indica ordinea. Un task dependent incepe pe revizia integrata si verificata a predecesorului. Datele sunt tinte de finalizare.

@@ -379,6 +379,10 @@ impl Indexer {
         result
     }
 
+    pub(crate) fn capsule_head_matches(&self, generation: &IndexGeneration) -> bool {
+        current_head(&self.repo_root) == generation.revision
+    }
+
     pub fn generation(&self) -> IndexGeneration {
         let mut current = self.generation.lock();
         if self.pending_path().exists() {
