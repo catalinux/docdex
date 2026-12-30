@@ -105,11 +105,23 @@ jobs:
       - name: System API and MCP contract test
         run: python3 scripts/test_system_contracts.py target/debug/docdexd
 
+      - name: Set up Python for evaluation
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+
+      - name: Install PDF and OCR dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+          python -m pip install PyMuPDF==1.26.7
+          tesseract --list-langs
+
       - name: Offline evaluation smoke test
         env:
           DOCDEX_TEST_BINARY: target/debug/docdexd
         run: |
-          python3 -B -m unittest discover -s scripts/evaluation
+          python -B scripts/evaluation/run_tests.py
           python3 -B scripts/evaluation/run.py target/debug/docdexd --out target/evaluation/smoke --repeats 1 ${{ inputs.check_evaluation_baseline && '--check-baseline scripts/evaluation/baselines/hint.json' || '' }}
 
       - name: Natural language retrieval quality
@@ -232,11 +244,32 @@ jobs:
       - name: System API and MCP contract test
         run: python scripts/test_system_contracts.py target/release/docdexd.exe target/release/build-info.json
 
+      - name: Set up Python for evaluation
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+
+      - name: Install PDF and OCR dependencies
+        shell: pwsh
+        run: |
+          python -m pip install PyMuPDF==1.26.7
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = Join-Path $env:RUNNER_TEMP 'tesseract-setup.exe'
+          Invoke-WebRequest -Uri 'https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/tesseract-ocr-w64-setup-5.5.3.20260724.exe' -OutFile $installer
+          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne 'BEE9E3434BD94FD65387D9BE28CD467A41F61B1275383B55B0F59A1331270AE4') {
+            throw 'Tesseract installer checksum mismatch'
+          }
+          $process = Start-Process -FilePath $installer -ArgumentList '/S', '/AllUsers' -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Tesseract installation failed ($($process.ExitCode))" }
+          $ocr = Join-Path $env:ProgramFiles 'Tesseract-OCR'
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $ocr
+          & (Join-Path $ocr 'tesseract.exe') --list-langs
+
       - name: Offline evaluation smoke test
         env:
           DOCDEX_TEST_BINARY: target/release/docdexd.exe
         run: |
-          python -B -m unittest discover -s scripts/evaluation
+          python -B scripts/evaluation/run_tests.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B scripts/evaluation/run.py target/release/docdexd.exe --out target/evaluation/smoke --repeats 1 ${{ inputs.check_evaluation_baseline && '--check-baseline scripts/evaluation/baselines/hint.json' || '' }}
 
