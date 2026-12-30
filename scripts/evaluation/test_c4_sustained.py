@@ -42,15 +42,41 @@ class SustainedTests(unittest.TestCase):
         self.assertEqual(exit_status.exception.code, 2)
         self.assertIn("requires --repo and --queries", error.getvalue())
 
-    def test_idle_delay_only_applies_to_fresh_processes(self):
+    def test_cold_rejects_explicit_duration_before_resolving_binaries(self):
         args = ["c4_sustained.py", "--before", "a", "--after", "b", "--tokio-crate",
                 "unused", "--out", "unused"]
-        for options in (["--settle-ms", "1"], ["--cold", "--settle-ms", "-1"],
-                        ["--seconds", "60", "--cold"], ["--cold", "--same-index"]):
-            with patch("sys.argv", args + options), patch("sys.stderr", new_callable=io.StringIO), \
-                    self.assertRaises(SystemExit) as status:
-                main()
-            self.assertEqual(status.exception.code, 2)
+        for options in (["--seconds", "60", "--cold"], ["--cold", "--seconds", "60"],
+                        ["--seconds=1", "--cold"]):
+            with self.subTest(options=options), patch("sys.argv", args + options):
+                with patch("sys.stderr", new_callable=io.StringIO) as error, self.assertRaises(SystemExit) as status:
+                    main()
+                self.assertEqual(status.exception.code, 2)
+                self.assertIn("--seconds", error.getvalue())
+                self.assertIn("--cold", error.getvalue())
+
+    def test_duration_passed_to_replay(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        args = ["c4_sustained.py", "--before", sys.executable, "--after", sys.executable,
+                "--repo", str(root), "--queries", "-"]
+        cases = (([], 60), (["--seconds", "60"], 60), (["--seconds", "5"], 5), (["--cold"], None))
+        with patch("c4_sustained.subprocess.run"), patch("c4_sustained.subprocess.check_output", return_value=b""), \
+                patch("c4_sustained.load_requests", return_value=[]):
+            for i, (options, expected) in enumerate(cases):
+                argv = args + ["--out", str(root / f"report-{i}.json")] + options
+                with self.subTest(options=options), patch("sys.argv", argv), \
+                        patch("c4_sustained.evaluate", return_value={}) as run:
+                    main()
+                    self.assertEqual(run.call_args.args[3], expected)
+
+    def test_rejects_invalid_duration_and_cold_options(self):
+        args = ["c4_sustained.py", "--before", "a", "--after", "b", "--tokio-crate",
+                "unused", "--out", "unused"]
+        for options in (["--seconds", "0"], ["--seconds", "-1"], ["--settle-ms", "1"],
+                        ["--cold", "--settle-ms", "-1"], ["--cold", "--same-index"]):
+            with self.subTest(options=options), patch("sys.argv", args + options):
+                with patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as status:
+                    main()
+                self.assertEqual(status.exception.code, 2)
 
     def test_shared_warm_index_restores_before_snapshot_into_separate_state(self):
         binaries = dict(before="old", after="new")

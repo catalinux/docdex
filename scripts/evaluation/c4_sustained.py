@@ -258,7 +258,9 @@ def main():
     parser.add_argument("--require-confirmed-negatives", action="store_true",
                         help="Require a reviewed history with at least one confirmed negative control")
     duration = parser.add_mutually_exclusive_group()
-    duration.add_argument("--seconds", type=int, default=60, help="Minimum seconds per block")
+    # Older argparse versions can miss a conflict when an explicit value
+    # is identical to the default. Apply the warm duration after parsing.
+    duration.add_argument("--seconds", type=int, help="Minimum seconds per warm block (default: 60)")
     duration.add_argument("--cold", action="store_true", help="Restart before each single shuffled pass")
     parser.add_argument("--same-index", action="store_true",
                         help="Run both warm servers on private copies of the before index")
@@ -277,10 +279,10 @@ def main():
     if args.rounds < 2 or args.rounds % 2:
         parser.error("--rounds must be positive and even")
     levels = (args.clients,) if args.clients else LEVELS
-    if args.out.exists() or args.seconds < 1 or bool(args.repo) != bool(args.queries):
+    if args.seconds is None and not args.cold:
+        args.seconds = 60
+    if args.out.exists() or (args.seconds is not None and args.seconds < 1) or bool(args.repo) != bool(args.queries):
         parser.error("use a new report path, positive seconds and --queries only with --repo")
-    if args.cold:
-        args.seconds = None
     binaries = dict(before=args.before.resolve(strict=True), after=args.after.resolve(strict=True))
     if args.repo:
         repo = args.repo.resolve(strict=True)
