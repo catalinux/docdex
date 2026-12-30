@@ -110,6 +110,19 @@ fn git_command(root: &Path) -> std::process::Command {
     command
 }
 
+fn current_head(root: &Path) -> Option<String> {
+    // Never let Git discover a parent repository after worktree removal.
+    if !root.join(".git").exists() {
+        return None;
+    }
+    let output = git_command(root).args(HEAD_ARGS).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let head = std::str::from_utf8(&output.stdout).ok()?.trim();
+    (!head.is_empty()).then(|| head.to_owned())
+}
+
 async fn observe_head(root: &Path) -> std::result::Result<String, &'static str> {
     if tokio::fs::metadata(root.join(".git")).await.is_err() {
         return Err("git_directory_unavailable");
@@ -204,16 +217,8 @@ impl IndexGeneration {
             && self.encrypted == old.encrypted
     }
     pub(super) fn head_changed(&self, root: &Path) -> bool {
-        if self.encrypted || !root.join(".git").exists() {
-            return false;
-        }
-        git_command(root)
-            .args(HEAD_ARGS)
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .and_then(|out| String::from_utf8(out.stdout).ok())
-            .is_some_and(|head| self.revision.as_deref() != Some(head.trim()))
+        !self.encrypted
+            && current_head(root).is_some_and(|head| self.revision.as_ref() != Some(&head))
     }
 
     fn git_state(&mut self, root: &Path) {
@@ -257,6 +262,10 @@ impl Indexer {
             .revision
             .as_deref()
             .context("missing indexed revision")?;
+        anyhow::ensure!(
+            current_head(&self.repo_root).as_deref() == Some(revision),
+            "worktree HEAD is unavailable or changed; reconcile before binding a base"
+        );
         let mut overlay = WorktreeOverlay::for_repo(&self.repo_root, revision, base)?;
         let files = self.file_stamps.read();
         overlay.reconcile(files.as_ref().context("missing manifest")?, |stamp| {
@@ -570,6 +579,8 @@ mod tests {
         let reader = Indexer::with_config_read_only(linked.clone(), b.config().clone())?;
         git(&linked, &["commit", "--allow-empty", "-qm", "another HEAD"])?;
         assert!(b.needs_reconciliation()?);
+        // The last published revision still matches the base, but HEAD no longer does.
+        assert!(b.bind_worktree_base(base.clone()).is_err());
         b.reconcile_all_blocking()?;
         assert_ne!(b.generation().revision.as_deref(), Some(head.as_str()));
         assert_eq!(reader.generation(), b.generation());
@@ -580,7 +591,46 @@ mod tests {
         b.reconcile_all_blocking()?;
         check(&b, "commonneedle", true)?;
         check(&b, "rightneedle", false)?;
+        fs::write(linked.join("one.rs"), "fn branchneedle() {}\n")?;
+        git(&linked, &["commit", "-qam", "different content"])?;
+        b.reconcile_all_blocking()?;
+        check(&b, "branchneedle", true)?;
+        git(&linked, &["switch", "--detach", &head])?;
+        b.reconcile_all_blocking()?;
+        b.bind_worktree_base(base.clone())?;
+        check(&b, "commonneedle", true)?;
+        check(&b, "branchneedle", false)?;
+        // Leave an indexed change behind and reuse the exact same checkout path.
+        fs::write(linked.join("one.rs"), "fn transientneedle() {}\n")?;
+        b.reconcile_all_blocking()?;
+        check(&b, "transientneedle", true)?;
+        git(&linked, &["restore", "one.rs"])?;
         drop(b);
+        git(&repo, &["worktree", "remove", linked.to_str().unwrap()])?;
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                linked.to_str().unwrap(),
+                &head,
+            ],
+        )?;
+        let config = IndexConfig::with_overrides(
+            &linked,
+            Some(state.path().to_owned()),
+            vec![],
+            vec![],
+            true,
+        )?;
+        let remounted = Indexer::with_config(linked.clone(), config)?;
+        check(&remounted, "transientneedle", false)?;
+        remounted.reconcile_all_blocking()?;
+        check(&remounted, "commonneedle", true)?;
+        check(&remounted, "transientneedle", false)?;
+        check(&remounted, "leftneedle", false)?;
+        drop(remounted);
         git(&repo, &["worktree", "remove", linked.to_str().unwrap()])?;
         check(&a, "leftneedle", true)?;
         Ok(())

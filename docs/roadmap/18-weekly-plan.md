@@ -104,6 +104,14 @@ Am eliminat componentele pe client, pastrand verificarile si limitele serverului
 
 A3 si A4 au evaluat 7.782 si respectiv 5.382 de tokeni de intrare in fiecare regim. Ollama nu a separat intrarea reutilizata, deci nu putem verifica economia totala de 10%. Cele 12 rulari pe varianta au durat cumulat 6,063 si 6,560 s la cald, respectiv 62,015 si 60,435 s la rece. Timpii sunt orientativi pe aceasta statie Windows partajata. In timpul unei parti a probelor la rece a rulat si compilarea Rust.
 
+### T18 izolarea worktree-urilor
+
+[Testul integrat](../../src/index/generation.rs) a reprodus acceptarea unei baze vechi dupa schimbarea HEAD, inaintea reconcilierii. Indexul refuza acum legarea daca nu poate confirma local revizia publicata. Verificarea suplimentara are loc la conectarea explicita a bazei. Cele doua checkout-uri pastreaza indexuri si simboluri proprii.
+
+Pe Windows au trecut sase teste de worktree, overlay, hibernare si redeschidere dupa evacuare. Proba Git verifica modificari opuse, stergere, `git switch` intre revizii cu continut diferit si recrearea checkout-ului la aceeasi cale. Continutul vechi ramane invizibil inainte si dupa reconciliere. Hibernarea managerului este testata separat.
+
+Proba initiala de izolare a trecut si la `e215fdb` in CI pe [Linux](https://github.com/catalinux/docdex/actions/runs/52735602278/job/163215809791) si [Windows](https://github.com/catalinux/docdex/actions/runs/52735602278/job/163215809862). Extinderea locala nu a rulat pe Linux. WSL nu a pornit pe aceasta statie (`HCS_E_SERVICE_NOT_AVAILABLE`).
+
 ## Calendar
 
 Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in paralel. In aceeasi celula, sageata indica ordinea. Un task dependent incepe pe revizia integrata si verificata a predecesorului. Datele sunt tinte de finalizare.

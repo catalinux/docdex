@@ -6,7 +6,7 @@ Obiectivul imediat este ca un agent sa recupereze informatia actuala din repo-ul
 
 ## Efort ramas pana la 1.0
 
-**Dupa T16** raman **65–119 zile-inginer**, inclusiv 4–6 zile pentru T55. Din estimarea de 68–125 zile dupa T53 am scazut 3–6 zile din tabelul lucrarilor partiale pentru T16. Nucleul are 19 taskuri finalizate, 12 partiale (26–51 zile) si 11 neincepute (33–57 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 61–113 zile. Tabelul initial ramane reperul de la `3fecffd`.
+**Dupa T18** raman **61–112 zile-inginer**, inclusiv 4–6 zile pentru T55. Din estimarea de 68–125 zile dupa T53 am scazut 7–13 zile din tabelul lucrarilor partiale pentru T16 si T18. Nucleul are 20 taskuri finalizate, 11 partiale (22–44 zile) si 11 neincepute (33–57 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 57–106 zile. Tabelul initial ramane reperul de la `3fecffd`.
 
 **27 decembrie 2026 · cod la `3fecffd` si [backlog-ul de lucru](13-implementation-backlog.md).** Estimarea ajunge pana la decizia T46, inclusiv candidatul si verificarile de lansare. Pentru ordinea initiala, cu T54, T53 si T55 inainte de 1.0, estimarea initiala a fost de **aproximativ 114 zile-inginer**. Acesta este mijlocul intervalului de 80–147 zile, rotunjit pentru planificare.
 
@@ -56,7 +56,6 @@ T14 si T15 apar in `4d00743`, T47 in `28cf40c`. T06 incepe in `71b5c3c` pe 12 de
 
 | ID | Zile ramase | Lucrare ramasa dupa probele disponibile |
 |---|---:|---|
-| T18 | 4–7 | Integrarea in index are [probe locale](18-weekly-plan.md#actualizare-locala--30-decembrie-2026). Repeta pe Linux si verifica reluarea dupa hibernare. |
 | T19 | 4–7 | Aliasurile pentru functii Rust si Vue au trecut probe locale pe mai multe generatii. Verifica si coexistenta cu indexuri vechi si limitele la schimbarea contextului. |
 | T20 | 2–4 | Porneste de la graful v2. Adauga relatiile tipizate, provenienta, migrarea si paritatea cu versiunile vechi. |
 | T23 | 1–3 | Exista cache pentru graf. Masoara adiacenta, reutilizarea pe generatie, memoria si evacuarea. |
@@ -84,7 +83,7 @@ Ordinea reflecta valoarea urmarita. [Backlog-ul](13-implementation-backlog.md) s
 | 1b | T53 · finalizat · nume MCP → cod | [Proba separata](18-weekly-plan.md#t53-operatii-independente) confirma 19/19 definitii initiale si 6/6 suplimentare pe primul loc. Pastreaza legaturile in `focused`. |
 | 2 | T16 · finalizat · context la cerere | [Pilotul pe doua proiecte](18-weekly-plan.md#t16-decizia-pilotului) are regresii pereche la Markdown. Economia minima de 10% cu cache inclus ramane nedemonstrata. |
 | 3 | T17 · finalizat | [Reluarea dupa intrerupere si restaurarea](12-migration-strategy.md#t17--restaurare-verificata-pe-windows) au trecut. Repeta proba pe fiecare pachet candidat. |
-| 4–5 | T19 · identitate stabila, in paralel cu T18 · izolare per worktree | Ambele necesita T11 si T17. Verifica redenumiri ambigue si doua checkout-uri cu acelasi HEAD si schimbari opuse. |
+| 4–5 | T18 · finalizat si T19 · identitate stabila | [Izolarea T18](18-weekly-plan.md#t18-izolarea-worktree-urilor) a trecut local. La T19 verifica redenumirile ambigue si migrarile. |
 | 6 | T27–T28 · actualitatea memoriei | Limiteaza T26 la istoricul necesar. Dupa T18, T19, T26 si T47, leaga faptele de sursa si opreste injectarea celor neverificabile sau expirate. |
 | 7 | T31–T34 · impact si teste | Dupa dependintele C9, explica selectia si compara cu suita completa. Pastreaza CI complet chiar daca pilotul trece pragul. |
 | 7a | T55 · documentatie afectata · 4–6 zile | Imediat ce T31 identifica simbolurile din ambele revizii, verifica mutari si stergeri in Markdown. Poate avansa in paralel cu T33. |
