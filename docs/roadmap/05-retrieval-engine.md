@@ -1096,4 +1096,77 @@ Setul acopera patru fisiere dintr-un singur proiect. Modul de clasare al daemonu
 
 **Urmatoarea masurare.** In C4, eticheteaza separat intentia de a gasi implementarea si intentia de a citi documentatia. Daca reapare o ratare, identifica etapa la care dispare tinta. Pentru [T53](13-implementation-backlog.md#estimarea-extensiilor), repeta proba cu si fara legaturile verificate pe aceeasi revizie. Raporteaza separat rangul fisierului, definitia corecta cu linie, citirile suplimentare si p95. Verifica si alte operatii, inclusiv nume interne fara prefix previzibil, aliasuri, omonime si rute dinamice. O cerere despre utilizare trebuie sa pastreze documentatia relevanta.
 
+### C4 la opt clienti pe e215fdb
+
+**30 decembrie 2026.** [Raportul agregat](evidence/c4-e215fdb.json)
+foloseste [executabilul Windows din CI](https://github.com/catalinux/docdex/actions/runs/52735602278)
+cu SHA-256 `5d5fb226…`. Am pastrat `off` implicit.
+
+**Negative reale.** Am refacut auditul celor 310 cereri pe cele 790 de
+fisiere de la `4d00743`. Pentru fiecare dintre cele 196 fara verdict am
+cautat termenii separati prin spatii in caile si continutul din Git,
+independent de rezultate. Am omis termenii de un caracter si am aplicat
+normalizarea ASCII din [audit](../../scripts/evaluation/c4_negative_audit.py).
+La 114 cereri, toti termenii apar in cel putin un fisier comun. La 64
+apar in fisiere diferite. La 18 lipseste cel putin un termen. Aceasta
+triere nu stabileste relevanta. Am pastrat toate etichetele originale.
+
+Pe acelasi index, 189 de cereri au primit rezultate in ambele moduri,
+iar sapte numai in `focused`. Pentru toate sapte am verificat ca primul
+fisier corespunde unei surse plauzibile identificate in analiza anterioara.
+O cerere ambigua despre testare ramane fara verdict.
+
+Separat, am examinat 117 cereri distincte ulterioare, excluzand probele
+de evaluare dintre candidati. Am selectat un identificator exact dintr-o
+dependinta. Definitia exista in dependinta locala. In corpus lipsesc
+definitia, apelurile si aliasurile, iar cele trei constructii ale cititorului
+folosesc valoarea implicita. Verdictul priveste cautarea exacta in proiect.
+Istoricul MCP include agenti si nu stabileste intentia autorului.
+
+In [protocolul strict](../../scripts/evaluation/c4_negatives.md) am combinat
+acest caz cu cele 114 tinte istorice. Ambele moduri au intors pagina goala
+pentru negativ. Cele trei repetari verifica stabilitatea aceluiasi caz.
+Un singur caz nu permite estimarea ratei de fals pozitive. In valuri de opt
+clienti, p95 a fost 63,29 ms in `off` si 68,64 ms in `focused`. In fiecare
+mod s-au suprapus toate cele 42 de valuri complete.
+
+**Sarcina sustinuta.** Am folosit `compare` din
+[c4_sustained.py](../../scripts/evaluation/c4_sustained.py) cu doua
+instante ale aceluiasi executabil, cate o copie privata a aceluiasi index
+si opt clienti MCP independenti. Am intercalat cele 310 cereri istorice
+cu cele 194 de controale Docdex. Dupa incalzire am rulat blocuri de
+minimum 60 s in ordinea `off`, `focused`, `focused`, `off` cu seed 60
+pentru prima pereche si 61 pentru a doua. Am verificat fiecare pagina
+fata de raspunsul serial din modul respectiv. Toate cele 38.808 apeluri
+au pastrat rezultatele. Am observat opt apeluri simultane in fiecare bloc.
+
+| Istoric | Apeluri | p50 (ms) | p95 (ms) | p99 (ms) | Tinte Top 10 | Debit pe intregul amestec (cereri/s) |
+|---|---:|---:|---:|---:|---:|---:|
+| off | 12.400 | 35,06 | 120,91 | 205,53 | 97/114 | 164,18 |
+| focused | 11.470 | 43,61 | 125,94 | 208,99 | 114/114 | 148,06 |
+
+Percentilele includ transportul MCP si decodarea. Debitul include si
+controalele si asteptarea ultimelor raspunsuri. Pe statia partajata,
+utilizarea CPU la nivel de sistem a fost 99,4–99,8% pe bloc. P95 pe
+istoric a crescut de la 101,63 la 115,70 ms in prima pereche si a scazut
+de la 143,29 la 135,61 ms in a doua. Variatia intre blocuri depaseste
+diferenta agregata de 4,2%.
+
+**Tokio 1.50.0.** In aceasta serie am comparat doua versiuni, ambele in
+`focused`, cu `--clients 8 --same-index --rounds 2 --seconds 60`. Am
+verificat arhiva si executabilele prin SHA-256. Cele 56.320 de apeluri
+au pastrat toate cele 44 de pagini, inclusiv 36/36 tinte in Top 10 si
+opt controale negative goale.
+
+| Executabil | p50 (ms) | p95 (ms) | p99 (ms) | Cereri/s |
+|---|---:|---:|---:|---:|
+| Referinta `1aeb69f4` | 29,80 | 79,85 | 137,21 | 216,18 |
+| CI `5d5fb226` | 26,87 | 59,04 | 114,05 | 252,17 |
+
+P95 al referintei a variat intre 97,30 si 59,88 ms, cel al versiunii
+curente intre 59,66 si 58,17 ms. A doua pereche este aproape egala.
+Pentru decizia de activare raman deschise repetarea pe o masina dedicata,
+extinderea setului de negative reale si masurarea separata a cererilor
+noi care declanseaza recuperarea.
+
 [Master plan](README.md) · [Taskuri](13-implementation-backlog.md)

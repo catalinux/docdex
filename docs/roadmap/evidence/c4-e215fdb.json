@@ -1,0 +1,298 @@
+{
+  "date": "2026-12-30",
+  "commit": "e215fdb8e2429b8fca365664d2d34caffb93f600",
+  "windows_artifact_id": 18235686847,
+  "binary_sha256": "5d5fb226563137476d5a6697cc58b47f37babcb8c80d461913d50e0aa6b627da",
+  "host": "Shared Windows workstation",
+  "clients": 8,
+  "limit": 10,
+  "repo_only": true,
+  "pinned_history": {
+    "corpus": "4d00743df22cea4461c76e51b3266c90397e1d6c",
+    "workload_digest": "a1367a994f80709d33687a8d5d742c21278909177fc3d3382f56416324c4e546",
+    "counts": {"files":790,"queries":310,"unjudged":196,"single_identifiers":20,"no_literal_match":3,"no_normalized_match":2},
+    "labels_changed": 0,
+    "unjudged_replay": {
+      "binary_sha256": "5d5fb226563137476d5a6697cc58b47f37babcb8c80d461913d50e0aa6b627da",
+      "paths_digest": "e2e379286ea0508db1bd7cfb8d2e788eec89c60e5cbe1b55a6fc8d7833781a47",
+      "cutoff": 10,
+      "both_empty": 0,
+      "both_nonempty": 189,
+      "only_off_nonempty": 0,
+      "only_focused_nonempty": 7
+    },
+    "term_screen": {"same_file":114,"distributed":64,"missing_term":18},
+    "reviewed_focused_only": {"plausible_first_result":7,"labels_changed":0}
+  },
+  "strict": {
+    "source": "114 historical targets plus one observed dependency identifier reviewed for exact local lookup",
+    "workload_digest": "3757cc8050152b5da917c7f52986520f43d7269f0e2a2581cae54e05a38e352a",
+    "require_confirmed_negatives": true,
+    "repeats": 3,
+    "seed": 42,
+    "eight_client_waves": {
+      "off": {
+        "quality": {
+          "absent": {"n":1,"false_positives":0},
+          "description": {"n":21,"top1":3,"top10":11},
+          "identifier": {"n":62,"top1":31,"top10":58},
+          "terms": {"n":31,"top1":10,"top10":28}
+        },
+        "levels": {
+          "8": {
+            "requests": 345,
+            "p50_ms": 33.169,
+            "p95_ms": 63.29,
+            "p95_by_round_ms": [63.29,58.008,69.165],
+            "requests_per_second": 134.69,
+            "overlapping_waves": 42,
+            "full_waves": 42
+          }
+        }
+      },
+      "focused": {
+        "quality": {
+          "absent": {"n":1,"false_positives":0},
+          "description": {"n":21,"top1":9,"top10":21},
+          "identifier": {"n":62,"top1":38,"top10":62},
+          "terms": {"n":31,"top1":10,"top10":31}
+        },
+        "gained_top10": 17,
+        "lost_top10": 0,
+        "new_false_positives": 0,
+        "cleared_false_positives": 0,
+        "levels": {
+          "8": {
+            "requests": 345,
+            "p50_ms": 34.349,
+            "p95_ms": 68.635,
+            "p95_by_round_ms": [48.067,77.285,60.573],
+            "requests_per_second": 140.06,
+            "overlapping_waves": 42,
+            "full_waves": 42
+          }
+        }
+      }
+    }
+  },
+  "sustained": {
+    "minimum_seconds_per_block": 60,
+    "order": ["before","after","after","before"],
+    "seeds": [60,60,61,61],
+    "same_index_per_pair": true,
+    "docdex": {
+      "modes": {"before":"off","after":"focused"},
+      "group_digests": {
+        "history": "a1367a994f80709d33687a8d5d742c21278909177fc3d3382f56416324c4e546",
+        "docdex": "c91e9c6df0c1c977a7d5cb8ad168e600e55908c6a114bb3158e08f8e43cde1f2"
+      },
+      "quality": {
+        "history": {
+          "before": {
+            "description": {"n":21,"top1":3,"top10":11},
+            "identifier": {"n":62,"top1":31,"top10":58},
+            "terms": {"n":31,"top1":10,"top10":28},
+            "unjudged": {"n":196}
+          },
+          "after": {
+            "description": {"n":21,"top1":9,"top10":21},
+            "identifier": {"n":62,"top1":38,"top10":62},
+            "terms": {"n":31,"top1":10,"top10":31},
+            "unjudged": {"n":196}
+          },
+          "changed_pages": 222,
+          "lost_rank": 0,
+          "gained_top10": 17,
+          "lost_top10": 0
+        },
+        "docdex": {
+          "before": {
+            "absent": {"n":8,"false_positives":1},
+            "description": {"n":60,"top1":22,"top10":42},
+            "natural": {"n":24,"top1":6,"top10":16},
+            "partial_trace": {"n":4,"top1":2,"top10":3},
+            "path": {"n":30,"top1":8,"top10":19},
+            "phrase": {"n":8,"top1":0,"top10":0},
+            "symbol": {"n":30,"top1":25,"top10":27},
+            "trace": {"n":30,"top1":11,"top10":23}
+          },
+          "after": {
+            "absent": {"n":8,"false_positives":0},
+            "description": {"n":60,"top1":59,"top10":60},
+            "natural": {"n":24,"top1":19,"top10":24},
+            "partial_trace": {"n":4,"top1":2,"top10":4},
+            "path": {"n":30,"top1":30,"top10":30},
+            "phrase": {"n":8,"top1":8,"top10":8},
+            "symbol": {"n":30,"top1":30,"top10":30},
+            "trace": {"n":30,"top1":30,"top10":30}
+          },
+          "changed_pages": 184,
+          "lost_rank": 1,
+          "gained_top10": 56,
+          "lost_top10": 0,
+          "new_false_positives": 0,
+          "cleared_false_positives": 1
+        }
+      },
+      "off": {
+        "requests": 20160,
+        "elapsed_s": 122.793,
+        "requests_per_second": 164.18,
+        "blocks": [
+          {
+            "passes": 23,
+            "seconds": 61.444,
+            "requests_s": 188.66,
+            "mean_in_flight": 7.972,
+            "p95_by_third_ms": [88.822,122.396,117.346],
+            "seed": 60,
+            "latency": {
+              "history": {"n":7130,"p50_ms":31.148,"p95_ms":101.627,"p99_ms":174.219},
+              "docdex": {"n":4462,"p50_ms":33.403,"p95_ms":120.12,"p99_ms":208.086}
+            },
+            "peak": 8,
+            "system_cpu_pct": 99.4
+          },
+          {
+            "passes": 17,
+            "seconds": 61.349,
+            "requests_s": 139.66,
+            "mean_in_flight": 7.974,
+            "p95_by_third_ms": [163.491,154.638,126.791],
+            "seed": 61,
+            "latency": {
+              "history": {"n":5270,"p50_ms":41.039,"p95_ms":143.291,"p99_ms":243.402},
+              "docdex": {"n":3298,"p50_ms":44.993,"p95_ms":156.655,"p99_ms":286.061}
+            },
+            "peak": 8,
+            "system_cpu_pct": 99.7
+          }
+        ],
+        "pooled": {
+          "history": {"n":12400,"p50_ms":35.057,"p95_ms":120.914,"p99_ms":205.528},
+          "docdex": {"n":7760,"p50_ms":37.583,"p95_ms":137.089,"p99_ms":240.869}
+        }
+      },
+      "focused": {
+        "requests": 18648,
+        "elapsed_s": 125.946,
+        "requests_per_second": 148.06,
+        "blocks": [
+          {
+            "passes": 20,
+            "seconds": 62.592,
+            "requests_s": 161.04,
+            "mean_in_flight": 7.975,
+            "p95_by_third_ms": [114.064,122.3,114.048],
+            "seed": 60,
+            "latency": {
+              "history": {"n":6200,"p50_ms":39.28,"p95_ms":115.701,"p99_ms":194.241},
+              "docdex": {"n":3880,"p50_ms":39.826,"p95_ms":118.023,"p99_ms":183.637}
+            },
+            "peak": 8,
+            "system_cpu_pct": 99.6
+          },
+          {
+            "passes": 17,
+            "seconds": 63.354,
+            "requests_s": 135.24,
+            "mean_in_flight": 7.976,
+            "p95_by_third_ms": [129.795,146.178,118.755],
+            "seed": 61,
+            "latency": {
+              "history": {"n":5270,"p50_ms":48.623,"p95_ms":135.612,"p99_ms":247.418},
+              "docdex": {"n":3298,"p50_ms":46.895,"p95_ms":121.14,"p99_ms":229.907}
+            },
+            "peak": 8,
+            "system_cpu_pct": 99.8
+          }
+        ],
+        "pooled": {
+          "history": {"n":11470,"p50_ms":43.605,"p95_ms":125.941,"p99_ms":208.989},
+          "docdex": {"n":7178,"p50_ms":43.003,"p95_ms":119.342,"p99_ms":200.924}
+        }
+      }
+    },
+    "tokio": {
+      "mode": "focused",
+      "archive_sha256": "27ad5e34374e03cfffefc301becb44e9dc3c17584f414349ebe29ed26661822d",
+      "binary_sha256": {
+        "before": "1aeb69f4fc74137ef1c595edc62c1426af42c7fce8ab6f9cb0db13a02d38551a",
+        "after": "5d5fb226563137476d5a6697cc58b47f37babcb8c80d461913d50e0aa6b627da"
+      },
+      "paths_digest": "c334052fe66d7594194cd4e4901133279d5d0a183e69b8915de88427781f753a",
+      "quality": {
+        "before": {
+          "absent": {"n":8,"false_positives":0},
+          "exact": {"n":4,"top1":4,"top10":4},
+          "natural": {"n":24,"top1":18,"top10":24},
+          "single": {"n":8,"top1":7,"top10":8}
+        },
+        "after": {
+          "absent": {"n":8,"false_positives":0},
+          "exact": {"n":4,"top1":4,"top10":4},
+          "natural": {"n":24,"top1":18,"top10":24},
+          "single": {"n":8,"top1":7,"top10":8}
+        },
+        "changed_pages": 0,
+        "lost_rank": 0,
+        "gained_top10": 0,
+        "lost_top10": 0,
+        "new_false_positives": 0,
+        "cleared_false_positives": 0
+      },
+      "before": {
+        "requests": 26004,
+        "elapsed_s": 120.289,
+        "requests_per_second": 216.18,
+        "blocks": [
+          {
+            "passes": 256,
+            "seconds": 60.118,
+            "requests_s": 187.37,
+            "mean_in_flight": 7.974,
+            "p95_by_third_ms": [111.073,92.599,87.484],
+            "seed": 60,
+            "latency": {"tokio":{"n":11264,"p50_ms":34.743,"p95_ms":97.302,"p99_ms":147.815}}
+          },
+          {
+            "passes": 335,
+            "seconds": 60.171,
+            "requests_s": 244.97,
+            "mean_in_flight": 7.964,
+            "p95_by_third_ms": [61.149,63.043,54.203],
+            "seed": 61,
+            "latency": {"tokio":{"n":14740,"p50_ms":27.125,"p95_ms":59.883,"p99_ms":104.997}}
+          }
+        ],
+        "pooled": {"tokio":{"n":26004,"p50_ms":29.798,"p95_ms":79.847,"p99_ms":137.211}}
+      },
+      "after": {
+        "requests": 30316,
+        "elapsed_s": 120.22,
+        "requests_per_second": 252.17,
+        "blocks": [
+          {
+            "passes": 343,
+            "seconds": 60.121,
+            "requests_s": 251.03,
+            "mean_in_flight": 7.963,
+            "p95_by_third_ms": [60.641,63.01,55.121],
+            "seed": 60,
+            "latency": {"tokio":{"n":15092,"p50_ms":27.204,"p95_ms":59.662,"p99_ms":112.597}}
+          },
+          {
+            "passes": 346,
+            "seconds": 60.099,
+            "requests_s": 253.31,
+            "mean_in_flight": 7.962,
+            "p95_by_third_ms": [57.4,60.757,55.827],
+            "seed": 61,
+            "latency": {"tokio":{"n":15224,"p50_ms":26.555,"p95_ms":58.172,"p99_ms":121.173}}
+          }
+        ],
+        "pooled": {"tokio":{"n":30316,"p50_ms":26.872,"p95_ms":59.038,"p99_ms":114.046}}
+      }
+    }
+  }
+}
