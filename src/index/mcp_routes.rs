@@ -426,6 +426,10 @@ impl Indexer {
         hits: &[Hit],
     ) -> Option<Hit> {
         let name = implementation_query(query)?;
+        // Isolate this lookup in paired evaluations without changing focused ranking.
+        if std::env::var_os("DOCDEX_DISABLE_MCP_ROUTES").is_some() {
+            return None;
+        }
         let store = self.symbols_store.as_ref()?;
         if store.requires_reindex().ok()? {
             return None;

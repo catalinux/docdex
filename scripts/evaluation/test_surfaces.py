@@ -43,35 +43,25 @@ def write_pdf_fixture(repo):
 @unittest.skipUnless(os.environ.get("DOCDEX_TEST_BINARY"), "requires a compiled daemon")
 class RetrievalContract(unittest.TestCase):
     def test_explicit_mcp_implementation_queries_reach_rust_definitions(self):
-        # Freeze the 19 public names separately from the C4 history corpus.
-        groups = {
-            "task_context": ["task_context"],
-            "search_tools": ["search", "capabilities", "rerank", "batch_search", "web_research"],
-            "file_tools": ["index", "files", "open", "pdf_text", "tree", "stats", "repo_inspect"],
-            "code_tools": ["symbols", "vue_class_definition", "ast", "impact_diagnostics",
-                           "impact_graph", "dag_export"],
-        }
+        from t53_routes import INDEPENDENT, ORIGINAL, evaluate
+
+        self.assertEqual(len(ORIGINAL), 19)
+        self.assertFalse(ORIGINAL.keys() & INDEPENDENT.keys())
         source = Path(__file__).resolve().parents[2] / "src"
         with tempfile.TemporaryDirectory() as root:
             repo = Path(root) / "repo"
-            handlers = repo / "mcp_server"
+            handlers = repo / "src" / "mcp_server"
             handlers.mkdir(parents=True)
-            shutil.copyfile(source / "mcp_server.rs", repo / "mcp_server.rs")
-            for group in groups:
+            shutil.copyfile(source / "mcp_server.rs", repo / "src" / "mcp_server.rs")
+            for group in {g for g, _ in (ORIGINAL | INDEPENDENT).values()}:
                 shutil.copyfile(source / "mcp_server" / f"{group}.rs", handlers / f"{group}.rs")
-            with serve(Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo, "focused") as client:
-                for group, names in groups.items():
-                    for name in names:
-                        with self.subTest(name=name):
-                            result = client.tool("docdex_search", {
-                                "query": f"where is docdex_{name} implemented",
-                                "limit": 5, "compact": True,
-                            }, 15)
-                            hit = result["hits"][0]
-                            self.assertEqual(hit["path"], f"mcp_server/{group}.rs")
-                            line = (repo / hit["path"]).read_text(encoding="utf-8").splitlines()[hit["line_start"] - 1]
-                            self.assertIn(f"fn handle_{name}(", line)
-                            self.assertIn("mcp_handler_definition", hit["retrieval_explanation"]["signals"])
+            report = evaluate(Path(os.environ["DOCDEX_TEST_BINARY"]).resolve(), repo, 2)
+            for key, count in (("original", 19), ("independent", 6)):
+                with self.subTest(group=key):
+                    self.assertEqual(report[key]["without"]["verified"], 0)
+                    self.assertEqual(report[key]["with"]["verified"], count)
+                    self.assertEqual(report[key]["with"]["first_definition"], count)
+                    self.assertEqual(report[key]["with"]["calls"], count * 2)
 
     def test_task_context_impact_coverage_matches_graph(self):
         with tempfile.TemporaryDirectory() as root:

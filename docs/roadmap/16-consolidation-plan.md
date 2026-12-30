@@ -6,7 +6,7 @@ Obiectivul imediat este ca un agent sa recupereze informatia actuala din repo-ul
 
 ## Efort ramas pana la 1.0
 
-**Dupa inchiderea T54, T17, T26 si T11 pe `catalinux`** raman **72–132 zile-inginer**, cu mijlocul intervalului la 102 zile. Am scazut 1–2 zile pentru [T11](#t11-reconciliere-fara-watcher) din estimarea de 73–134 zile de dupa T17 si T26. Nucleul are 18 taskuri finalizate, 13 partiale (29–57 zile) si 11 neincepute (33–57 zile). Pastram integral cele 4–7 zile pentru T19 pana la verificarea integrarii in index. Cu 2–5 zile pentru C4, nucleul insumeaza 64–119 zile. T53 si T55 adauga 8–13 zile. Tabelul initial ramane reperul de la `3fecffd`.
+**Dupa T53** raman **68–125 zile-inginer**, inclusiv 4–6 zile pentru T55. Din estimarea de 72–132 zile am scazut 4–7 pentru [T53](18-weekly-plan.md#t53-operatii-independente). Nucleul are 18 taskuri finalizate, 13 partiale (29–57 zile) si 11 neincepute (33–57 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 64–119 zile. Tabelul initial ramane reperul de la `3fecffd`.
 
 **27 decembrie 2026 · cod la `3fecffd` si [backlog-ul de lucru](13-implementation-backlog.md).** Estimarea ajunge pana la decizia T46, inclusiv candidatul si verificarile de lansare. Pentru ordinea initiala, cu T54, T53 si T55 inainte de 1.0, estimarea initiala a fost de **aproximativ 114 zile-inginer**. Acesta este mijlocul intervalului de 80–147 zile, rotunjit pentru planificare.
 
@@ -82,7 +82,7 @@ Ordinea reflecta valoarea urmarita. [Backlog-ul](13-implementation-backlog.md) s
 |---|---|---|
 | 1 | [C4 · precizia cautarii](05-retrieval-engine.md#c4) | [Verificarea la opt clienti](05-retrieval-engine.md#c4-la-opt-clienti-pe-e215fdb) confirma in `focused` 222/222 tinte de regresie, 16 controale negative goale si 114/114 tinte istorice in Top 10. Un negativ real suplimentar a ramas gol in ambele moduri. Cele 196 de cereri fara verdict isi pastreaza etichetele. Pastreaza `off` implicit pana la extinderea setului de negative reale si repetarea masuratorilor pe o masina dedicata. |
 | 1a | T54 · finalizat · 3–5 zile estimate | [Comparatorul](../../scripts/evaluation/mcp_schema.md) a verificat cele trei profiluri la integrare. Referinta recurenta este `3fecffd` cu exportul T05 din `e3a5966`. |
-| 1b | T53 · nume MCP → cod · 4–7 zile | Partial. [Testul MCP](../../scripts/evaluation/test_surfaces.py) verifica 19 operatii pe o selectie de surse reale. [Pe proiectul complet](18-weekly-plan.md#actualizare-locala--30-decembrie-2026) au trecut 19/19. Mai trebuie cazuri independente si masurarea separata a costului. Tinta este 17/19 pe primul loc la cereri de implementare, fara legaturi certe in cazurile ambigue. |
+| 1b | T53 · finalizat · nume MCP → cod | [Proba separata](18-weekly-plan.md#t53-operatii-independente) confirma 19/19 definitii initiale si 6/6 suplimentare pe primul loc. Pastreaza legaturile in `focused`. |
 | 2 | T16 · valoarea contextului dupa T11 si T15 | Compara A4 cu A3. Cere minimum 10% economie de tokeni de intrare fara pierdere de succes sau regresii suplimentare. Raporteaza separat costul cu cache si timpul. |
 | 3 | T17 · finalizat | [Reluarea dupa intrerupere si restaurarea](12-migration-strategy.md#t17--restaurare-verificata-pe-windows) au trecut. Repeta proba pe fiecare pachet candidat. |
 | 4–5 | T19 · identitate stabila, in paralel cu T18 · izolare per worktree | Ambele necesita T11 si T17. Verifica redenumiri ambigue si doua checkout-uri cu acelasi HEAD si schimbari opuse. |

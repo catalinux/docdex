@@ -80,7 +80,8 @@ def build_info(client, allow_missing=False):
 @contextmanager
 def serve(binary, repo, generated_ranking="off", *, state_root=None, library_sources=None,
           mcp_max_results=None, admin_token=None, pdf_python=None, tesseract=None,
-          allow_missing_build_info=False, save_index=None, restore_index=None, search_timings=False):
+          allow_missing_build_info=False, save_index=None, restore_index=None, search_timings=False,
+          disable_mcp_routes=False):
     if generated_ranking is not None and generated_ranking not in GENERATED_RANKING_MODES:
         raise ValueError("invalid generated ranking mode")
     root = repo.parent if state_root is None else state_root
@@ -111,6 +112,8 @@ def serve(binary, repo, generated_ranking="off", *, state_root=None, library_sou
         env["DOCDEX_GENERATED_RANKING"] = generated_ranking
     if search_timings:
         env["DOCDEX_SEARCH_TIMINGS"] = "1"
+    if disable_mcp_routes:
+        env["DOCDEX_DISABLE_MCP_ROUTES"] = "1"
     if mcp_max_results is not None:
         env["DOCDEX_MCP_MAX_RESULTS"] = str(mcp_max_results)
     if pdf_python is not None:

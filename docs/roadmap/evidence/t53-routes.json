@@ -1,0 +1,52 @@
+{
+  "corpus": "d8b80cca0535108cdbb7bd44ecae125e78dd3979",
+  "binary_sha256": "bd81efbf96fa587e2d53be70c8ff91bdc84d3f25d1e9709c145045e8ad422040",
+  "paths_digest": "924b1df84c073dd07f42ed984b13829779fa36022b90b02554a8b981dc40d962",
+  "repeats": 4,
+  "limit": 5,
+  "mode": "focused",
+  "original": {
+    "without": {
+      "cases": 19,
+      "calls": 76,
+      "p50_ms": 60.994,
+      "p95_ms": 109.201,
+      "first_file": 0,
+      "top5": 0,
+      "first_definition": 0,
+      "verified": 0
+    },
+    "with": {
+      "cases": 19,
+      "calls": 76,
+      "p50_ms": 243.287,
+      "p95_ms": 366.154,
+      "first_file": 19,
+      "top5": 19,
+      "first_definition": 19,
+      "verified": 19
+    }
+  },
+  "independent": {
+    "without": {
+      "cases": 6,
+      "calls": 24,
+      "p50_ms": 67.123,
+      "p95_ms": 88.356,
+      "first_file": 0,
+      "top5": 0,
+      "first_definition": 0,
+      "verified": 0
+    },
+    "with": {
+      "cases": 6,
+      "calls": 24,
+      "p50_ms": 253.398,
+      "p95_ms": 346.44,
+      "first_file": 6,
+      "top5": 6,
+      "first_definition": 6,
+      "verified": 6
+    }
+  }
+}

@@ -72,6 +72,19 @@ Diferenta de 52,1% priveste doar tokenii de prompt evaluati. Ollama nu a raporta
 
 **Dupa review.** Pe Windows au trecut 1.031 teste Rust de biblioteca si 205 teste Python. Trei probe de performanta au ramas ignorate. Regresiile noi acopera reutilizarea identificatorului fizic, apelurile auxiliare din rute dinamice si ramurile conditionale care pot intercepta acelasi nume MCP. Am repetat cele 19 interogari pe selectia de surse reale. Masuratorile pe proiectul complet de mai sus raman cele dinainte de review.
 
+### T53 operatii independente
+
+La 30 decembrie am fixat pentru seria locala [backlog-ul de la d8b80cc](https://github.com/catalinux/docdex/blob/d8b80cca0535108cdbb7bd44ecae125e78dd3979/docs/roadmap/13-implementation-backlog.md). Ordinea este T53 dupa T05/T10/T12, T16 dupa T11/T15, apoi T18 si T19 dupa T11/T17. Toate dependintele directe erau finalizate.
+
+[Raportul T53](evidence/t53-routes.json) foloseste o copie Git a proiectului complet la acea revizie si executabilul Windows de dezvoltare cu modificarile T53. [Runnerul](../../scripts/evaluation/t53_routes.py) porneste doua instante `focused` pe copii ale aceluiasi index. Numai referinta seteaza `DOCDEX_DISABLE_MCP_ROUTES=1`. O trecere de incalzire si patru treceri masurate alterneaza ordinea pentru fiecare cerere MCP, cu limita 5. Fiecare cerere foloseste un apel fara citiri MCP suplimentare.
+
+| Cereri explicite | Fisier si linie pe primul loc fara / cu legatura | p95 fara / cu (ms) |
+|---|---:|---:|
+| Initiale | 0/19 → 19/19 | 109,20 → 366,15 |
+| Suplimentare | 0/6 → 6/6 | 88,36 → 346,44 |
+
+Cele sase operatii din alte trei module includ un alias si doua metode cu nume diferit. Pragul de 17/19 a fost depasit. [Controalele Rust](../../src/index/mcp_routes.rs) verifica abtinerea la rute dinamice, ramuri ambigue, omonime, dovezi vechi si cereri de utilizare. Rezultatul priveste forma explicita de implementare. Pastram `off` implicit. Costul include verificarea surselor in buildul de dezvoltare si necesita masurare release inaintea unei decizii de activare.
+
 ## Calendar
 
 Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in paralel. In aceeasi celula, sageata indica ordinea. Un task dependent incepe pe revizia integrata si verificata a predecesorului. Datele sunt tinte de finalizare.
