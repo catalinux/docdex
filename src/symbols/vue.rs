@@ -6,6 +6,7 @@ pub(super) const VERSION: &str = "1";
 
 struct ScriptBlock<'a> {
     content: &'a str,
+    tag: &'a str,
     origin: Point,
     language: SourceLanguage,
 }
@@ -238,6 +239,7 @@ fn script_blocks(content: &str) -> Result<Vec<ScriptBlock<'_>>> {
             .context("invalid Vue script source range")?;
         blocks.push(ScriptBlock {
             content: body,
+            tag: super::node_text(content, start).context("read Vue script tag")?,
             origin: start.end_position(),
             language,
         });
@@ -269,15 +271,33 @@ fn translate_range(range: &mut SymbolRange, origin: Point) {
     range.end_line += origin.row as u32;
 }
 
+// Signatures without bodies are not public function symbols. Still exclude
+// their implementation from automatic rename tracking.
+fn overload_names<'a>(source: &'a str, root: Node<'_>) -> std::collections::BTreeSet<&'a str> {
+    let mut cursor = root.walk();
+    root.named_children(&mut cursor)
+        .filter_map(|node| {
+            let declaration = node.child_by_field_name("declaration").unwrap_or(node);
+            if declaration.kind() != "function_signature" {
+                return None;
+            }
+            super::node_text(source, declaration.child_by_field_name("name")?)
+        })
+        .collect()
+}
+
 pub(super) fn extract_symbols(
     repo_id: &str,
     rel_path: &str,
     content: &str,
+    contexts: &mut super::LineageContexts,
 ) -> Result<Vec<SymbolItem>> {
     let mut symbols = Vec::new();
     for block in script_blocks(content)? {
         let tree = parse_script(&block)?;
         let mut local = Vec::new();
+        let mut local_contexts = super::LineageContexts::new();
+        let overloaded = overload_names(block.content, tree.root_node());
         super::collect_tree_sitter_symbols(
             &mut local,
             repo_id,
@@ -285,6 +305,16 @@ pub(super) fn extract_symbols(
             block.content,
             block.language,
             tree.root_node(),
+            |symbol, node| {
+                if overloaded.contains(symbol.name.as_str()) {
+                    return;
+                }
+                if let Some(context) =
+                    super::lineage::vue_context(block.content, block.tag, symbol, node)
+                {
+                    local_contexts.insert(symbol.symbol_id.clone(), context);
+                }
+            },
         );
         collect_bindings(
             &mut local,
@@ -294,9 +324,13 @@ pub(super) fn extract_symbols(
             tree.root_node(),
         );
         for symbol in &mut local {
+            let context = local_contexts.remove(&symbol.symbol_id);
             translate_range(&mut symbol.range, block.origin);
             symbol.symbol_id =
                 super::make_symbol_id(repo_id, rel_path, &symbol.range, &symbol.kind, &symbol.name);
+            if let Some(context) = context {
+                contexts.insert(symbol.symbol_id.clone(), context);
+            }
         }
         symbols.extend(local);
     }

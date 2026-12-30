@@ -1,6 +1,95 @@
 //! Match function identities only across consecutive complete index publications.
 use super::*;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_and_overloaded_functions_keep_only_physical_ids() -> Result<()> {
+        for (path, lang, source) in [
+            (
+                "a.rs",
+                SourceLanguage::Rust,
+                "fn outer() { fn inner() -> u32 { 1 } }",
+            ),
+            (
+                "a.vue",
+                SourceLanguage::Vue,
+                "<script>function outer() { function inner() { return 1 } }</script>",
+            ),
+            (
+                "a.vue",
+                SourceLanguage::Vue,
+                r#"<script lang="ts">
+                export function inner(x: string): string;
+                export function inner(x: number): number;
+                export function inner(x: any) { return x }
+                export function outer() { return 2 }
+            </script>"#,
+            ),
+        ] {
+            let (symbols, contexts) = extract_symbols_for_index("repo", path, source, lang)?;
+            let id = |name| &symbols.iter().find(|s| s.name == name).unwrap().symbol_id;
+            assert!(!contexts.contains_key(id("inner")), "{source}");
+            assert!(contexts.contains_key(id("outer")), "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_aliases_stay_hidden_until_a_complete_rebuild() -> Result<()> {
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let store = SymbolsStore::new(repo.path(), state.path())?;
+        let source = "fn read() -> u32 { 1 }";
+        let (symbols, contexts) =
+            extract_symbols_for_index(store.repo_id(), "a.rs", source, SourceLanguage::Rust)?;
+        let physical = symbols[0].symbol_id.clone();
+        let payload = build_symbols_payload(
+            store.repo_id(),
+            "a.rs",
+            symbols,
+            SymbolOutcome {
+                status: SymbolOutcomeStatus::Ok,
+                reason: None,
+                error_summary: None,
+            },
+        );
+        store.reset()?;
+        store.upsert_with_contexts("a.rs", &payload, &contexts)?;
+        store.publish_lineages("", "old", false)?;
+        assert!(store.resolve_alias("old", &physical)?.is_some());
+        // Simulate a database written before container evidence existed.
+        store.connection()?.execute_batch(
+            "UPDATE symbols_meta SET value = 'old' WHERE key = 'lineage_generation';
+             INSERT OR REPLACE INTO symbols_meta VALUES ('lineage_rebuild', '1');",
+        )?;
+        drop(store);
+        let store = SymbolsStore::new(repo.path(), state.path())?;
+        assert_eq!(
+            store.read_symbols("a.rs")?.unwrap().symbols[0].symbol_id,
+            physical
+        );
+        assert!(store.resolve_alias("old", &physical)?.is_none());
+        store.upsert_with_contexts("a.rs", &payload, &contexts)?;
+        store.publish_lineages("old", "incremental", false)?;
+        assert!(store.resolve_alias("incremental", &physical)?.is_none());
+        store.reset()?;
+        store.upsert_with_contexts("a.rs", &payload, &contexts)?;
+        store.publish_lineages("incremental", "rebuilt", false)?;
+        assert!(store.resolve_alias("rebuilt", &physical)?.is_some());
+        Ok(())
+    }
+}
+
+// An older writer also sees a discontinuity if it reopens a v2 publication.
+pub(super) const VERSION: &str = "v2";
+
+fn publication(generation: &str) -> String {
+    format!("{VERSION}:{generation}")
+}
+
 pub(super) fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS lineage_sources (
@@ -30,25 +119,61 @@ pub(super) fn identity(repo_id: &str, shape: &str, context: &str) -> String {
     format!("lineage-{}", hex::encode(digest.finalize()))
 }
 
-// Tree-sitter locations are one-based byte offsets with an exclusive end.
-// Only use complete declarations with a nonempty body. A first-line signature
-// alone is not enough to distinguish overloads or implementations.
-fn context(source: &str, lines: &SourceLines, symbol: &SymbolItem) -> Option<String> {
-    let offset = |line: u32, column: u32| {
-        let start = lines.0.get(line.checked_sub(1)? as usize)?;
-        start.checked_add(column.checked_sub(1)? as usize)
-    };
-    let r = &symbol.range;
-    let declaration =
-        source.get(offset(r.start_line, r.start_col)?..offset(r.end_line, r.end_col)?)?;
-    let body = declaration
-        .strip_prefix(symbol.signature.as_deref()?)?
-        .trim();
+// The published first-line signature must describe the entire header.
+fn context(source: &str, symbol: &SymbolItem, node: Node<'_>, scope: &str) -> Option<String> {
+    let block = node.child_by_field_name("body")?;
+    if node.has_error()
+        || source.get(node.start_byte()..block.start_byte())?.trim()
+            != symbol.signature.as_deref()?
+    {
+        return None;
+    }
+    let body = node_text(source, block)?;
     let inner = body.strip_prefix('{')?.strip_suffix('}')?;
     if inner.trim().is_empty() {
         return None;
     }
-    Some(hex::encode(Sha256::digest(body.as_bytes())))
+    Some(identity(VERSION, scope, body))
+}
+
+pub(super) fn rust_context(source: &str, symbol: &SymbolItem, node: Node<'_>) -> Option<String> {
+    let mut scope = String::new();
+    let mut parent = node.parent()?;
+    loop {
+        match parent.kind() {
+            "source_file" => return context(source, symbol, node, &scope),
+            "declaration_list" => {}
+            "mod_item" | "trait_item" | "impl_item" => {
+                let body = parent.child_by_field_name("body")?;
+                let header = source.get(parent.start_byte()..body.start_byte())?.trim();
+                if header.is_empty() || parent.has_error() {
+                    return None;
+                }
+                scope.push_str(&format!("{}:{header}", header.len()));
+            }
+            // Nested functions and unknown containers have no stable owner.
+            _ => return None,
+        }
+        parent = parent.parent()?;
+    }
+}
+
+pub(super) fn vue_context(
+    source: &str,
+    tag: &str,
+    symbol: &SymbolItem,
+    node: Node<'_>,
+) -> Option<String> {
+    let parent = node.parent()?;
+    let program = match parent.kind() {
+        "export_statement" => parent.parent()?,
+        _ => parent,
+    };
+    if program.kind() != "program" {
+        return None;
+    }
+    // Keep setup, language and other script attributes in the evidence.
+    context(source, symbol, node, tag)
 }
 
 pub(super) fn replace(
@@ -56,24 +181,22 @@ pub(super) fn replace(
     repo_id: &str,
     file: &str,
     symbols: &[SymbolItem],
-    source: Option<&str>,
+    contexts: &LineageContexts,
 ) -> Result<()> {
     conn.execute("DELETE FROM lineage_sources WHERE file_path = ?1", [file])?;
     let Some(language @ (SourceLanguage::Rust | SourceLanguage::Vue)) = language_for_path(file)
     else {
         return Ok(());
     };
-    let lines = source.map(SourceLines::new);
     let mut insert = conn.prepare_cached("INSERT INTO lineage_sources VALUES (?1, ?2, ?3, ?4)")?;
     for symbol in symbols.iter().filter(|s| s.kind == "function") {
         let Some(shape) = lineage_shape(symbol) else {
             continue;
         };
         let shape = format!("{}\0{shape}", language.as_str());
-        let logical = source
-            .zip(lines.as_ref())
-            .and_then(|(code, lines)| context(code, lines, symbol))
-            .map(|body| identity(repo_id, &shape, &body));
+        let logical = contexts
+            .get(&symbol.symbol_id)
+            .map(|context| identity(repo_id, &shape, context));
         // Missing body evidence still counts toward ambiguity.
         insert.execute(params![
             file,
@@ -96,9 +219,16 @@ impl SymbolsStore {
                 |r| r.get(0),
             )
             .optional()?;
-        let rebuild =
-            tx.execute("DELETE FROM symbols_meta WHERE key = 'lineage_rebuild'", [])? != 0;
-        let continuous = prior.as_deref() == Some(previous);
+        let rebuild = tx
+            .query_row(
+                "DELETE FROM symbols_meta WHERE key = 'lineage_rebuild' RETURNING value",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .as_deref()
+            == Some(VERSION);
+        let continuous = prior == Some(publication(previous));
         if partial || !continuous {
             tx.execute_batch(
                 "DELETE FROM lineage_aliases;
@@ -122,7 +252,7 @@ impl SymbolsStore {
             )?;
             tx.execute(
                 "INSERT OR REPLACE INTO symbols_meta VALUES ('lineage_generation', ?1)",
-                [next],
+                [publication(next)],
             )?;
         }
         tx.execute("DELETE FROM lineage_changed", [])?;
@@ -143,7 +273,7 @@ impl SymbolsStore {
              ON s.shape = a.shape AND s.logical = a.logical
              WHERE a.physical = ?1 AND NOT EXISTS (SELECT 1 FROM lineage_changed)
              AND (SELECT value FROM symbols_meta WHERE key = 'lineage_generation') = ?2",
-                params![physical, generation],
+                params![physical, publication(generation)],
                 |r| {
                     Ok((
                         r.get(0)?,

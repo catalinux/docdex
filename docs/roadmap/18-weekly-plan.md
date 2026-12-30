@@ -112,6 +112,16 @@ Pe Windows au trecut sase teste de worktree, overlay, hibernare si redeschidere 
 
 Proba initiala de izolare a trecut si la `e215fdb` in CI pe [Linux](https://github.com/catalinux/docdex/actions/runs/52735602278/job/163215809791) si [Windows](https://github.com/catalinux/docdex/actions/runs/52735602278/job/163215809862). Extinderea locala nu a rulat pe Linux. WSL nu a pornit pe aceasta statie (`HCS_E_SERVICE_NOT_AVAILABLE`).
 
+### T19 identitatea functiilor
+
+[Testul de regresie](../../src/index/symbols.rs) a reprodus transferul eronat al istoricului intre doua tipuri Rust cu metode identice. [Versiunea v2](../../src/symbols/lineage.rs) verifica semnatura completa, corpul nevid si contextul din acelasi arbore sintactic. In Rust conteaza antetele blocurilor `mod`, `trait` si `impl`. In [Vue](../../src/symbols/vue.rs) conteaza eticheta de deschidere a blocului script, inclusiv `setup` si limba. O schimbare pur textuala a unui antet poate intrerupe urmarirea. La ambiguitate preferam sa nu legam istoricul.
+
+Mutarea, redenumirea si adaugarea de linii pastreaza identitatea in acelasi context verificabil. Clonele cu aceeasi semnatura normalizata, functiile imbricate si implementarile cu suprasarcini TypeScript nu primesc alias automat. Verificarea este sintactica si nu deduce identitatea unei mutari din istoricul Git.
+
+`symbol_id` si raspunsul public raman neschimbate. Versiunea face parte din marcajul generatiei de aliasuri si al reconstruirii. La deschiderea unui index vechi simbolurile fizice raman lizibile. O actualizare incrementala nu poate valida aliasurile vechi. O reindexare completa reia urmarirea de la dovezile curente.
+
+Pe Windows au trecut 1.037 de teste Rust din suita standard si 17 teste de integrare pentru simboluri, Vue, AST, graf si migrare. Evaluarea Python pe executabilul recompilat a trecut 213/213 teste, inclusiv PDF si OCR. Probele noi nu au fost rulate pe Linux. Rezultatele CI de la `e215fdb` din sectiunea T18 includ doar probele anterioare de identitate.
+
 ## Calendar
 
 Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in paralel. In aceeasi celula, sageata indica ordinea. Un task dependent incepe pe revizia integrata si verificata a predecesorului. Datele sunt tinte de finalizare.

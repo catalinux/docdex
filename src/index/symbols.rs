@@ -37,6 +37,11 @@ mod lineage_tests {
                 "fn load(x: i32) -> i32 { x + 1 }",
             ),
             (
+                "rs",
+                "mod inner { impl Owner { fn read(&self) -> u32 { 1 } } }",
+                "mod inner { impl Owner { fn load(&self) -> u32 { 1 } } }",
+            ),
+            (
                 "vue",
                 "<script setup lang=\"ts\">function read(x: number) { return x + 1 }</script>",
                 "<script setup lang=\"ts\">function load(x: number) { return x + 1 }</script>",
@@ -77,6 +82,51 @@ mod lineage_tests {
                 assert_eq!(resolved.lineage_id, initial);
                 assert_eq!(resolved.after_symbol_id, third);
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn matching_bodies_cannot_transfer_history_between_containers() -> Result<()> {
+        for (path, before, after) in [
+            (
+                "a.rs",
+                "impl Left { fn read(&self) -> u32 { 1 } }",
+                "impl Right { fn load(&self) -> u32 { 1 } }",
+            ),
+            (
+                "a.rs",
+                "mod left { fn read() -> u32 { 1 } }",
+                "mod right { fn load() -> u32 { 1 } }",
+            ),
+            (
+                "a.vue",
+                "<script>function read() { return 1 }</script>",
+                "<script setup>function load() { return 1 }</script>",
+            ),
+            (
+                "a.vue",
+                "<script>function read() { return 1 }</script>",
+                "<script lang=\"ts\">function load() { return 1 }</script>",
+            ),
+        ] {
+            let repo = tempfile::tempdir()?;
+            let state = tempfile::tempdir()?;
+            let root = repo.path().canonicalize()?;
+            let file = root.join(path);
+            fs::write(&file, before)?;
+            let index = open(&root, state.path())?;
+            index.reindex_all_blocking()?;
+            let first = function(&index, path)?;
+            let initial = index.current_symbol_lineage(&first)?.unwrap();
+            fs::write(&file, after)?;
+            index.ingest_file_blocking(file)?;
+            assert!(
+                index.resolve_symbol_alias(&first, &initial)?.is_none(),
+                "{after}"
+            );
+            let current = function(&index, path)?;
+            assert_ne!(index.current_symbol_lineage(&current)?.unwrap(), initial);
         }
         Ok(())
     }
@@ -338,13 +388,13 @@ impl Indexer {
             return;
         }
 
-        match doc_symbols::extract_symbols_best_effort(
+        match doc_symbols::extract_symbols_for_index(
             store.repo_id(),
             &ingest.rel_path,
             &ingest.content,
             language,
         ) {
-            Ok(symbols) => {
+            Ok((symbols, contexts)) => {
                 let payload = doc_symbols::build_symbols_payload(
                     store.repo_id(),
                     &ingest.rel_path,
@@ -355,8 +405,7 @@ impl Indexer {
                         error_summary: None,
                     },
                 );
-                if let Err(err) =
-                    store.upsert_from_source(&ingest.rel_path, &payload, Some(&ingest.content))
+                if let Err(err) = store.upsert_with_contexts(&ingest.rel_path, &payload, &contexts)
                 {
                     self.generation.lock().partial = true;
                     warn!(target: "docdexd", error = ?err, rel_path = %ingest.rel_path, "failed to persist symbols outcome");

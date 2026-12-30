@@ -3,6 +3,9 @@ mod lineage;
 mod scss;
 mod vue;
 
+// Private evidence collected on the original parse, never part of SymbolsResponseV1.
+pub(crate) type LineageContexts = BTreeMap<String, String>;
+
 pub(crate) use vue::template_class_at;
 const SCSS_CLASS_SELECTOR: &str = "scss_class_selector";
 
@@ -599,27 +602,28 @@ impl SymbolsStore {
         let mut conn = self.connection()?;
         let tx = conn.transaction()?;
         tx.execute_batch("DELETE FROM symbols; DELETE FROM symbols_files; DELETE FROM ast_nodes; DELETE FROM ast_files; DELETE FROM symbols_meta WHERE key = 'symbols_reindex_required';")?;
-        tx.execute_batch(
-            "DELETE FROM lineage_sources;
-            INSERT OR REPLACE INTO symbols_meta VALUES ('lineage_rebuild', '1');",
+        tx.execute("DELETE FROM lineage_sources", [])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO symbols_meta VALUES ('lineage_rebuild', ?1)",
+            [lineage::VERSION],
         )?;
         tx.commit().context("reset symbols store")
     }
 
     pub fn upsert_symbols(&self, rel_path: &str, payload: &SymbolsResponseV1) -> Result<()> {
-        self.upsert_from_source(rel_path, payload, None)
+        self.upsert_with_contexts(rel_path, payload, &LineageContexts::new())
     }
 
-    pub(crate) fn upsert_from_source(
+    pub(crate) fn upsert_with_contexts(
         &self,
         rel_path: &str,
         payload: &SymbolsResponseV1,
-        source: Option<&str>,
+        contexts: &LineageContexts,
     ) -> Result<()> {
         let mut conn = self.connection()?;
         let tx = conn.transaction().context("start symbols transaction")?;
         self.upsert_symbols_tx(&tx, rel_path, payload)?;
-        lineage::replace(&tx, &self.repo_id, rel_path, &payload.symbols, source)?;
+        lineage::replace(&tx, &self.repo_id, rel_path, &payload.symbols, contexts)?;
         tx.commit().context("commit symbols transaction")?;
         Ok(())
     }
@@ -2123,7 +2127,7 @@ mod tests {
         let mut previous: Option<(Vec<SymbolItem>, std::collections::BTreeMap<_, _>)> = None;
         let mut lineage = None;
         for (path, code) in snapshots {
-            let symbols = extract_rust_symbols("repo", path, code)?;
+            let symbols = extract_symbols_best_effort("repo", path, code, SourceLanguage::Rust)?;
             assert_eq!(symbols.len(), 1);
             let context = std::collections::BTreeMap::from([(
                 symbols[0].symbol_id.clone(),
@@ -2493,12 +2497,32 @@ pub fn extract_symbols_best_effort(
     content: &str,
     language: SourceLanguage,
 ) -> Result<Vec<SymbolItem>> {
+    extract_symbols_for_index(repo_id, rel_path, content, language).map(|(symbols, _)| symbols)
+}
+
+pub(crate) fn extract_symbols_for_index(
+    repo_id: &str,
+    rel_path: &str,
+    content: &str,
+    language: SourceLanguage,
+) -> Result<(Vec<SymbolItem>, LineageContexts)> {
+    let mut contexts = LineageContexts::new();
     let mut symbols = match language {
         SourceLanguage::Css => extract_tree_sitter_symbols(repo_id, rel_path, content, language),
         SourceLanguage::Markdown => extract_markdown_symbols(repo_id, rel_path, content),
-        SourceLanguage::Vue => vue::extract_symbols(repo_id, rel_path, content),
+        SourceLanguage::Vue => vue::extract_symbols(repo_id, rel_path, content, &mut contexts),
         SourceLanguage::Scss => Ok(scss::extract(repo_id, rel_path, content)),
-        SourceLanguage::Rust => extract_rust_symbols(repo_id, rel_path, content),
+        SourceLanguage::Rust => extract_tree_sitter_with_context(
+            repo_id,
+            rel_path,
+            content,
+            language,
+            |symbol, node| {
+                if let Some(context) = lineage::rust_context(content, symbol, node) {
+                    contexts.insert(symbol.symbol_id.clone(), context);
+                }
+            },
+        ),
         SourceLanguage::Python => extract_python_symbols(repo_id, rel_path, content),
         SourceLanguage::JavaScript | SourceLanguage::TypeScript => {
             extract_js_ts_symbols(repo_id, rel_path, content, language)
@@ -2516,7 +2540,7 @@ pub fn extract_symbols_best_effort(
         | SourceLanguage::Dart => extract_tree_sitter_symbols(repo_id, rel_path, content, language),
     }?;
     symbols.sort_by(|a, b| a.symbol_id.cmp(&b.symbol_id));
-    Ok(symbols)
+    Ok((symbols, contexts))
 }
 
 pub struct AstExtractionResult {
@@ -2736,10 +2760,6 @@ fn extract_markdown_symbols(
     Ok(symbols)
 }
 
-fn extract_rust_symbols(repo_id: &str, rel_path: &str, content: &str) -> Result<Vec<SymbolItem>> {
-    extract_tree_sitter_symbols(repo_id, rel_path, content, SourceLanguage::Rust)
-}
-
 fn extract_python_symbols(repo_id: &str, rel_path: &str, content: &str) -> Result<Vec<SymbolItem>> {
     extract_tree_sitter_symbols(repo_id, rel_path, content, SourceLanguage::Python)
 }
@@ -2762,6 +2782,16 @@ fn extract_tree_sitter_symbols(
     rel_path: &str,
     content: &str,
     language: SourceLanguage,
+) -> Result<Vec<SymbolItem>> {
+    extract_tree_sitter_with_context(repo_id, rel_path, content, language, |_, _| {})
+}
+
+fn extract_tree_sitter_with_context(
+    repo_id: &str,
+    rel_path: &str,
+    content: &str,
+    language: SourceLanguage,
+    capture: impl FnMut(&SymbolItem, Node<'_>),
 ) -> Result<Vec<SymbolItem>> {
     let Some(ts_language) = tree_sitter_language(language, rel_path) else {
         return Err(anyhow!(
@@ -2789,6 +2819,7 @@ fn extract_tree_sitter_symbols(
         content,
         language,
         tree.root_node(),
+        capture,
     );
     Ok(symbols)
 }
@@ -2838,10 +2869,14 @@ fn collect_tree_sitter_symbols(
     content: &str,
     language: SourceLanguage,
     node: Node,
+    mut capture: impl FnMut(&SymbolItem, Node<'_>),
 ) {
     let mut stack = vec![node];
     while let Some(node) = stack.pop() {
         if let Some(symbol) = symbol_from_node(repo_id, rel_path, content, language, node) {
+            if symbol.kind == "function" {
+                capture(&symbol, node);
+            }
             symbols.push(symbol);
         }
         let mut cursor = node.walk();
