@@ -128,6 +128,10 @@ Lista fixata la `51a4545`, arbore `docs/roadmap` `346d0097c9df343f87cc44613ba60b
 
 Pe Windows, 20 de teste Rust selectate pentru memorie, simboluri, worktree si hibernare au trecut. [Testele T27](../../src/memory/evidence.rs) modifica o singura functie din doua, muta si redenumesc, creeaza o copie ambigua si sterg sursa. O dovada invalida nu inlocuieste faptul existent.
 
+### T28 verificare la citire
+
+Pe Windows au trecut 100 de teste Rust selectate si 9 integrari din sase suite. [Probele T28](../../src/memory/evidence.rs) acopera editarea fara watcher, stergerea, intervalele expirate si viitoare, conflictul declarat, completarea la k=1 si jurnalul legat cu si fara query. Decizia independenta ramane vizibila. `cli_profile_save_http`, `profile_http_list_search` si `memory_profile_http_contracts` folosesc `DOCDEX_ENABLE_MEMORY=0`.
+
 ## Calendar
 
 Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in paralel. In aceeasi celula, sageata indica ordinea. Un task dependent incepe pe revizia integrata si verificata a predecesorului. Datele sunt tinte de finalizare.

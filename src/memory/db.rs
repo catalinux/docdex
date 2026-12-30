@@ -75,7 +75,9 @@ impl MemoryStore {
     }
 
     pub(crate) fn with_index(mut self, index: &Arc<crate::index::Indexer>) -> Self {
-        self.index = Arc::downgrade(index);
+        if self.path == crate::memory::memory_path(index.state_dir()) {
+            self.index = Arc::downgrade(index);
+        }
         self
     }
 
@@ -261,6 +263,53 @@ impl MemoryStore {
             .results)
     }
 
+    // Both wakeup and vector recall use the same validity columns, including
+    // stores that have not opted into the temporal migration yet.
+    fn validity_columns(conn: &Connection) -> Result<&'static str> {
+        Ok(
+            if load_schema_version(conn)? == Some(MEMORY_SCHEMA_VERSION) {
+                "m.valid_from_ms, m.valid_to_ms"
+            } else {
+                "NULL, NULL"
+            },
+        )
+    }
+
+    pub(crate) fn current_code_source(&self, id: &str) -> Result<bool> {
+        if !self.path.is_file() {
+            return Ok(false);
+        }
+        let _guard = self.lock.lock();
+        let _file_lock = self.lock_shared()?;
+        let (conn, _) = self.open_connection(None)?;
+        let sql = format!(
+            "SELECT m.metadata, e.anchor, {} FROM memories m
+            JOIN memory_evidence e ON e.memory_id=m.id WHERE m.id=?1",
+            Self::validity_columns(&conn)?
+        );
+        Ok(conn
+            .query_row(&sql, [id], |r| {
+                let raw: String = r.get(0)?;
+                let Some(mut metadata) = serde_json::from_str::<Value>(&raw)
+                    .ok()
+                    .filter(Value::is_object)
+                else {
+                    return Ok(false);
+                };
+                super::evidence::assess(
+                    self.index.upgrade().as_deref(),
+                    Some(&r.get::<_, String>(1)?),
+                    &mut metadata,
+                    r.get(2)?,
+                    r.get(3)?,
+                    super::evidence::now_ms(),
+                );
+                Ok(!metadata_is_superseded(&metadata) && metadata.get("history_reason").is_none())
+            })
+            .optional()?
+            .unwrap_or(false))
+    }
+
     pub fn recall_candidate_page(
         &self,
         query_embedding: &[f32],
@@ -284,15 +333,18 @@ impl MemoryStore {
             ));
         }
         let query_json = embedding_to_json(query_embedding).context("serialize query embedding")?;
+        let index = self.index.upgrade();
+        let now = super::evidence::now_ms();
         let mut stmt = conn
-            .prepare(
-                "SELECT m.id, m.content, m.created_at, m.metadata, v.distance, e.anchor, e.status
+            .prepare(&format!(
+                "SELECT m.id, m.content, m.created_at, m.metadata, v.distance, e.anchor, {}
                  FROM memory_vec v
                  JOIN memories m ON m.rowid = v.rowid
                  LEFT JOIN memory_evidence e ON e.memory_id = m.id
                  WHERE v.embedding MATCH ?1 AND k = ?2
                  ORDER BY v.distance ASC, m.created_at DESC, m.id ASC",
-            )
+                Self::validity_columns(&conn)?
+            ))
             .context("prepare memory recall")?;
         let mut nearest = |limit: usize| -> Result<Vec<MemoryCandidate>> {
             let rows = stmt.query_map(params![query_json, i64::try_from(limit)?], |row| {
@@ -301,12 +353,14 @@ impl MemoryStore {
                     .ok()
                     .filter(Value::is_object)
                     .unwrap_or_else(|| json!({}));
-                if let Some(anchor) = row.get::<_, Option<String>>(5)? {
-                    let mut evidence =
-                        serde_json::from_str::<Value>(&anchor).unwrap_or_else(|_| json!({}));
-                    evidence["status"] = Value::String(row.get(6)?);
-                    metadata["code_evidence"] = evidence;
-                }
+                super::evidence::assess(
+                    index.as_deref(),
+                    row.get::<_, Option<String>>(5)?.as_deref(),
+                    &mut metadata,
+                    row.get(6)?,
+                    row.get(7)?,
+                    now,
+                );
                 Ok(MemoryCandidate {
                     id: row.get(0)?,
                     content: row.get(1)?,
@@ -319,7 +373,11 @@ impl MemoryStore {
         };
         let mut scored = nearest(top_k)?;
         let mut partial = false;
-        if scored.len() == top_k && scored.iter().any(|c| metadata_is_superseded(&c.metadata)) {
+        let eligible = |c: &MemoryCandidate| {
+            !metadata_is_superseded(&c.metadata)
+                && (!current_only || c.metadata.get("history_reason").is_none())
+        };
+        if scored.len() == top_k && scored.iter().any(|c| !eligible(c)) {
             // Re-query under the same lock. One lookahead row distinguishes a
             // genuinely exhausted store from a truncated candidate window.
             let limit = top_k
@@ -329,18 +387,14 @@ impl MemoryStore {
                 scored = nearest(limit)?;
                 if scored.len() == limit {
                     scored.pop();
-                    partial = scored
-                        .iter()
-                        .filter(|c| !metadata_is_superseded(&c.metadata))
-                        .count()
-                        < top_k;
+                    partial = scored.iter().filter(|c| eligible(c)).count() < top_k;
                 }
             } else {
                 partial = true;
             }
         }
         if current_only {
-            scored.retain(|c| !metadata_is_superseded(&c.metadata));
+            scored.retain(eligible);
         } else if apply_supersedes_penalty(&mut scored) > 0 {
             scored.sort_by(|a, b| {
                 b.score

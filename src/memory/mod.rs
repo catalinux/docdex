@@ -1,5 +1,6 @@
 pub mod db;
 mod evidence;
+pub(crate) use evidence::now_ms as evidence_now_ms;
 pub mod ops;
 pub mod repo;
 

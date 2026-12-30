@@ -536,8 +536,13 @@ async fn run_waterfall_inner(
             )
             .await;
             let started = Instant::now();
-            let context =
-                collect_memory_context(memory, request.query, &request.plan.memory_budget).await?;
+            let context = collect_memory_context(
+                memory,
+                &request.indexer,
+                request.query,
+                &request.plan.memory_budget,
+            )
+            .await?;
             if let Some(ctx) = &context {
                 info!(
                     target: "docdexd",
@@ -832,6 +837,7 @@ fn build_tier2_unavailable_status(
 
 async fn collect_memory_context(
     memory: &MemoryState,
+    index: &Arc<Indexer>,
     query: &str,
     budget: &MemoryBudget,
 ) -> Result<Option<MemoryContextAssembly>> {
@@ -856,7 +862,7 @@ async fn collect_memory_context(
         }
     };
     let recall_limit = budget.recall_candidates.max(1);
-    let store = memory.store.clone();
+    let store = memory.store.clone().with_index(index);
     let page =
         task::spawn_blocking(move || store.recall_candidate_page(&embedding, recall_limit, true))
             .await

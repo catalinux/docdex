@@ -16,11 +16,35 @@ pub fn assemble_wakeup_bundle(
     knowledge_limit: usize,
     snippet_limit: usize,
 ) -> Result<WakeupBundle, anyhow::Error> {
+    assemble_wakeup_with_memory(
+        store,
+        knowledge,
+        None,
+        conversation_config,
+        agent_id,
+        query,
+        summary_limit,
+        knowledge_limit,
+        snippet_limit,
+    )
+}
+
+pub(crate) fn assemble_wakeup_with_memory(
+    store: &ConversationStore,
+    knowledge: &KnowledgeStore,
+    memory: Option<&crate::memory::MemoryStore>,
+    conversation_config: &crate::config::MemoryConversationConfig,
+    agent_id: Option<&str>,
+    query: Option<&str>,
+    summary_limit: usize,
+    knowledge_limit: usize,
+    snippet_limit: usize,
+) -> Result<WakeupBundle, anyhow::Error> {
     let mut bundle = store.build_wakeup_bundle(agent_id, query, summary_limit, snippet_limit)?;
     if conversation_config.wakeup_include_recent_diary_episodes {
         let startup_diary_limit = conversation_config.max_wakeup_diary_episodes.max(1);
         let (startup_diary_episodes, startup_diary_candidates) =
-            load_startup_diary_episodes(store, knowledge, agent_id, startup_diary_limit)?;
+            load_startup_diary_episodes(store, knowledge, memory, agent_id, startup_diary_limit)?;
         bundle.trace.startup_diary_candidates = startup_diary_candidates;
         bundle.trace.startup_diary_selected = startup_diary_episodes.len();
         bundle.trace.kg_candidates = startup_diary_candidates;
@@ -30,6 +54,7 @@ pub fn assemble_wakeup_bundle(
     {
         Some(load_graph_context(
             knowledge,
+            memory,
             query,
             knowledge_limit.max(1),
         )?)
@@ -61,9 +86,32 @@ pub fn assemble_wakeup_bundle(
     Ok(bundle)
 }
 
+fn current_source(
+    metadata: &serde_json::Value,
+    memory: Option<&crate::memory::MemoryStore>,
+) -> bool {
+    let valid = |m: &serde_json::Value| {
+        if matches!(
+            m["status"].as_str(),
+            Some("disputed" | "contradictory" | "retracted" | "superseded")
+        ) {
+            return false;
+        }
+        match m.get("code_memory_id") {
+            Some(id) => id
+                .as_str()
+                .zip(memory)
+                .is_some_and(|(id, store)| store.current_code_source(id).unwrap_or(false)),
+            None => m.get("code_evidence").is_none() && m["kind"] != "code",
+        }
+    };
+    valid(metadata) && valid(&metadata["diary_metadata"])
+}
+
 fn load_startup_diary_episodes(
     store: &ConversationStore,
     knowledge: &KnowledgeStore,
+    memory: Option<&crate::memory::MemoryStore>,
     agent_id: Option<&str>,
     limit: usize,
 ) -> Result<(Vec<KnowledgeEpisodeRecord>, usize), anyhow::Error> {
@@ -87,7 +135,10 @@ fn load_startup_diary_episodes(
         .into_iter()
         .map(|entry| entry.entry_id)
         .collect::<Vec<_>>();
-    let episodes = knowledge.episode_records_for_sources("diary_entry", &source_ids, limit)?;
+    let mut episodes =
+        knowledge.episode_records_for_sources("diary_entry", &source_ids, candidate_limit)?;
+    episodes.retain(|e| current_source(&e.metadata, memory));
+    episodes.truncate(limit);
     Ok((episodes, candidate_count))
 }
 
@@ -544,6 +595,7 @@ fn available_tokens(bundle: &WakeupBundle) -> usize {
 
 fn load_graph_context(
     knowledge: &KnowledgeStore,
+    memory: Option<&crate::memory::MemoryStore>,
     query: &str,
     knowledge_limit: usize,
 ) -> Result<
@@ -566,7 +618,7 @@ fn load_graph_context(
     let mut episodes = knowledge
         .search_episodes(query, None, knowledge_limit.min(8), 0)?
         .episodes;
-    let facts = knowledge
+    let mut facts = knowledge
         .query_facts(query, None, knowledge_limit.min(6), 0)?
         .facts;
     let nodes = knowledge
@@ -624,9 +676,41 @@ fn load_graph_context(
             Some(trimmed.to_string())
         })
         .collect::<Vec<_>>();
-    episodes.extend(
-        knowledge.episode_records(&backfill_ids, episode_limit.saturating_sub(episodes.len()))?,
-    );
+    // Validate every referenced episode, even outside the final display limit.
+    // An unresolved episode cannot vouch for a derived fact or edge.
+    episodes.extend(knowledge.episode_records(&backfill_ids, backfill_ids.len())?);
+    episodes.retain(|e| current_source(&e.metadata, memory));
+    let current: HashSet<_> = episodes.iter().map(|e| &e.episode_id).collect();
+    let now = crate::memory::evidence_now_ms();
+    let eligible = |id: &Option<String>, from: Option<i64>, to: Option<i64>, end: Option<i64>| {
+        id.as_ref().is_none_or(|id| current.contains(id))
+            && from.is_none_or(|t| t <= now)
+            && to.is_none_or(|t| now < t)
+            && end.is_none_or(|t| now < t)
+    };
+    edges.retain(|e| {
+        eligible(
+            &e.episode_id,
+            e.valid_from_ms,
+            e.valid_to_ms,
+            e.invalidated_at_ms,
+        )
+    });
+    facts.retain(|e| {
+        eligible(
+            &e.episode_id,
+            e.valid_from_ms,
+            e.valid_to_ms,
+            e.invalidated_at_ms,
+        )
+    });
+    links.retain(|l| {
+        current_source(&l.metadata, memory)
+            && l.metadata.get("episode_id").is_none_or(|id| {
+                id.as_str()
+                    .is_some_and(|id| current.iter().any(|e| e.as_str() == id))
+            })
+    });
 
     edges.sort_by(|left, right| {
         right

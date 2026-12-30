@@ -1,4 +1,4 @@
-use crate::conversations::{assemble_wakeup_bundle, render_wakeup_bundle, WakeupBundle};
+use crate::conversations::{assemble_wakeup_with_memory, render_wakeup_bundle, WakeupBundle};
 use crate::error::{ERR_INTERNAL_ERROR, ERR_INVALID_ARGUMENT, ERR_MEMORY_DISABLED};
 use crate::http_api::{json_error, repo_error_response, resolve_conversation_context};
 use crate::search::{AppState, RepoIdQuery, RequestId};
@@ -122,10 +122,12 @@ pub(crate) async fn wakeup_handler(
     let summary_limit = conversations.max_episodic_summaries;
     let knowledge_limit = conversations.max_knowledge_facts;
     let snippet_limit = conversations.max_transcript_snippets;
+    let memory = scope.repo_memory_target().map(|target| target.store);
     let bundle = match tokio::task::spawn_blocking(move || {
-        assemble_wakeup_bundle(
+        assemble_wakeup_with_memory(
             &store,
             &knowledge,
+            memory.as_ref(),
             &conversations.config,
             agent_id.as_deref(),
             query.as_deref(),
@@ -219,6 +221,7 @@ pub(crate) async fn wakeup_handler(
 
 pub fn load_wakeup_bundle_for_chat(
     conversations: &crate::search::ConversationState,
+    memory: Option<&crate::memory::MemoryStore>,
     agent_id: Option<&str>,
     query: Option<&str>,
     max_tokens: usize,
@@ -230,9 +233,10 @@ pub fn load_wakeup_bundle_for_chat(
     ),
     anyhow::Error,
 > {
-    let bundle = assemble_wakeup_bundle(
+    let bundle = assemble_wakeup_with_memory(
         &conversations.store,
         &conversations.knowledge,
+        memory,
         &conversations.config,
         agent_id,
         query,

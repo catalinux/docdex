@@ -126,7 +126,13 @@ pub async fn run_recall(
         timeout,
     )?;
     let embedding = embedder.embed_query(&query).await?;
-    let store = memory::MemoryStore::new(index_config.state_dir());
+    let reader = index::Indexer::with_config_read_only(repo_root, index_config.clone())
+        .ok()
+        .map(std::sync::Arc::new);
+    let store = reader
+        .as_ref()
+        .map(|index| index.memory_store())
+        .unwrap_or_else(|| memory::MemoryStore::new(index_config.state_dir()));
     let top_k = top_k.max(1).min(50);
     let page =
         tokio::task::spawn_blocking(move || store.recall_page(&embedding, top_k, current_only))

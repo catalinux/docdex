@@ -168,6 +168,67 @@ pub(super) fn refresh(
     Ok(())
 }
 
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+// Only the separate table can attest to an anchor. Never trust a status
+// embedded by a legacy client or a previously published index.
+pub(super) fn assess(
+    index: Option<&Indexer>,
+    raw: Option<&str>,
+    metadata: &mut Value,
+    from: Option<i64>,
+    to: Option<i64>,
+    now: i64,
+) {
+    metadata.as_object_mut().unwrap().remove("history_reason");
+    let reason = match metadata.get("status").and_then(Value::as_str) {
+        Some("disputed" | "contradictory") => Some("disputed"),
+        Some("retracted" | "superseded") => Some("withdrawn"),
+        _ if from.is_some_and(|t| t > now) || to.is_some_and(|t| t <= now) => {
+            Some("outside_validity")
+        }
+        _ => None,
+    };
+    let evidence_reason =
+        if raw.is_some() || metadata.get("code_evidence").is_some() || metadata["kind"] == "code" {
+            let saved = raw.and_then(|s| serde_json::from_str::<Anchor>(s).ok());
+            let current = saved
+                .as_ref()
+                .zip(index)
+                .and_then(|(a, i)| a.current(i).ok().flatten());
+            let mut source = serde_json::to_value(current.as_ref().or(saved.as_ref()))
+                .ok()
+                .filter(Value::is_object)
+                .unwrap_or_else(|| serde_json::json!({}));
+            source["status"] = if current.is_some() {
+                "verified"
+            } else {
+                "needs_revalidation"
+            }
+            .into();
+            metadata["code_evidence"] = source;
+            if saved.is_none() {
+                Some("missing_evidence")
+            } else if index.is_none() {
+                Some("index_unavailable")
+            } else if current.is_none() {
+                Some("source_changed_or_unavailable")
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+    if let Some(reason) = reason.or(evidence_reason) {
+        metadata["history_reason"] = reason.into();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +245,114 @@ mod tests {
     }
 
     #[test]
+    fn strict_recall_rechecks_live_files_and_refills_before_top_k() -> Result<()> {
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let root = repo.path().canonicalize()?;
+        let path = root.join("a.rs");
+        fs::write(&path, "fn old() {}")?;
+        let index = open(&root, state.path())?;
+        let store = index.memory_store();
+        let vector = [1., 0.];
+        let (id, _) = store.store("code", &vector, json!({"code_evidence":{"path":"a.rs"}}), 1)?;
+        store.store("disputed", &vector, json!({"status":"disputed"}), 2)?;
+        store.store("legacy code", &vector, json!({"kind":"code"}), 3)?;
+        store.store_with_validity("expired", &vector, json!({}), 4, Some(2), Some(8))?;
+        store.store_with_validity("future", &vector, json!({}), 5, Some(i64::MAX), None)?;
+        store.store("decision", &[1., 0.2], json!({}), 6)?;
+        let strict = || store.recall_page(&vector, 1, true);
+        assert_eq!(strict()?.results[0].content, "code");
+        fs::write(&path, "fn new() {}")?;
+        let page = strict()?;
+        assert_eq!(page.results[0].content, "decision");
+        assert!(!page.partial);
+        let history = store.recall(&vector, 10)?;
+        assert_eq!(history.len(), 6);
+        for (name, reason) in [
+            ("legacy code", "missing_evidence"),
+            ("disputed", "disputed"),
+            ("expired", "outside_validity"),
+            ("future", "outside_validity"),
+            ("code", "source_changed_or_unavailable"),
+        ] {
+            assert_eq!(
+                history.iter().find(|r| r.content == name).unwrap().metadata["history_reason"],
+                reason
+            );
+        }
+        fs::write(&path, "fn old() {}")?;
+        assert!(store.current_code_source(&id.to_string())?);
+        fs::remove_file(&path)?;
+        assert!(!store.current_code_source(&id.to_string())?);
+        assert_eq!(strict()?.results[0].content, "decision");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wakeup_omits_changed_linked_episode_with_or_without_query() -> Result<()> {
+        use crate::conversations::{
+            assemble_wakeup_with_memory, record_diary_entry_episode, ConversationStore,
+        };
+        let repo = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let root = repo.path().canonicalize()?;
+        let path = root.join("a.rs");
+        fs::write(&path, "fn before() {}")?;
+        let index = open(&root, state.path())?;
+        let memory = index.memory_store();
+        let (id, _) = memory.store(
+            "code",
+            &[1., 0.],
+            json!({"code_evidence":{"path":"a.rs"}}),
+            1,
+        )?;
+        let store = ConversationStore::new(state.path());
+        let knowledge = crate::knowledge::KnowledgeStore::new(state.path());
+        for (text, meta) in [
+            ("general decision", json!({})),
+            ("codename example", json!({"code_memory_id":id.to_string()})),
+        ] {
+            let entry = store.write_diary_entry(Some("codex"), "note", text, None, meta)?;
+            record_diary_entry_episode(knowledge.clone(), entry).await?;
+        }
+        let mut config = crate::config::MemoryConversationConfig::default();
+        config.wakeup_include_recent_diary_episodes = true;
+        config.max_wakeup_diary_episodes = 4;
+        let wake = |m, query| {
+            assemble_wakeup_with_memory(
+                &store,
+                &knowledge,
+                m,
+                &config,
+                Some("codex"),
+                query,
+                3,
+                4,
+                0,
+            )
+        };
+        let query = Some("codename");
+        assert_eq!(wake(Some(&memory), query)?.knowledge_episodes.len(), 2);
+        assert_eq!(wake(None, query)?.knowledge_episodes.len(), 1);
+        fs::write(&path, "fn after() {}")?;
+        for q in [None, query] {
+            let result = wake(Some(&memory), q)?;
+            assert_eq!(result.knowledge_episodes.len(), 1);
+            let text = crate::conversations::render_wakeup_bundle(&result, 500).0;
+            assert!(text.contains("general decision") && !text.contains("codename"));
+        }
+        assert_eq!(
+            store
+                .read_diary_entries(Some("codex"), 10, 0)?
+                .entries
+                .len(),
+            2
+        );
+        Ok(())
+    }
+
+    #[test]
+
     fn reverse_index_tracks_only_affected_symbols_across_move_clone_and_delete() -> Result<()> {
         let repo = tempfile::tempdir()?;
         let state = tempfile::tempdir()?;

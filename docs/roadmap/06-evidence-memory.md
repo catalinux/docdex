@@ -9,7 +9,7 @@ La `4d00743`, [proba F2](15-current-state-audit.md) pierdea versiunea curenta la
 | Citire | Comportament |
 |---|---|
 | Implicita, inclusiv `current_only=false` | Pastreaza istoricul eligibil, marcat cu `metadata.superseded=true` si penalizat cu factorul 0,1. Aplica limita finala dupa reordonare. |
-| `current_only=true` pe HTTP/MCP sau `--current-only` in CLI | Elimina versiunile inlocuite inainte de limita finala. Verifica numai marcajele de supersesiune. Validarea prin digest ramane la T28. |
+| `current_only=true` pe HTTP/MCP sau `--current-only` in CLI | Elimina versiunile inlocuite inainte de limita finala. T28 verifica si sursa, starea declarata si intervalul de valabilitate. |
 | [Context automat](../../src/orchestrator/waterfall.rs) | Foloseste citirea stricta. Vezi `memoryContext.prune_trace.partial` si observatia din DAG. |
 
 Daca lipsesc rezultate curente si fereastra a fost trunchiata, `partial=true`. Daca s-a ajuns la finalul stocului, inclusiv atunci cand exista numai istoric, un raspuns strict poate fi gol si complet. HTTP si contextul automat semnaleaza si eliminarea rezultatelor cu repo nepotrivit. [Contractul HTTP](../http_api.md#repo-memory) descrie optiunile externe.
@@ -41,6 +41,12 @@ Exemplu: luni s-a schimbat o regula, iar miercuri a fost observata. Pentru marti
 La scriere, adauga in metadata de exemplu `{"code_evidence":{"path":"src/lib.rs","symbol_id":"..."}}`. Omite `symbol_id` pentru fisierul intreg. Poti trimite digestul asteptat in `digest`. Serverul cere o cale relativa, permisa si sincronizata cu indexul, de cel mult 8 MiB. Respinge locatori neverificabili inainte de a inlocui alta afirmatie. Faptele fara locator raman compatibile. Tabela persistenta apare la prima scriere cu dovada. La citire, bazele fara legaturi folosesc o vedere temporara pentru a pastra identic manifestul de rollback. Verificarea compara octetii inainte si dupa recall si include proba de restaurare `daemon_stores_read_both_generations_and_keep_legacy_writes_compatible`.
 
 [Implementarea](../../src/memory/evidence.rs) pastreaza in aceeasi tranzactie sursa verificata, proiectul, worktree-ul, generatia, digestul si, pentru simbol, intervalul si identitatea disponibila. Tabela aditiva `memory_evidence` are index invers pe cale si o cheie externa care elimina legatura la stergerea faptului. La publicarea indexului cu memoria activa, revede caile atinse inclusiv la stergere, sau toate legaturile la reconstructie. Urmareste mutarile demonstrate de T19. Fara identitate unica cere acelasi digest al fisierului. Un marcaj persistent este rezultatul ultimei verificari, nu o garantie la citire.
+
+## T28 · Reverificare la consum
+
+La recall, continutul de pe disc trebuie sa corespunda indexului si dovezii T27, inclusiv daca watcher-ul a ratat o editare. `current_only` si contextul automat exclud afirmatiile despre cod fara dovada (`kind=code`), sursele neverificabile, intervalele expirate sau viitoare, conflictele declarate prin `status=disputed` sau `contradictory` si retractarile. Citirea implicita pastreaza istoricul si explica excluderea prin `history_reason` sau marcajul de supersesiune. Faptele vechi fara indicii de cod raman eligibile. T29 va trata deciziile asupra conflictelor.
+
+Wakeup foloseste jurnalul si graful, fara cautare vectoriala. [Legatura explicita](../http_api.md#repo-memory) prin `metadata.code_memory_id` cere dovada valida in proiectul curent. In lipsa ei, episodul si faptele sau muchiile dependente nu intra in context. Se aplica si intervalele si invalidarile din graf. Istoricul brut ramane disponibil. Nu se deduc legaturi din text liber.
 
 ## Teste de blocare
 

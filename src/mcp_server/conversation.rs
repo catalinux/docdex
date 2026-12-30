@@ -896,10 +896,12 @@ impl McpServer {
         let summary_limit = conversations.max_episodic_summaries;
         let knowledge_limit = conversations.max_knowledge_facts;
         let snippet_limit = conversations.max_transcript_snippets;
+        let memory = scope.repo_memory_target().map(|target| target.store);
         let bundle = tokio::task::spawn_blocking(move || {
-            crate::conversations::assemble_wakeup_bundle(
+            crate::conversations::assemble_wakeup_with_memory(
                 &store,
                 &knowledge,
+                memory.as_ref(),
                 &conversation_config,
                 agent_id.as_deref(),
                 query.as_deref(),

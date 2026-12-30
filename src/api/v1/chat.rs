@@ -765,9 +765,11 @@ pub(crate) async fn chat_completions_handler(
                             let query = query.clone();
                             let agent_id = profile_agent_id.clone();
                             let wakeup_budget = budgets.wakeup_tokens;
+                            let memory = repo.memory.as_ref().map(|m| m.store.clone());
                             move || {
                                 crate::api::v1::wakeup::load_wakeup_bundle_for_chat(
                                     &conversations,
+                                    memory.as_ref(),
                                     agent_id.as_deref(),
                                     Some(query.as_str()),
                                     wakeup_budget,

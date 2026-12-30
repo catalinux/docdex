@@ -19,6 +19,7 @@ pub use import::{
     normalize_import_request, normalize_supplied_messages, ConversationImportEnvelope,
     ConversationImportFormat,
 };
+pub(crate) use recall::assemble_wakeup_with_memory;
 pub use recall::{assemble_wakeup_bundle, render_wakeup_bundle, WakeupRenderTrace};
 pub use repo::*;
 pub use routing::{
