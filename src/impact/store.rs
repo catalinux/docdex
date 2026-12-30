@@ -9,7 +9,7 @@ use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 use tracing::warn;
 
@@ -93,16 +93,31 @@ struct ImpactGraphFingerprint {
     modified: Option<SystemTime>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Default)]
 struct ParsedImpactGraph {
     edges: Vec<ImpactGraphEdge>,
     diagnostics_map: HashMap<String, ImpactDiagnostics>,
+    adjacency: OnceLock<super::traversal::Adjacency>,
+    #[cfg(test)]
+    builds: std::sync::atomic::AtomicUsize,
+}
+
+impl ParsedImpactGraph {
+    fn adjacency(&self) -> &super::traversal::Adjacency {
+        self.adjacency.get_or_init(|| {
+            #[cfg(test)]
+            self.builds
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            super::traversal::Adjacency::build(&self.edges)
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
 struct ImpactGraphCacheEntry {
     fingerprint: ImpactGraphFingerprint,
-    graph: ParsedImpactGraph,
+    graph: Arc<ParsedImpactGraph>,
+    used: std::time::Instant,
 }
 
 static IMPACT_GRAPH_CACHE: Lazy<Mutex<HashMap<PathBuf, ImpactGraphCacheEntry>>> =
@@ -423,6 +438,47 @@ fn invalidate_impact_graph_cache(path: &Path) {
     lock_impact_graph_cache().remove(path);
 }
 
+// Each state path belongs to a repository/worktree. Keep only the latest
+// snapshot per path and bound retention even for standalone CLI/library users.
+const MAX_SNAPSHOTS: usize = 32;
+
+fn cache_graph(
+    path: &Path,
+    fingerprint: ImpactGraphFingerprint,
+    graph: ParsedImpactGraph,
+    replace: bool,
+) -> Arc<ParsedImpactGraph> {
+    let mut cache = lock_impact_graph_cache();
+    if !replace {
+        if let Some(entry) = cache.get(path) {
+            // A concurrent reader or writer populated this slot while we parsed.
+            if entry.fingerprint == fingerprint {
+                return entry.graph.clone();
+            }
+            return Arc::new(graph);
+        }
+    }
+    if cache.len() >= MAX_SNAPSHOTS && !cache.contains_key(path) {
+        if let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.used)
+            .map(|(key, _)| key.clone())
+        {
+            cache.remove(&oldest);
+        }
+    }
+    let graph = Arc::new(graph);
+    cache.insert(
+        path.to_owned(),
+        ImpactGraphCacheEntry {
+            fingerprint,
+            graph: graph.clone(),
+            used: std::time::Instant::now(),
+        },
+    );
+    graph
+}
+
 fn read_impact_graph_with_stable_fingerprint(
     path: &Path,
 ) -> Result<(String, ImpactGraphFingerprint)> {
@@ -479,6 +535,7 @@ fn parse_impact_graph(path: &Path, value: serde_json::Value) -> Result<ParsedImp
             Ok(ParsedImpactGraph {
                 edges,
                 diagnostics_map: HashMap::new(),
+                ..Default::default()
             })
         }
         ImpactGraphStorePayload::Entries {
@@ -512,6 +569,7 @@ fn parse_impact_graph(path: &Path, value: serde_json::Value) -> Result<ParsedImp
             Ok(ParsedImpactGraph {
                 edges: flatten_store_edges(entries),
                 diagnostics_map,
+                ..Default::default()
             })
         }
     }
@@ -581,12 +639,38 @@ impl ImpactGraphStore {
         Err(self.missing_index_error().into())
     }
 
-    fn read_parsed_graph(&self) -> Result<ParsedImpactGraph> {
+    pub(crate) fn evict(&self) {
+        invalidate_impact_graph_cache(&self.path);
+    }
+
+    pub(crate) fn generation_published(&self) {
+        // A graph written during index publication is already a fresh snapshot.
+        // Drop a previously queried snapshot on generation-only changes too.
+        let mut cache = lock_impact_graph_cache();
+        if cache
+            .get(&self.path)
+            .is_some_and(|e| e.graph.adjacency.get().is_some())
+        {
+            cache.remove(&self.path);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached(&self) -> bool {
+        lock_impact_graph_cache().contains_key(&self.path)
+    }
+
+    fn read_parsed_graph(&self) -> Result<Arc<ParsedImpactGraph>> {
         self.ensure_exists()?;
         let fingerprint = impact_graph_fingerprint(&self.path)?;
-        if let Some(entry) = lock_impact_graph_cache().get(&self.path).cloned() {
-            if entry.fingerprint == fingerprint {
-                return Ok(entry.graph);
+        {
+            let mut cache = lock_impact_graph_cache();
+            if let Some(entry) = cache.get_mut(&self.path) {
+                if entry.fingerprint == fingerprint {
+                    entry.used = std::time::Instant::now();
+                    return Ok(entry.graph.clone());
+                }
+                cache.remove(&self.path);
             }
         }
 
@@ -594,14 +678,28 @@ impl ImpactGraphStore {
         let value: serde_json::Value =
             serde_json::from_str(&raw).context("parse impact_graph.json")?;
         let parsed = parse_impact_graph(&self.path, value)?;
-        lock_impact_graph_cache().insert(
-            self.path.clone(),
-            ImpactGraphCacheEntry {
-                fingerprint: stable_fingerprint,
-                graph: parsed.clone(),
-            },
-        );
-        Ok(parsed)
+        Ok(cache_graph(&self.path, stable_fingerprint, parsed, false))
+    }
+
+    pub fn traverse(
+        &self,
+        source: &str,
+        controls: &super::ImpactQueryControls,
+    ) -> Result<(super::ImpactTraversalResult, Option<ImpactDiagnostics>)> {
+        let graph = self.read_parsed_graph()?;
+        let result = graph
+            .adjacency()
+            .traverse(std::iter::once(source), &graph.edges, controls);
+        Ok((result, graph.diagnostics_map.get(source).cloned()))
+    }
+
+    pub(super) fn traverse_roots<'a>(
+        &self,
+        roots: impl IntoIterator<Item = &'a str>,
+        controls: &super::ImpactQueryControls,
+    ) -> Result<super::ImpactTraversalResult> {
+        let graph = self.read_parsed_graph()?;
+        Ok(graph.adjacency().traverse(roots, &graph.edges, controls))
     }
 
     /// Fetch edges and diagnostics from the same graph revision.
@@ -609,15 +707,15 @@ impl ImpactGraphStore {
         &self,
     ) -> Result<(Vec<ImpactGraphEdge>, HashMap<String, ImpactDiagnostics>)> {
         let graph = self.read_parsed_graph()?;
-        Ok((graph.edges, graph.diagnostics_map))
+        Ok((graph.edges.clone(), graph.diagnostics_map.clone()))
     }
 
     pub fn read_edges(&self) -> Result<Vec<ImpactGraphEdge>> {
-        Ok(self.read_parsed_graph()?.edges)
+        Ok(self.read_parsed_graph()?.edges.clone())
     }
 
     pub fn read_diagnostics_map(&self) -> Result<HashMap<String, ImpactDiagnostics>> {
-        Ok(self.read_parsed_graph()?.diagnostics_map)
+        Ok(self.read_parsed_graph()?.diagnostics_map.clone())
     }
 
     pub fn read_diagnostics(&self, source: &str) -> Result<Option<ImpactDiagnostics>> {
@@ -671,6 +769,7 @@ impl ImpactGraphStore {
         let cached_graph = ParsedImpactGraph {
             edges: flatten_store_edges(entries.clone()),
             diagnostics_map,
+            ..Default::default()
         };
         let payload = ImpactGraphStoreFile {
             schema: default_impact_schema(),
@@ -690,16 +789,160 @@ impl ImpactGraphStore {
             .with_context(|| format!("rename {} -> {}", tmp.display(), self.path.display()))?;
 
         if let Ok(fingerprint) = impact_graph_fingerprint(&self.path) {
-            lock_impact_graph_cache().insert(
-                self.path.clone(),
-                ImpactGraphCacheEntry {
-                    fingerprint,
-                    graph: cached_graph,
-                },
-            );
+            cache_graph(&self.path, fingerprint, cached_graph, true);
         } else {
             invalidate_impact_graph_cache(&self.path);
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    use crate::impact::{traverse_impact, traverse_impact_multi, ImpactQueryControls};
+    use std::{sync::atomic::Ordering, time::Instant};
+
+    fn controls() -> ImpactQueryControls {
+        ImpactQueryControls {
+            max_depth: 2,
+            max_edges: 64,
+            edge_types: None,
+        }
+    }
+
+    fn fixture(n: usize, degree: usize) -> Vec<ImpactGraphEdge> {
+        (0..n)
+            .flat_map(|i| {
+                (1..=degree).map(move |d| ImpactGraphEdge {
+                    source: format!("p{i}.rs"),
+                    target: format!("p{}.rs", (i + d) % n),
+                    kind: Some("import".into()),
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn adjacency_profile_matches_original_sparse_and_dense() {
+        for (n, degree) in [(4096, 2), (96, 95)] {
+            let graph = ParsedImpactGraph {
+                edges: fixture(n, degree),
+                ..Default::default()
+            };
+            let controls = controls();
+            let roots = (0..32).map(|i| format!("p{i}.rs")).collect::<Vec<_>>();
+            let start = Instant::now();
+            let original = roots
+                .iter()
+                .map(|root| traverse_impact(root, &graph.edges, &controls))
+                .collect::<Vec<_>>();
+            let old = start.elapsed();
+            let start = Instant::now();
+            let adjacency = graph.adjacency();
+            let build = start.elapsed();
+            let start = Instant::now();
+            let cached = roots
+                .iter()
+                .map(|root| {
+                    graph
+                        .adjacency()
+                        .traverse([root.as_str()], &graph.edges, &controls)
+                })
+                .collect::<Vec<_>>();
+            let warm = start.elapsed();
+            assert_eq!(original, cached);
+            let (count, bytes) = adjacency.storage();
+            assert_eq!(count, 2 * graph.edges.len());
+            assert_eq!(graph.builds.load(Ordering::Relaxed), 1);
+            println!("T23 n={n} edges={} original_us={} build_us={} warm_us={} slots={count} estimated_bytes={bytes}",graph.edges.len(),old.as_micros(),build.as_micros(),warm.as_micros());
+        }
+    }
+
+    #[test]
+    fn ordering_self_loops_duplicates_filters_and_multiple_roots() {
+        let mut edges = fixture(12, 5);
+        edges.push(edges[0].clone());
+        edges.push(ImpactGraphEdge {
+            source: "p2.rs".into(),
+            target: "p2.rs".into(),
+            kind: None,
+        });
+        edges[5].kind = Some("include".into());
+        edges.reverse();
+        let graph = ParsedImpactGraph {
+            edges,
+            ..Default::default()
+        };
+        let roots = vec!["p2.rs".to_string(), "p0.rs".into(), "missing".into()];
+        for max_depth in [0, 1, 3] {
+            for max_edges in [0, 1, 12, 100] {
+                for edge_types in [
+                    None,
+                    Some(std::collections::HashSet::from(["include".into()])),
+                ] {
+                    let controls = ImpactQueryControls {
+                        max_depth,
+                        max_edges,
+                        edge_types,
+                    };
+                    let old = traverse_impact_multi(&roots, &graph.edges, &controls);
+                    let new = graph.adjacency().traverse(
+                        roots.iter().map(String::as_str),
+                        &graph.edges,
+                        &controls,
+                    );
+                    assert_eq!(old, new);
+                }
+            }
+        }
+        assert_eq!(graph.adjacency().storage().0, 2 * graph.edges.len() - 1);
+    }
+
+    #[test]
+    fn concurrent_reads_share_one_build_and_release_replaced_snapshots() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = ImpactGraphStore::new(temp.path());
+        store.write_graph("repo", &fixture(16, 3), None)?;
+        store.evict();
+        let gate = std::sync::Barrier::new(8);
+        let graphs = std::thread::scope(|s| {
+            let threads = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        gate.wait();
+                        let graph = store.read_parsed_graph().unwrap();
+                        graph.adjacency();
+                        graph
+                    })
+                })
+                .collect::<Vec<_>>();
+            threads
+                .into_iter()
+                .map(|t| t.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert!(graphs.iter().all(|g| Arc::ptr_eq(g, &graphs[0])));
+        assert_eq!(graphs[0].builds.load(Ordering::Relaxed), 1);
+        let previous = Arc::downgrade(&graphs[0]);
+        drop(graphs);
+        assert!(previous.upgrade().is_some());
+        store.generation_published();
+        assert!(previous.upgrade().is_none());
+        for n in 3..20 {
+            let old = Arc::downgrade(&store.read_parsed_graph()?);
+            store.write_graph("repo", &fixture(n, 1), None)?;
+            assert!(old.upgrade().is_none());
+            let (result, diag) = store.traverse("p0.rs", &controls())?;
+            assert!(diag.is_none());
+            let graph = store.read_parsed_graph()?;
+            assert_eq!(graph.edges.len(), n);
+            assert_eq!(graph.builds.load(Ordering::Relaxed), 1);
+            assert_eq!(result, traverse_impact("p0.rs", &graph.edges, &controls()));
+        }
+        std::fs::remove_file(&store.path)?;
+        assert!(store.traverse("p0.rs", &controls()).is_err());
+        assert!(!store.cached());
         Ok(())
     }
 }

@@ -480,6 +480,7 @@ impl Indexer {
         file.persist(self.index_ready_path())?;
         *self.generation.lock() = g;
         fs::remove_file(self.pending_path())?;
+        crate::impact::ImpactGraphStore::new(self.state_dir()).generation_published();
         if let Some(store) = self.memory_sources.get() {
             if let Err(err) = store.refresh_sources(self, changed) {
                 warn!(target:"docdexd",error=?err,"memory source refresh deferred to recall");

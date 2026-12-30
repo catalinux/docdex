@@ -2,7 +2,7 @@
 
 **Sprint 1 · 27 decembrie 2026** · [Audit si dovezi pentru T01–T52](15-current-state-audit.md) · [Plan de consolidare](16-consolidation-plan.md) · [Pregatirea lansarii](17-release-readiness.md)
 
-**56 de taskuri.** 26 finalizate, 9 partiale, 11 neincepute si 10 amanate. Dintre cele 11 neincepute, doua provin din [comparatia cu proiectele GitHub](#estimarea-extensiilor). La schimbarea unui statut actualizeaza dovada, totalurile din README si planul de consolidare. Pastreaza rezultatele istorice ale auditului.
+**56 de taskuri.** 27 finalizate, 8 partiale, 11 neincepute si 10 amanate. Dintre cele 11 neincepute, doua provin din [comparatia cu proiectele GitHub](#estimarea-extensiilor). La schimbarea unui statut actualizeaza dovada, totalurile din README si planul de consolidare. Pastreaza rezultatele istorice ale auditului.
 
 Pentru T01–T52 pastram ID-urile, dependintele si estimarile initiale. Am precizat criteriile de acceptare dupa comparatia cu proiectele GitHub. Zilele includ cod, teste, review si documentatie pentru un inginer familiarizat cu proiectul. Caile Rust sunt relative la src.
 
@@ -51,7 +51,7 @@ P0 acopera etapele 0 si 1. P1 acopera etapele 2–5. T43–T46 sunt obligatorii 
 | T20 | Finalizat | T17, T19 | 3-5 | **Graf tipizat v3** · impact + index/impact | [Graf v3 separat](07-semantic-graph.md#t20-graf-separat), migrare explicita, relatii sintactice si proiectie v2. | Migrare JSON v1 si v2, roundtrip, cicluri, fisiere fara muchii si limite reproduc determinist rezultatul vechi. |
 | T21 | Neinceput | T20 | 3-5 | **Dependinte Vue** · symbols/vue + impact/parser | Reutilizeaza delimitarea SFC si resolverele JS/TS/SCSS. Include script setup, src, alias, import dinamic si stiluri. | Fixture Vue spre TS, Vue si SCSS verifica sensuri, linii si diagnostic explicit la expresii nerezolvate. |
 | T22 | Neinceput | T20 | 3-5 | **Graf de build** · impact + libs_source_resolver | Leaga package/workspace manifests, tsconfig paths si Cargo targets. Separa apartenenta de import. | Monorepo cu alias si doua pachete omonime nu traverseaza workspace-ul gresit. |
-| T23 | Partial | T03, T20 | 2-4 | **Index de adiacenta** · impact/store + traversal | Profileaza costul, apoi reutilizeaza listele ordonate pe snapshot daca merita. Evictie la schimbare si hibernare. | Compara cu traversarea originala pe grafuri rare si dense. Contorul arata o constructie per snapshot, fara crestere RAM necontrolata. |
+| T23 | Finalizat | T03, T20 | 2-4 | **Index de adiacenta** · impact/store + traversal | [Adiacenta ordonata pe snapshot](07-semantic-graph.md#t23-adiacenta). Paritate, cost si evacuare testate. | Compara cu traversarea originala pe grafuri rare si dense. Contorul arata o constructie per snapshot, fara crestere RAM necontrolata. |
 | T24 | Amanat | T18, T20 | 4-7 | **Import SCIP** · symbols + index | Importa offline documente si referinte TS, Python, C# cu versiune, radacina si digest validate. | Masoara precizie si recall pe fixtures etichetate. Respinge locatii externe sau revizii diferite. |
 | T25 | Amanat | T24 | 4-7 | **Adaptor LSP optional** · daemon + symbols | Contract pentru [definitii, referinte si implementari](07-semantic-graph.md#navigare-intre-simboluri), proces explicit permis, anulare, deadline si inchidere. Piloteaza TS si Rust. | Dezambiguizeaza metode omonime. Server fals lent, raspuns vechi si stop repetat lasa fallback sintactic si niciun proces orfan. |
 

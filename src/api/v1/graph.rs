@@ -269,8 +269,8 @@ pub(crate) async fn impact_graph_handler(
         }
     };
     let store = crate::impact::ImpactGraphStore::new(repo.indexer.state_dir());
-    let all_edges = match store.read_edges() {
-        Ok(edges) => edges,
+    let (traversal, diagnostics) = match store.traverse(&source, &controls) {
+        Ok(result) => result,
         Err(err) => {
             state.metrics.inc_error();
             if let Some(app) = err.downcast_ref::<AppError>() {
@@ -295,15 +295,6 @@ pub(crate) async fn impact_graph_handler(
         }
     };
 
-    let traversal = crate::impact::traverse_impact(&source, &all_edges, &controls);
-    let diagnostics = match store.read_diagnostics(&source) {
-        Ok(value) => value,
-        Err(err) => {
-            state.metrics.inc_error();
-            warn!(target: "docdexd", error = ?err, "impact diagnostics read failed");
-            None
-        }
-    };
     let mut response =
         crate::impact::build_impact_response(&repo_id, &source, traversal, &controls, diagnostics);
     if include_textual_references {

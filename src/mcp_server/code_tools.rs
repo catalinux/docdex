@@ -219,9 +219,7 @@ impl McpServer {
 
         let repo_id = crate::symbols::repo_id_for_root(self.indexer.repo_root())?;
         let store = ImpactGraphStore::new(self.indexer.state_dir());
-        let all_edges = store.read_edges()?;
-        let traversal = crate::impact::traverse_impact(&file, &all_edges, &controls);
-        let diagnostics = store.read_diagnostics(&file).ok().flatten();
+        let (traversal, diagnostics) = store.traverse(&file, &controls)?;
         let mut response = crate::impact::build_impact_response(
             &repo_id,
             &file,

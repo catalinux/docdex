@@ -63,8 +63,13 @@ pub fn expand_impact_from_diff_files(
     controls: &ImpactQueryControls,
 ) -> Result<ImpactExpansionResult> {
     let store = ImpactGraphStore::new(state_dir);
-    let edges = store.read_edges()?;
-    Ok(expand_impact_from_edges(diff_files, &edges, controls))
+    let sources = normalize_diff_sources(diff_files);
+    let traversal = store.traverse_roots(sources.iter().map(String::as_str), controls)?;
+    Ok(ImpactExpansionResult {
+        sources,
+        edges: traversal.edges,
+        truncated: traversal.truncated,
+    })
 }
 
 pub fn expand_impact_from_edges(
@@ -147,19 +152,66 @@ pub fn traverse_impact_multi(
     traverse_impact_roots(roots.iter().map(String::as_str), all_edges, controls)
 }
 
+/// Sorted incident edge positions, owned by exactly one immutable snapshot.
+#[derive(Debug)]
+pub(super) struct Adjacency {
+    positions: HashMap<Box<str>, Box<[usize]>>,
+}
+
+impl Adjacency {
+    pub(super) fn build(edges: &[ImpactGraphEdge]) -> Self {
+        let mut positions = HashMap::<&str, Vec<usize>>::new();
+        for (i, e) in edges.iter().enumerate() {
+            positions.entry(&e.source).or_default().push(i);
+            if e.target != e.source {
+                positions.entry(&e.target).or_default().push(i);
+            }
+        }
+        let positions = positions
+            .into_iter()
+            .map(|(node, mut list)| {
+                list.sort_unstable_by_key(|i| &edges[*i]);
+                (Box::from(node), list.into_boxed_slice())
+            })
+            .collect();
+        Self { positions }
+    }
+
+    pub(super) fn traverse<'a>(
+        &self,
+        roots: impl IntoIterator<Item = &'a str>,
+        edges: &[ImpactGraphEdge],
+        controls: &ImpactQueryControls,
+    ) -> ImpactTraversalResult {
+        traverse_ordered(roots, edges, controls, |node| {
+            std::borrow::Cow::Borrowed(
+                self.positions
+                    .get(node)
+                    .map(AsRef::as_ref)
+                    .unwrap_or_default(),
+            )
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn storage(&self) -> (usize, usize) {
+        let count = self.positions.values().map(|v| v.len()).sum::<usize>();
+        let bytes = self.positions.keys().map(|k| k.len()).sum::<usize>()
+            + count * std::mem::size_of::<usize>()
+            + self.positions.capacity() * std::mem::size_of::<(Box<str>, Box<[usize]>)>();
+        (count, bytes)
+    }
+}
+
+fn edge_sort_key(edge: &ImpactGraphEdge) -> (&str, &str, Option<&str>) {
+    (&edge.source, &edge.target, edge.kind.as_deref())
+}
+
 fn traverse_impact_roots<'a>(
     roots: impl IntoIterator<Item = &'a str>,
     all_edges: &[ImpactGraphEdge],
     controls: &ImpactQueryControls,
 ) -> ImpactTraversalResult {
-    fn edge_sort_key(edge: &ImpactGraphEdge) -> (&str, &str, Option<&str>) {
-        (
-            edge.source.as_str(),
-            edge.target.as_str(),
-            edge.kind.as_deref(),
-        )
-    }
-
     fn incident_edges(
         node: &str,
         all_edges: &[ImpactGraphEdge],
@@ -188,6 +240,17 @@ fn traverse_impact_roots<'a>(
         incoming.entry(edge.target.as_str()).or_default().push(idx);
     }
 
+    traverse_ordered(roots, all_edges, controls, |node| {
+        std::borrow::Cow::Owned(incident_edges(node, all_edges, &outgoing, &incoming))
+    })
+}
+
+fn traverse_ordered<'a, 'b>(
+    roots: impl IntoIterator<Item = &'a str>,
+    all_edges: &[ImpactGraphEdge],
+    controls: &ImpactQueryControls,
+    incident_edges: impl Fn(&str) -> std::borrow::Cow<'b, [usize]>,
+) -> ImpactTraversalResult {
     let mut seen_edges: HashSet<(&str, &str, Option<&str>)> = HashSet::new();
     let mut result: Vec<ImpactGraphEdge> = Vec::new();
     let mut hard_truncated = false;
@@ -214,8 +277,8 @@ fn traverse_impact_roots<'a>(
     while let Some((node, depth)) = queue.pop_front() {
         if depth >= controls.max_depth {
             if depth == controls.max_depth && !hard_truncated {
-                let incident = incident_edges(node.as_str(), all_edges, &outgoing, &incoming);
-                for edge_idx in incident {
+                let incident = incident_edges(&node);
+                for &edge_idx in incident.iter() {
                     let edge = &all_edges[edge_idx];
                     if !edge_kind_matches(edge, &controls.edge_types) {
                         filter_truncated = filter_truncated || controls.edge_types.is_some();
@@ -234,9 +297,9 @@ fn traverse_impact_roots<'a>(
             continue;
         }
 
-        let incident = incident_edges(node.as_str(), all_edges, &outgoing, &incoming);
+        let incident = incident_edges(&node);
 
-        for edge_idx in incident {
+        for &edge_idx in incident.iter() {
             let edge = &all_edges[edge_idx];
             if !edge_kind_matches(edge, &controls.edge_types) {
                 filter_truncated = filter_truncated || controls.edge_types.is_some();

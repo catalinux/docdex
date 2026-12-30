@@ -32,6 +32,14 @@ Acoperirea este sintactica in fisierul selectat. Numele identice pot ascunde alt
 
 T20 distinge definitia, referinta, implementarea si apelul. T35 foloseste aceste relatii pentru navigare. Pentru o selectie ambigua afiseaza candidatii cu ID, cale, semnatura si interval. Incarca la cerere doar corpul ales, dupa reverificarea accesului si a generatiei. T25 completeaza datele sintactice unde serverul de limbaj poate confirma implementarea. Verifica doua tipuri cu aceeasi metoda si o interfata cu mai multe implementari. [Serena](https://github.com/oraios/serena/blob/main/src/serena/tools/symbol_tools.py#L73) ofera un exemplu de selectie si extindere la cerere.
 
+### T23 adiacenta
+
+[ImpactGraphStore](../../src/impact/store.rs) partajeaza un snapshot imuabil pe calea de stare a proiectului si worktree-ului. Primul apel construieste listele ordonate de pozitii, cu o pozitie pentru bucla si doua pentru celelalte muchii. HTTP, CLI, MCP si extinderea unui diff refolosesc listele. Diagnosticul si traversarea unei radacini provin din acelasi snapshot. Traversarea directa pe un vector de muchii ramane referinta pentru comparatie.
+
+O scriere inlocuieste snapshot-ul. Schimbarea generatiei elimina adiacenta deja folosita. La stergere, demontare sau hibernare se elibereaza intrarea din cache. Cititorii activi isi pot termina traversarea. Limita globala este de 32 de snapshot-uri, cu evacuarea celui folosit cel mai demult. Costul este proportional cu marimea grafurilor retinute. La modificari externe ale JSON-ului, mecanismul existent de detectie foloseste dimensiunea si data modificarii.
+
+[Masuratorile si limitele probei](18-weekly-plan.md#t23-adiacenta-pe-snapshot) sunt locale. T43 ramane responsabil de memoria procesului pe proiecte mari.
+
 ## Ordinea integrarii
 
 Incarca v1 prin migratorul existent, citeste v2, genereaza v3 separat, compara proiectia veche pe aceleasi radacini. Campurile de provenienta necunoscute nu primesc incredere artificiala. Foloseste adaptor semantic numai daca este activ, autorizat si la acelasi snapshot. Daca un resolver lipseste, conserva dovezile sintactice si declara lipsa. Cache-ul de adiacenta foloseste repo, overlay si generatie, cu evictie la revocare si hibernare.

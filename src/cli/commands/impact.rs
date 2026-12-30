@@ -140,21 +140,13 @@ pub async fn run_graph(
 
     let repo_id = symbols::repo_id_for_root(&repo_root)?;
     let store = ImpactGraphStore::new(index_config.state_dir());
-    let all_edges = store.read_edges()?;
     let controls = ImpactQueryControlsRaw {
         max_edges,
         max_depth,
         edge_types: parse_edge_types(edge_types),
     }
     .validate()?;
-    let traversal = crate::impact::traverse_impact(&file, &all_edges, &controls);
-    let diagnostics = match store.read_diagnostics(&file) {
-        Ok(value) => value,
-        Err(err) => {
-            eprintln!("impact diagnostics unavailable: {err}");
-            None
-        }
-    };
+    let (traversal, diagnostics) = store.traverse(&file, &controls)?;
     let mut response =
         crate::impact::build_impact_response(&repo_id, &file, traversal, &controls, diagnostics);
     if include_textual_references {

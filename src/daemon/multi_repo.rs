@@ -324,6 +324,7 @@ impl RepoManager {
         let runtime = entry_guard.runtime.clone();
         repos.remove(&runtime.repo_id);
         legacy_repos.remove(&runtime.legacy_repo_id);
+        crate::impact::ImpactGraphStore::new(runtime.indexer.state_dir()).evict();
         drop(entry_guard);
         drop(legacy_repos);
         drop(repos);
@@ -456,6 +457,7 @@ impl RepoManager {
         let watcher = entry.watcher.take();
         repos.remove(&candidate.repo_id);
         legacy_repos.remove(&legacy_id);
+        crate::impact::ImpactGraphStore::new(entry.runtime.indexer.state_dir()).evict();
         drop(entry);
         drop(legacy_repos);
         drop(repos);
@@ -1259,6 +1261,19 @@ mod tests {
             Duration::from_secs(1),
         );
         let mount = manager.mount_repo(repo.path()).expect("mount repo");
+        let graph = crate::impact::ImpactGraphStore::new(mount.repo.indexer.state_dir());
+        graph.write_graph(&mount.repo.repo_id, &[], None).unwrap();
+        graph
+            .traverse(
+                "README.md",
+                &crate::impact::ImpactQueryControls {
+                    max_edges: 10,
+                    max_depth: 1,
+                    edge_types: None,
+                },
+            )
+            .unwrap();
+        assert!(graph.cached());
         let entry = manager
             .repos
             .read()
@@ -1284,6 +1299,7 @@ mod tests {
         .await
         .expect("idle runtime should hibernate after owners exit");
         assert!(manager.repos.read().is_empty());
+        assert!(!graph.cached());
     }
 
     #[tokio::test]

@@ -6,7 +6,7 @@ Obiectivul imediat este ca un agent sa recupereze informatia actuala din repo-ul
 
 ## Efort ramas pana la 1.0
 
-**Dupa T20** raman **49–91 zile-inginer**, inclusiv 4–6 zile pentru T55. Din estimarea de 57–105 zile la `51a4545` am scazut 8–14 zile pentru T27, T28 si T20. Nucleul are 24 de taskuri finalizate, 9 partiale (16–33 zile) si 9 neincepute (27–47 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 45–85 zile. Estimarea include T35 suspendat. Tabelul initial ramane reperul de la `3fecffd`.
+**Dupa T23** raman **48–88 zile-inginer**, inclusiv 4–6 zile pentru T55. Din estimarea de 57–105 zile la `51a4545` am scazut 9–17 zile pentru T27, T28, T20 si T23. Nucleul are 25 de taskuri finalizate, 8 partiale (15–30 zile) si 9 neincepute (27–47 zile). Cu 2–5 zile pentru C4, nucleul insumeaza 44–82 zile. Estimarea include T35 suspendat. Tabelul initial ramane reperul de la `3fecffd`.
 
 **27 decembrie 2026 · cod la `3fecffd` si [backlog-ul de lucru](13-implementation-backlog.md).** Estimarea ajunge pana la decizia T46, inclusiv candidatul si verificarile de lansare. Pentru ordinea initiala, cu T54, T53 si T55 inainte de 1.0, estimarea initiala a fost de **aproximativ 114 zile-inginer**. Acesta este mijlocul intervalului de 80–147 zile, rotunjit pentru planificare.
 
@@ -56,7 +56,6 @@ T14 si T15 apar in `4d00743`, T47 in `28cf40c`. T06 incepe in `71b5c3c` pe 12 de
 
 | ID | Zile ramase | Lucrare ramasa dupa probele disponibile |
 |---|---:|---|
-| T23 | 1–3 | Exista cache pentru graf. Masoara adiacenta, reutilizarea pe generatie, memoria si evacuarea. |
 | T29 | 2–3 | Exista inlocuirea faptelor. Verifica atomicitatea, conflictele concurente, reluarea si revenirea. |
 | T30 | 1–3 | Exista operatii pe straturile de memorie. Verifica retragerea deciziilor din toate proiectiile, cache-urile si exporturile. |
 | T31 | 3–5 | Exista diff si traversare. Completeaza traseele intre simboluri si valideaza impactul pe ambele revizii. |

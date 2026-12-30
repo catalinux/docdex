@@ -136,6 +136,19 @@ Pe Windows au trecut 100 de teste Rust selectate si 9 integrari din sase suite. 
 
 Pe Windows au trecut 49 de teste Rust selectate si 15 integrari pentru indexarea grafului, migrare si simboluri. [Testele v3](../../src/impact/typed.rs) compara JSON-ul proiectat cu raspunsul vechi pentru 2 versiuni × 3 radacini × 3 configuratii, inclusiv ciclu, nod izolat, diagnostice, limita si filtru. Roundtrip-ul este stabil. Proba Rust distinge definitia, referinta, apelul, doua implementari si doua metode omonime. O editare fara reindexare retrage relatiile sintactice ale fisierului.
 
+### T23 adiacenta pe snapshot
+
+Windows, profil Rust de test, 32 de radacini, adancime 2, maximum 64 de muchii. Inaintea schimbarii, aceleasi traversari au durat 300,763 ms si 139,841 ms. Tabelul compara ambele variante in aceeasi rulare a testului `adjacency_profile_matches_original_sparse_and_dense`. Timpii sunt totaluri in milisecunde fara I/O, parsare sau transport.
+
+| Graf sintetic | Noduri | Muchii | Original | Constructie unica | 32 cu index cald | Adiacenta estimata |
+|---|---:|---:|---:|---:|---:|---:|
+| Rar | 4.096 | 8.192 | 327,777 | 8,334 | 0,975 | 392.106 B |
+| Dens | 96 | 9.120 | 140,107 | 12,768 | 4,556 | 150.070 B |
+
+Cele patru probe selectate au trecut. Rezultatele si trunchierea coincid inclusiv pentru filtre, cicluri, duplicate, bucle si radacini multiple. Opt cititori concurenti au construit o singura adiacenta. Referintele slabe confirma eliberarea dupa schimbarea generatiei si 17 inlocuiri. Testul de hibernare verifica evacuarea. Estimarea include caile, pozitiile si capacitatea tabelului, fara metadatele alocatorului sau RSS. Duratele sunt observatii locale, fara prag de timp in CI.
+
+Verificarea comuna T27, T28, T20 si T23 pe Windows a trecut cu 1.046 de teste Rust de biblioteca in regimul implicit, 63 de teste de integrare din 22 de suite si 213 evaluari Python fara omisiuni. Au trecut si `test_vue_search.py`, `test_vue_scripts.py`, `test_system_contracts.py`, formatarea si verificarea diff-ului. Proba de rollback a detectat initial o scriere la citire, corectata in T27 si reverificata pe ambele generatii. Linux si CI raman neverificate pentru aceasta serie locala.
+
 ## Calendar
 
 Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in paralel. In aceeasi celula, sageata indica ordinea. Un task dependent incepe pe revizia integrata si verificata a predecesorului. Datele sunt tinte de finalizare.
