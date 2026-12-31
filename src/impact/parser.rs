@@ -569,43 +569,31 @@ fn collect_js_ts_imports(
                 }),
             ));
         }
-        "variable_declarator" => {
-            if let Some(name_node) = node.child_by_field_name("name") {
-                if name_node.kind() == "identifier" {
-                    if let Some(value_node) = node.child_by_field_name("value") {
-                        let eval = static_string_eval_with_resolver(content, value_node, &|id| {
+        "variable_declarator" | "assignment_expression" | "augmented_assignment_expression" => {
+            let declaration = node.kind() == "variable_declarator";
+            let (lhs, rhs) = if declaration {
+                ("name", "value")
+            } else {
+                ("left", "right")
+            };
+            if let Some(name) = node
+                .child_by_field_name(lhs)
+                .filter(|n| n.kind() == "identifier")
+                .and_then(|n| node_text(content, n))
+            {
+                let value = node
+                    .child_by_field_name(rhs)
+                    .filter(|_| declaration || assignment_operator_is_eq(content, node))
+                    .map(|right| {
+                        static_string_eval_with_resolver(content, right, &|id| {
                             bindings.get(id).cloned()
-                        });
-                        if is_meaningful_eval(&eval) {
-                            if let Some(name) = node_text(content, name_node)
-                                .map(|text| text.trim().to_string())
-                                .filter(|text| !text.is_empty())
-                            {
-                                bindings.insert(name, eval);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        "assignment_expression" => {
-            if assignment_operator_is_eq(content, node) {
-                if let Some(left) = node.child_by_field_name("left") {
-                    if left.kind() == "identifier" {
-                        if let Some(right) = node.child_by_field_name("right") {
-                            let eval = static_string_eval_with_resolver(content, right, &|id| {
-                                bindings.get(id).cloned()
-                            });
-                            if is_meaningful_eval(&eval) {
-                                if let Some(name) = node_text(content, left)
-                                    .map(|text| text.trim().to_string())
-                                    .filter(|text| !text.is_empty())
-                                {
-                                    bindings.insert(name, eval);
-                                }
-                            }
-                        }
-                    }
+                        })
+                    })
+                    .filter(is_meaningful_eval);
+                if let Some(value) = value {
+                    bindings.insert(name.to_owned(), value);
+                } else {
+                    bindings.remove(name);
                 }
             }
         }

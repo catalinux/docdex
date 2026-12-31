@@ -125,6 +125,20 @@ pub(in crate::impact) fn vue_edges(
 }
 
 #[test]
+fn vue_forgets_reassigned_import_paths() -> anyhow::Result<()> {
+    let repo = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    std::fs::write(repo.path().join("Old.vue"), "<template/>")?;
+    let source = "<script setup>\nlet name='./Old.vue';\nname=pick();\nimport(name);\n</script>";
+    let (result, _) = vue_edges(repo.path(), state.path(), "App.vue", source);
+    assert!(result.edges.is_empty(), "{:?}", result.edges);
+    let diag = result.diagnostics.unwrap();
+    assert_eq!(diag.unresolved_imports_total, 1);
+    assert!(diag.unresolved_imports_sample[0].contains("line 4"));
+    Ok(())
+}
+
+#[test]
 fn vue_graph_preserves_locations_and_workspace_boundaries() -> anyhow::Result<()> {
     use crate::index::{IndexConfig, Indexer};
     let repo = tempfile::tempdir()?;
