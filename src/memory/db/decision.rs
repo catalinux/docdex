@@ -100,13 +100,20 @@ impl Decision {
                 "decision target is stale"
             );
             if let Some(group) = previous["dispute_members"].as_array() {
-                ensure!(
-                    self.action != Action::Dispute
-                        && group.iter().all(|v| v
-                            .as_str()
-                            .is_some_and(|s| self.targets.iter().any(|id| id == s))),
-                    "resolve the complete dispute"
-                );
+                ensure!(self.action != Action::Dispute, "target already disputed");
+                // An explicit deletion leaves the historical group intact.
+                // All surviving members still have to be resolved together.
+                for member in group {
+                    let member = member.as_str().context("invalid dispute member")?;
+                    if !self.targets.iter().any(|target| target == member) {
+                        let exists: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM memories WHERE id=?1)",
+                            [member],
+                            |row| row.get(0),
+                        )?;
+                        ensure!(!exists, "resolve the complete dispute");
+                    }
+                }
             }
             if self.action == Action::Dispute {
                 ensure!(
@@ -166,6 +173,35 @@ mod tests {
         assert!(Decision::parse(&request("a", "dispute", &ids)).is_err());
         assert!(Decision::parse(&request("b", "dispute", &ids[..127])).is_ok());
         assert!(Decision::parse(&request("c", "supersede", &ids)).is_ok());
+    }
+
+    #[test]
+    fn resolution_requires_only_surviving_dispute_members() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = MemoryStore::new(dir.path());
+        let a = store.store("A", &VECTOR, json!({}), 10)?.0;
+        let b = store.store("B", &VECTOR, json!({}), 11)?.0;
+        let c = store
+            .store("C", &VECTOR, request("conflict", "dispute", &[a, b]), 20)?
+            .0;
+        assert!(store.delete(&b.to_string())?);
+        assert!(current(&store)?.is_empty());
+        assert!(store
+            .store(
+                "partial",
+                &VECTOR,
+                request("partial", "supersede", &[a]),
+                21
+            )
+            .is_err());
+        store.store(
+            "resolved",
+            &VECTOR,
+            request("resolved", "supersede", &[a, c]),
+            22,
+        )?;
+        assert_eq!(current(&store)?, ["resolved"]);
+        Ok(())
     }
 
     #[test]

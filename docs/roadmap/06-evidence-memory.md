@@ -50,7 +50,7 @@ La recall, continutul de pe disc trebuie sa corespunda indexului si dovezii T27,
 
 La salvarea unui fapt de proiect, `metadata.memory_decision` poate contine `{"id":"review-17","action":"dispute","author":"reviewer","reason":"rezultate incompatibile","targets":["<UUID>"]}`. Autorul este declarat de client. ID-ul cererii este local bazei. La repetarea aceluiasi text si acelorasi metadate primesti ID-ul si ora initiala, chiar si dupa compactare. O cerere diferita cu acelasi ID este respinsa.
 
-- `dispute` pastreaza ambele afirmatii in istoric si le exclude din vederea curenta. Decizia ulterioara trebuie sa includa tot grupul.
+- `dispute` pastreaza afirmatiile in istoric si le exclude din vederea curenta. Dupa stergerea explicita a unui membru, disputa ramane deschisa. Decizia ulterioara trebuie sa includa toti membrii care mai exista.
 - `supersede` inchide tintele si introduce faptul ales. `retract` inchide tintele si pastreaza doar o nota istorica. Timpul deciziei da inceputul efectului. O revenire explicita afirma din nou faptul corect, fara rescrierea trecutului.
 - Foloseste schema v2, fara interval manual ori supersedes simultan. Tintele inexistente, inchise ori mai noi decat decizia anuleaza tranzactia. Scrierea clasica ramane disponibila pentru fapte fara conflict deschis.
 - Compactarea explicita poate elimina textul si vectorii faptelor inchise. Istoricul temporal al textelor eliminate nu se mai poate reconstrui. Tabela `memory_decisions` pastreaza cheia, digestul, ID-urile, autorul, motivul si ora, fara textul faptului. Nu include secrete in motiv. Disputele deschise sunt excluse de la compactare si curatarea automata. Propagarea in proiectiile externe apartine T30.
