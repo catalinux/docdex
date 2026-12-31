@@ -1,6 +1,7 @@
 //! Explicit decisions use a request key scoped to this repository database.
 //! Replay is checked before observing new evidence or changing any facts.
 use super::*;
+use crate::error::{AppError, ERR_REPO_STATE_MISMATCH};
 use anyhow::ensure;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -21,6 +22,10 @@ pub(super) struct Decision {
     author: String,
     reason: String,
     targets: Vec<String>,
+}
+
+fn conflict(message: &'static str) -> AppError {
+    AppError::new(ERR_REPO_STATE_MISMATCH, message)
 }
 
 impl Decision {
@@ -78,29 +83,47 @@ impl Decision {
             )
             .optional()?;
         if let Some((saved, id, time)) = replay {
-            ensure!(saved == digest, "decision key reused for different content");
+            // Older MCP writes did not add the server-owned repoId field.
+            if saved != digest {
+                let mut legacy = metadata.clone();
+                if let Some(fields) = legacy.as_object_mut() {
+                    fields.remove("repoId");
+                }
+                let prior = hex::encode(Sha256::digest(serde_json::to_vec(&(content, legacy))?));
+                ensure!(
+                    saved == prior,
+                    conflict("decision key reused for different content")
+                );
+            }
             return Ok(Some((Uuid::parse_str(&id)?, time)));
         }
 
         for id in &self.targets {
-            let (raw, created): (String, i64) = tx
+            // A deleted initiator must not erase the time at which a dispute opened.
+            let (raw, last_change): (String, i64) = tx
                 .query_row(
-                    "SELECT metadata,created_at FROM memories WHERE id=?1",
+                    "SELECT metadata,MAX(created_at,COALESCE(
+                        (SELECT MAX(recorded_at_ms) FROM memory_corrections WHERE old_id=?1),
+                        created_at)) FROM memories WHERE id=?1",
                     [id],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
-                .context("decision target unavailable")?;
+                .optional()?
+                .ok_or_else(|| conflict("decision target unavailable"))?;
             let mut previous: Value = serde_json::from_str(&raw)?;
             ensure!(
-                created <= now
+                last_change <= now
                     && previous.is_object()
                     && !metadata_is_superseded(&previous)
                     && previous["status"] != "retracted"
                     && previous["status"] != "superseded",
-                "decision target is stale"
+                conflict("decision target is stale")
             );
             if let Some(group) = previous["dispute_members"].as_array() {
-                ensure!(self.action != Action::Dispute, "target already disputed");
+                ensure!(
+                    self.action != Action::Dispute,
+                    conflict("target already disputed")
+                );
                 // An explicit deletion leaves the historical group intact.
                 // All surviving members still have to be resolved together.
                 for member in group {
@@ -111,14 +134,14 @@ impl Decision {
                             [member],
                             |row| row.get(0),
                         )?;
-                        ensure!(!exists, "resolve the complete dispute");
+                        ensure!(!exists, conflict("resolve the complete dispute"));
                     }
                 }
             }
             if self.action == Action::Dispute {
                 ensure!(
                     previous["status"] != "disputed" && previous["status"] != "contradictory",
-                    "target already disputed"
+                    conflict("target already disputed")
                 );
                 let mut group = self.targets.clone();
                 group.push(new_id.to_string());
@@ -173,6 +196,40 @@ mod tests {
         assert!(Decision::parse(&request("a", "dispute", &ids)).is_err());
         assert!(Decision::parse(&request("b", "dispute", &ids[..127])).is_ok());
         assert!(Decision::parse(&request("c", "supersede", &ids)).is_ok());
+    }
+
+    #[test]
+    fn legacy_mcp_decision_replays_with_injected_repo_identity() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = MemoryStore::new(dir.path());
+        let a = store.store("A", &VECTOR, json!({}), 10)?.0;
+        let original = request("replace", "supersede", &[a]);
+        let saved = store.store("B", &VECTOR, original.clone(), 20)?;
+        let mut retry = crate::memory::inject_repo_metadata(original, "repo");
+        assert_eq!(store.store("B", &VECTOR, retry.clone(), 30)?, saved);
+        retry["memory_decision"]["reason"] = json!("changed");
+        assert!(store.store("B", &VECTOR, retry, 40).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn resolution_cannot_predate_a_deleted_dispute_initiator() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = MemoryStore::new(dir.path());
+        let a = store
+            .store_with_validity("A", &VECTOR, json!({}), 10, Some(10), None)?
+            .0;
+        let b = store
+            .store("B", &VECTOR, request("open", "dispute", &[a]), 30)?
+            .0;
+        assert!(store.delete(&b.to_string())?);
+        let resolve = request("close", "supersede", &[a]);
+        assert!(store.store("C", &VECTOR, resolve.clone(), 20).is_err());
+        assert_eq!(store.memories_at(25, 40, 5)?[0].content, "A");
+        assert!(current(&store)?.is_empty());
+        store.store("C", &VECTOR, resolve, 40)?;
+        assert_eq!(current(&store)?, ["C"]);
+        Ok(())
     }
 
     #[test]

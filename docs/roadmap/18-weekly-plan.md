@@ -169,6 +169,8 @@ Verificare comuna pe Windows pentru T22, T21, T29 si T37, pornind de la `7fb02d7
 
 **Review dupa `874c4f7`.** Am reprodus si corectat patru cazuri. Un alias TS fara destinatie ascundea un pachet local, o reasignare dinamica pastra importul Vue anterior, stergerea unui membru bloca rezolvarea disputei, iar `capsule: null` activa raspunsul obisnuit de wakeup. Pe Windows au trecut 1.055 de teste Rust de biblioteca, 57 de integrare din 12 suite si 213 teste Python. Cele trei probe de performanta marcate `ignored` nu au rulat.
 
+**Review dupa `9fe9fc2`.** Am reprodus trei probleme. Importurile dinamice Vue preluau variabile din alte functii, o rezolvare putea preceda disputa dupa stergerea afirmatiei care a deschis-o, iar reluarea aceleiasi decizii intre HTTP si MCP esua. Testele acopera ambele sensuri de reluare si compatibilitatea cu deciziile MCP fara `repoId`. Pe Windows au trecut 1.058 de teste Rust de biblioteca, 58 de integrare din 12 suite si 213 teste Python. Cele trei probe de performanta marcate `ignored` nu au rulat.
+
 ## Calendar
 
 Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in paralel. In aceeasi celula, sageata indica ordinea. Un task dependent incepe pe revizia integrata si verificata a predecesorului. Datele sunt tinte de finalizare.

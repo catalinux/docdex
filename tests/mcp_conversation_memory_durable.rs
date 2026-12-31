@@ -100,6 +100,86 @@ fn parse_tool_result(body: &Value) -> Result<Value, Box<dyn Error>> {
 }
 
 #[test]
+fn memory_decision_replays_across_http_and_mcp() -> Result<(), Box<dyn Error>> {
+    let repo = TempDir::new()?;
+    let state = TempDir::new()?;
+    let home = TempDir::new()?;
+    let mock = MockOllama::spawn()?.ok_or("mock embedder unavailable")?;
+    write_repo(repo.path())?;
+    write_config(
+        home.path(),
+        &home.path().join(".docdex/state"),
+        &mock.base_url,
+    )?;
+    let port = pick_free_port().ok_or("no free port")?;
+    let host = "127.0.0.1";
+    let _server = ServerHarness::spawn(
+        state.path(),
+        home.path(),
+        repo.path(),
+        host,
+        port,
+        &mock.base_url,
+    )?;
+    let client = Client::builder().timeout(Duration::from_secs(5)).build()?;
+    let send = |path: &str, body: &Value| {
+        client
+            .post(format!("http://{host}:{port}/v1/{path}"))
+            .json(body)
+            .send()
+    };
+    let http = |body: &Value| {
+        send("memory/store", body)?
+            .error_for_status()?
+            .json::<Value>()
+    };
+    let mcp = |body: &Value| -> Result<Value, Box<dyn Error>> {
+        parse_tool_result(
+            &send(
+                "mcp",
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"docdex_memory_save","arguments":body}}),
+            )?
+            .error_for_status()?
+            .json()?,
+        )
+    };
+    let old = http(&json!({"text":"first"}))?;
+    let request = |key: &str, target: &Value| {
+        json!({"text":key,"metadata":{"memory_decision":{
+            "id":key,"author":"reviewer","reason":"verified","action":"supersede","targets":[target["id"]]
+        }}})
+    };
+    let first = request("second", &old);
+    let saved = http(&first)?;
+    assert_eq!(mcp(&first)?, saved);
+    let next = request("third", &saved);
+    let latest = mcp(&next)?;
+    assert_eq!(http(&next)?, latest);
+    let mut invalid = next.clone();
+    invalid["metadata"]["memory_decision"]["author"] = json!("");
+    assert_eq!(
+        send("memory/store", &invalid)?.status(),
+        reqwest::StatusCode::BAD_REQUEST
+    );
+    let mut conflict = next.clone();
+    conflict["text"] = json!("different");
+    assert_eq!(
+        send("memory/store", &conflict)?.status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    let page: Value = send(
+        "memory/recall",
+        &json!({"query":"third","current_only":true}),
+    )?
+    .error_for_status()?
+    .json()?;
+    assert_eq!(page["results"].as_array().unwrap().len(), 1);
+    assert_eq!(page["results"][0]["content"], "third");
+    Ok(())
+}
+
+#[test]
 fn recall_keeps_history_optional_across_transports() -> Result<(), Box<dyn Error>> {
     let repo = TempDir::new()?;
     let state = TempDir::new()?;

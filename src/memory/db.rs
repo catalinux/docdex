@@ -155,7 +155,12 @@ impl MemoryStore {
         let _file_lock = self.lock_exclusive()?;
         let id = Uuid::new_v4();
         let embedding_blob = encode_embedding(embedding);
-        let decision = decision::Decision::parse(&metadata)?;
+        let decision = decision::Decision::parse(&metadata).map_err(|_| {
+            crate::error::AppError::new(
+                crate::error::ERR_INVALID_ARGUMENT,
+                "invalid memory decision",
+            )
+        })?;
         let (mut metadata, supersedes) = normalize_supersedes_metadata(metadata, created_at_ms);
         let (mut conn, _) = self.open_connection(Some(embedding.len()))?;
         let tx = conn.transaction()?;
@@ -164,7 +169,10 @@ impl MemoryStore {
         if let Some(decision) = decision {
             anyhow::ensure!(
                 temporal && valid_from_ms.is_none() && valid_to_ms.is_none(),
-                "memory decisions require schema v2 and take effect at recording time"
+                crate::error::AppError::new(
+                    crate::error::ERR_INVALID_ARGUMENT,
+                    "memory decisions require schema v2 and take effect at recording time"
+                )
             );
             if let Some(saved) = decision.record(&tx, &mut metadata, content, id, recorded_at_ms)? {
                 return Ok(saved);

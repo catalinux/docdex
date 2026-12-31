@@ -43,6 +43,11 @@ impl McpServer {
             &embedding.model,
             Some(embedding.embedding.len()),
         );
+        let metadata = if metadata.get("memory_decision").is_some() {
+            crate::memory::inject_repo_metadata(metadata, &self.repo_id)
+        } else {
+            metadata
+        };
         let store = memory.store.clone();
         let text_owned = text.to_string();
         let stored = tokio::task::spawn_blocking(move || {
