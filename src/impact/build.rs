@@ -171,9 +171,12 @@ pub(super) fn resolve(
                 })
                 .max_by_key(|t| t.0);
             if let Some((_, capture, targets)) = best {
-                return targets.as_array()?.iter().find_map(|t| {
+                // A wildcard alias can match a package name without supplying a file.
+                if let Some(dest) = targets.as_array()?.iter().find_map(|t| {
                     resolve_in(base.join(t.as_str()?.replace('*', capture)), boundary)
-                });
+                }) {
+                    return Some(dest);
+                }
             }
         }
         if opts["baseUrl"].is_string() {
@@ -213,14 +216,6 @@ fn link(
     relation: Relation,
     path: &Path,
 ) {
-    if graph
-        .relations
-        .iter()
-        .rev()
-        .any(|e| e.relation == relation && e.source == source && e.target == target)
-    {
-        return;
-    }
     graph.relations.push(RelationEvidence {
         source,
         target,
@@ -248,7 +243,9 @@ pub(super) fn enrich(graph: &mut ImpactGraphV3, root: &Path, file: &str) {
         return;
     }
     let id = format!("package:{}", key(&path));
-    graph.nodes.insert(id.clone(), GraphNode::Package);
+    // The index visits each selected file once. Emit shared edges only when
+    // their package or target first appears, without rescanning all relations.
+    let first_package = graph.nodes.insert(id.clone(), GraphNode::Package).is_none();
     link(
         graph,
         format!("file:{file}"),
@@ -257,7 +254,10 @@ pub(super) fn enrich(graph: &mut ImpactGraphV3, root: &Path, file: &str) {
         &path,
     );
     let dir = path.parent().unwrap();
-    if let Some((ws, v)) = workspace(&root, file, name) {
+    if let Some((ws, v)) = first_package
+        .then(|| workspace(&root, file, name))
+        .flatten()
+    {
         if ws != path
             && dir
                 .strip_prefix(ws.parent().unwrap())
@@ -290,7 +290,13 @@ pub(super) fn enrich(graph: &mut ImpactGraphV3, root: &Path, file: &str) {
             continue;
         }
         let target = format!("target:{}:{kind}:{file}", key(&path));
-        graph.nodes.insert(target.clone(), GraphNode::BuildTarget);
+        if graph
+            .nodes
+            .insert(target.clone(), GraphNode::BuildTarget)
+            .is_some()
+        {
+            continue;
+        }
         link(graph, id.clone(), target.clone(), Relation::Builds, &path);
         link(
             graph,
@@ -326,7 +332,7 @@ mod tests {
             fs::write(dir.join("packages/ui/style.ts"), "export const style=1;")?;
             fs::write(
                 dir.join("tsconfig.json"),
-                r#"{"compilerOptions":{"baseUrl":".","paths":{"@ui/*":["packages/ui/*"],"bad":["../two/packages/ui/entry"]}}}"#,
+                r#"{"compilerOptions":{"baseUrl":".","paths":{"@ui/*":["packages/ui/*"],"bad":["../two/packages/ui/entry"],"*":["generated/*"]}}}"#,
             )?;
             fs::write(
                 dir.join("packages/app/main.ts"),
@@ -349,7 +355,22 @@ mod tests {
         let index = Indexer::with_config(root.clone(), config)?;
         index.reindex_all_blocking()?;
         let app = "one/packages/app/main.ts";
-        let graph = index.typed_impact_graph(&[app.into(), "one/cli.rs".into()])?;
+        let graph = index.typed_impact_graph(&[
+            app.into(),
+            "one/cli.rs".into(),
+            "one/packages/ui/style.ts".into(),
+            "one/packages/ui/entry.ts".into(),
+        ])?;
+        assert_eq!(
+            graph
+                .relations
+                .iter()
+                .filter(|e| e.source == "package:one/packages/ui/package.json"
+                    && e.target == "package:one/package.json"
+                    && e.relation == Relation::BelongsTo)
+                .count(),
+            1
+        );
         let graph = ImpactGraphV3::from_json(&serde_json::to_vec(&graph)?)?;
         let imports = graph
             .legacy_edges()

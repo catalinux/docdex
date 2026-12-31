@@ -38,6 +38,8 @@ In v3, `belongs_to` leaga fisierul de pachet, pachetul de workspace si sursa de 
 
 Suportul include package.json cu workspaces ca lista sau packages, membri literali si * pe segment, tsconfig.json strict cu baseUrl si paths si Cargo.toml cu lib, bin si cai explicite pentru exemple, teste si benchmarkuri. Limite de 1 MiB per manifest si 4096 pasi pentru extinderea membrilor. Nu evaluam extends, exports conditionale, macro-uri sau feature-uri Cargo. O destinatie ambigua nu devine import.
 
+Daca un alias din `paths` se potriveste dar niciuna dintre destinatii nu exista, cautarea continua prin `baseUrl` si pachetele workspace-ului curent.
+
 ## Navigare intre simboluri
 
 T20 distinge definitia, referinta, implementarea si apelul. T35 foloseste aceste relatii pentru navigare. Pentru o selectie ambigua afiseaza candidatii cu ID, cale, semnatura si interval. Incarca la cerere doar corpul ales, dupa reverificarea accesului si a generatiei. T25 completeaza datele sintactice unde serverul de limbaj poate confirma implementarea. Verifica doua tipuri cu aceeasi metoda si o interfata cu mai multe implementari. [Serena](https://github.com/oraios/serena/blob/main/src/serena/tools/symbol_tools.py#L73) ofera un exemplu de selectie si extindere la cerere.
