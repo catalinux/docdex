@@ -173,6 +173,18 @@ fn two_clients_reauthorize_capsules_between_steps() -> Result<(), Box<dyn Error>
             json!({"agent_id":if std::ptr::eq(client,&a){"one"}else{"two"},"capsule":req}),
         )
     };
+    let invalid = step(&a, Value::Null)?;
+    assert!(
+        invalid.get("error").is_some(),
+        "null capsule fell back to ordinary wakeup"
+    );
+    assert!(invalid.get("result").is_none());
+    let zero = call(
+        &a,
+        "docdex_wakeup",
+        json!({"max_tokens":0,"capsule":{"operation":"export","session_id":session}}),
+    )?;
+    assert!(zero.get("error").is_some());
     let exported = step(&a, json!({"operation":"export","session_id":session}))?;
     assert!(exported.get("error").is_none(), "{exported}");
     let manifest = parse_tool_result(&exported)?["manifest"].clone();

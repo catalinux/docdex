@@ -22,7 +22,7 @@ Delta contine base_manifest_id, target_manifest_id, added, removed si replaced. 
 
 ## T37
 
-`docdex_wakeup` accepta optional `capsule` in scope-ul proiectului. Pregateste la importul conversatiei un obiect `metadata.handoff` cu un rezumat explicit. Datele obisnuite din transcript, profil, aprobari si metadatele alaturate nu intra in capsula. Un obiect `handoff` poate avea forma urmatoare.
+`docdex_wakeup` accepta optional `capsule` in scope-ul proiectului. Omiterea campului cere contextul obisnuit. Valoarea explicita `null` si bugetul `max_tokens=0` sunt invalide. Pregateste la importul conversatiei un obiect `metadata.handoff` cu un rezumat explicit. Datele obisnuite din transcript, profil, aprobari si metadatele alaturate nu intra in capsula. Un obiect `handoff` poate avea forma urmatoare.
 
 ```json
 {

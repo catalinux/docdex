@@ -392,9 +392,17 @@ pub(super) struct ConversationImportArgs {
     pub(super) conversation_namespace: Option<String>,
 }
 
+// Only omission selects the ordinary wakeup path. Explicit null is invalid.
+fn present_capsule<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Map::<String, serde_json::Value>::deserialize(de)
+        .map(|map| Some(serde_json::Value::Object(map)))
+}
+
 #[derive(Deserialize)]
 pub(super) struct WakeupArgs {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_capsule")]
     pub(super) capsule: Option<serde_json::Value>,
     #[serde(default)]
     pub(super) agent_id: Option<String>,

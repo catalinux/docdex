@@ -167,6 +167,8 @@ Verificarea comuna T27, T28, T20 si T23 pe Windows a trecut cu 1.046 de teste Ru
 
 Verificare comuna pe Windows pentru T22, T21, T29 si T37, pornind de la `7fb02d7`. Au trecut 1.053 de teste Rust de biblioteca, 57 de teste din 12 suite de integrare si 213 teste Python pe executabilul compilat local. Cele trei probe de performanta marcate `ignored` nu au rulat. Au trecut formatarea Rust si verificarea diff-ului. Validarea pe Linux ramane pentru CI dupa push.
 
+**Review dupa `874c4f7`.** Am reprodus si corectat patru cazuri. Un alias TS fara destinatie ascundea un pachet local, o reasignare dinamica pastra importul Vue anterior, stergerea unui membru bloca rezolvarea disputei, iar `capsule: null` activa raspunsul obisnuit de wakeup. Pe Windows au trecut 1.055 de teste Rust de biblioteca, 57 de integrare din 12 suite si 213 teste Python. Cele trei probe de performanta marcate `ignored` nu au rulat.
+
 ## Calendar
 
 Fiecare coloana reprezinta o sesiune. Sesiunile de pe acelasi rand pot lucra in paralel. In aceeasi celula, sageata indica ordinea. Un task dependent incepe pe revizia integrata si verificata a predecesorului. Datele sunt tinte de finalizare.

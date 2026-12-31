@@ -868,6 +868,11 @@ impl McpServer {
             args.conversation_namespace.clone(),
         )?;
         let conversations = scope.conversations();
+        if matches!(args.max_tokens, Some(0)) {
+            return Err(
+                AppError::new(ERR_INVALID_ARGUMENT, "max_tokens must be greater than 0").into(),
+            );
+        }
         if let Some(request) = args.capsule {
             if !matches!(&scope, McpConversationScope::Repo { .. }) {
                 return Err(AppError::new(
@@ -896,11 +901,6 @@ impl McpServer {
                 )
                 .into()
             });
-        }
-        if matches!(args.max_tokens, Some(0)) {
-            return Err(
-                AppError::new(ERR_INVALID_ARGUMENT, "max_tokens must be greater than 0").into(),
-            );
         }
         let max_tokens = args
             .max_tokens
