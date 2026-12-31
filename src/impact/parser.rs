@@ -260,8 +260,7 @@ fn extract_js_ts_import_edges(
     };
     let root = tree.root_node();
     let mut imports = Vec::new();
-    let mut bindings: HashMap<String, StringEval> = HashMap::new();
-    seed_js_ts_bindings(rel_path, &mut bindings);
+    let mut bindings = JsBindings::new(rel_path);
     collect_js_ts_imports(content, root, language, &mut imports, &mut bindings);
     build_edges(
         repo_root,
@@ -486,19 +485,52 @@ fn extract_go_import_edges(
     )
 }
 
-fn seed_js_ts_bindings(rel_path: &str, bindings: &mut HashMap<String, StringEval>) {
-    if !bindings.contains_key("__dirname") {
-        bindings.insert("__dirname".to_string(), StringEval::Exact(".".to_string()));
+struct JsBindings(Vec<HashMap<String, StringEval>>);
+
+impl JsBindings {
+    fn new(path: &str) -> Self {
+        let mut globals = HashMap::from([("__dirname".into(), StringEval::Exact(".".into()))]);
+        if let Some(file) = Path::new(path).file_name().and_then(|s| s.to_str()) {
+            globals.insert("__filename".into(), StringEval::Exact(file.into()));
+        }
+        Self(vec![globals])
     }
-    if !bindings.contains_key("__filename") {
-        if let Some(file_name) = Path::new(rel_path)
-            .file_name()
-            .and_then(|name| name.to_str())
-        {
-            bindings.insert(
-                "__filename".to_string(),
-                StringEval::Exact(file_name.to_string()),
-            );
+
+    fn get(&self, name: &str) -> Option<&StringEval> {
+        self.0.iter().rev().find_map(|scope| scope.get(name))
+    }
+
+    fn set(&mut self, name: &str, value: StringEval) {
+        self.0
+            .last_mut()
+            .expect("module scope")
+            .insert(name.into(), value);
+    }
+
+    // Unknown parameters hide outer bindings, even in a function whose
+    // body only reads the parameter. Never treat a default as a known input.
+    fn shadow(&mut self, content: &str, node: Node) {
+        let field = match node.kind() {
+            "identifier" | "shorthand_property_identifier_pattern" => {
+                if let Some(name) = node_text(content, node) {
+                    self.set(name, StringEval::Unknown);
+                }
+                return;
+            }
+            "formal_parameters" | "object_pattern" | "array_pattern" | "rest_pattern" => {
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    self.shadow(content, child);
+                }
+                return;
+            }
+            "optional_parameter" | "required_parameter" => "pattern",
+            "assignment_pattern" | "object_assignment_pattern" => "left",
+            "pair_pattern" => "value",
+            _ => return,
+        };
+        if let Some(binding) = node.child_by_field_name(field) {
+            self.shadow(content, binding);
         }
     }
 }
@@ -522,8 +554,26 @@ fn collect_js_ts_imports(
     node: Node,
     language: SourceLanguage,
     imports: &mut Vec<LocatedImport>,
-    bindings: &mut HashMap<String, StringEval>,
+    bindings: &mut JsBindings,
 ) {
+    let function = matches!(
+        node.kind(),
+        "function_declaration"
+            | "function_expression"
+            | "arrow_function"
+            | "method_definition"
+            | "generator_function"
+            | "generator_function_declaration"
+    );
+    if function {
+        bindings.0.push(HashMap::new());
+        if let Some(params) = node
+            .child_by_field_name("parameters")
+            .or_else(|| node.child_by_field_name("parameter"))
+        {
+            bindings.shadow(content, params);
+        }
+    }
     match node.kind() {
         "import_statement" | "export_statement" => {
             if let Some(source) = node.child_by_field_name("source") {
@@ -590,11 +640,7 @@ fn collect_js_ts_imports(
                         })
                     })
                     .filter(is_meaningful_eval);
-                if let Some(value) = value {
-                    bindings.insert(name.to_owned(), value);
-                } else {
-                    bindings.remove(name);
-                }
+                bindings.set(name, value.unwrap_or(StringEval::Unknown));
             }
         }
         _ => {}
@@ -602,6 +648,9 @@ fn collect_js_ts_imports(
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         collect_js_ts_imports(content, child, language, imports, bindings);
+    }
+    if function {
+        bindings.0.pop();
     }
 }
 

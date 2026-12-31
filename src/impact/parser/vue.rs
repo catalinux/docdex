@@ -27,8 +27,7 @@ fn imports(block: crate::symbols::vue::ScriptBlock<'_>, path: &str) -> Vec<Locat
     if block.language == SourceLanguage::Scss {
         items.extend(scss_imports(block.content).map(|(r, i)| (r, Some(i))));
     } else if let Some(tree) = parse_tree(block.language, path, block.content) {
-        let mut bindings = HashMap::new();
-        seed_js_ts_bindings(path, &mut bindings);
+        let mut bindings = JsBindings::new(path);
         collect_js_ts_imports(
             block.content,
             tree.root_node(),
@@ -122,6 +121,28 @@ pub(in crate::impact) fn vue_edges(
         },
         locations,
     )
+}
+
+#[test]
+fn vue_import_bindings_respect_function_scope() -> anyhow::Result<()> {
+    let repo = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    for file in ["Outer.vue", "Inner.vue"] {
+        std::fs::write(repo.path().join(file), "<template/>")?;
+    }
+    let source = r#"<script setup lang="ts">
+const path = './Outer.vue';
+function load(path: string) { return import(path); }
+const choose = path => import(path);
+function local() { const path = './Inner.vue'; }
+import(path);
+</script>"#;
+    let (result, locations) = vue_edges(repo.path(), state.path(), "App.vue", source);
+    assert_eq!(result.edges.len(), 1, "{:?}", result.edges);
+    assert_eq!(result.edges[0].target, "Outer.vue");
+    assert_eq!(locations.values().next().unwrap().start_line, 6);
+    assert_eq!(result.diagnostics.unwrap().unresolved_imports_total, 2);
+    Ok(())
 }
 
 #[test]
